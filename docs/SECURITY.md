@@ -34,10 +34,19 @@
 | 16 | Глобальные события доступа видны только субъекту и владельцам | закрыт | `tests/integration/test_event_log_read.py::test_global_events_are_visible_to_subject_and_owners` |
 | 17 | Диагностика по correlation_id доступна только владельцам | закрыт | `tests/integration/test_observability_diagnostics.py::test_diagnostics_is_owner_only` |
 | 18 | Политика удержания не удаляет события аудита раньше срока | закрыт | `tests/integration/test_event_log_retention.py::test_retention_deletes_expired_and_keeps_audit` |
+| 19 | Источник запроса не подменяется клиентом: `X-Forwarded-For` игнорируется без доверия прокси | закрыт | `tests/unit/test_client_ip.py::test_forwarded_header_is_ignored_by_default`, `tests/integration/test_identity_rate_limit.py::test_spoofed_forwarded_header_does_not_bypass_lockout` |
+| 20 | Небезопасная конфигурация production останавливает старт | закрыт | `tests/unit/test_config_validation.py::test_production_requires_secure_session_cookie`, `tests/unit/test_config_validation.py::test_production_rejects_default_database_credentials` |
+| 21 | Токен приглашения не попадает в логи и диагностику | закрыт | `tests/integration/test_observability_request_logs.py::test_invite_token_never_appears_in_logs`, `tests/unit/test_path_redaction.py::test_invite_token_segment_is_masked` |
+| 22 | Приглашение используется один раз при параллельных запросах | закрыт | `tests/integration/test_identity_invite_concurrency.py::test_parallel_registration_with_one_invite_creates_single_member` |
+| 23 | Время ответа на вход не выдаёт существование пользователя | закрыт | `tests/integration/test_identity_rate_limit.py::test_login_verifies_password_for_unknown_username` |
+| 24 | Отзыв чужой сессии не читается через event log участником workspace | закрыт | `tests/integration/test_identity_session_events.py::test_viewer_cannot_read_session_revocation_events` |
+| 25 | Поток SSE не удерживает соединение пула БД | закрыт | `tests/integration/test_events_stream_sse.py::test_stream_does_not_hold_pooled_connection` |
 
 ## Требования к эксплуатации
 
-- HTTPS в production: `BERRY_SESSION_COOKIE_SECURE=true`.
+- HTTPS в production: `BERRY_SESSION_COOKIE_SECURE=true`; при `false` процесс не стартует (пункт 20).
+- `BERRY_TRUST_PROXY_HEADERS=true` включайте только за обратным прокси, который переписывает
+  `X-Forwarded-For` и не пускает клиентов напрямую: иначе источник подменяется клиентом (пункт 19).
 - `/metrics` публикуется только во внутренней сети; `/api/diagnostics` доступен владельцам установки.
 - Секреты окружения не коммитятся: `.env` в `.gitignore`, шаблон — `deploy/.env.example`.
 - Резервное копирование БД по расписанию и регулярная проверка восстановления (`docs/OPERATIONS.md`).
@@ -49,6 +58,10 @@
 - Шифрование секретов провайдеров at rest (design D8, Phase 2).
 - Песочница для кода агентов и approval опасных операций (design D10, Phase 3).
 - Почтовая отправка приглашений: администратор копирует ссылку.
+
+Чеклист фиксирует, какими тестами закрыт пункт; `tests/unit/test_security_doc.py` сверяет, что
+все пункты закрыты и что названные тесты существуют. Семантику проверяют сами тесты, поэтому
+после ревью безопасности чеклист пополняется новыми пунктами, а не переписывается.
 
 ## Как перепроверить
 

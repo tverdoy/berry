@@ -16,11 +16,12 @@ from app import __version__
 from app.api import health
 from app.api.middleware import RequestContextMiddleware
 from app.api.routes import auth, diagnostics, events, members, projects, tokens, workspaces
-from app.core.config import Settings, get_settings
+from app.core.config import Settings, get_settings, validate_settings
 from app.core.context import get_correlation_id
 from app.core.db import dispose_engine
 from app.core.errors import AppError
 from app.core.logging import configure_logging, get_logger
+from app.core.redaction import redact_path
 from app.observability.metrics import render_metrics
 from app.observability.tracing import configure_tracing, shutdown_tracing
 
@@ -45,6 +46,7 @@ def _error_response(
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
+    validate_settings(settings)
     configure_logging(settings)
     configure_tracing(settings)
 
@@ -99,14 +101,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             }
             for error in exc.errors()
         ]
-        log.info("http.validation_error", path=request.url.path, errors=len(errors))
+        log.info("http.validation_error", path=redact_path(request.url.path), errors=len(errors))
         return _error_response(
             400, "validation_error", "Некорректные данные запроса", {"errors": errors}
         )
 
     @app.exception_handler(Exception)
     async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
-        log.exception("http.unhandled_error", path=request.url.path)
+        log.exception("http.unhandled_error", path=redact_path(request.url.path))
         return _error_response(500, "internal_error", "Внутренняя ошибка", {})
 
     app.include_router(health.router)

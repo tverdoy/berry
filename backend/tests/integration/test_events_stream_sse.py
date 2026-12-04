@@ -10,10 +10,12 @@ import asyncio
 import json
 import socket
 from collections.abc import AsyncIterator
+from typing import Any, cast
 
 import httpx
 import pytest_asyncio
 import uvicorn
+from app.core.db import get_engine
 from app.main import create_app
 
 from tests.helpers import DEFAULT_PASSWORD, ClientFactory, create_team, csrf_headers
@@ -116,3 +118,29 @@ async def test_sse_stream_resumes_from_last_event_id(
     assert len(resumed) >= 1
     assert int(str(resumed[0]["seq"])) > last_seq
     assert all(int(str(item["seq"])) > last_seq for item in resumed)
+
+
+async def test_stream_does_not_hold_pooled_connection(
+    client_factory: ClientFactory, live_server: str
+) -> None:
+    """Открытый поток не удерживает соединение пула: иначе подписчики исчерпывают пул."""
+
+    team = await create_team(client_factory, roles=("member",))
+    pool = cast(Any, get_engine().pool)
+    url = f"/api/events/stream?workspace_id={team.workspace_id}"
+
+    async with httpx.AsyncClient(base_url=live_server) as client:
+        login = await client.post(
+            "/api/auth/login",
+            json={"username": team.owner.username, "password": DEFAULT_PASSWORD},
+        )
+        assert login.status_code == 200
+
+        async with client.stream("GET", url) as response:
+            assert response.status_code == 200
+            for _ in range(40):
+                if pool.checkedout() == 0:
+                    break
+                await asyncio.sleep(0.05)
+
+            assert pool.checkedout() == 0

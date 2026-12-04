@@ -16,6 +16,7 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -70,6 +71,17 @@ class Event(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+
+# Индекс по сущности из payload: обслуживает read_entity_history (миграция 0002_event_log).
+# Выражение объявлено в нормализованной Postgres форме (VARIADIC ARRAY): при двухаргументном
+# вызове alembic check видит расхождение и следующий autogenerate удалил бы индекс.
+Index(
+    "ix_events_entity",
+    text("jsonb_extract_path_text(payload, VARIADIC ARRAY['entity_type'::text])"),
+    text("jsonb_extract_path_text(payload, VARIADIC ARRAY['entity_id'::text])"),
+    Event.seq,
+)
 
 
 class ProjectionCheckpoint(Base):

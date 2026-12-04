@@ -291,8 +291,10 @@ async def revoke_member_session(
                 "entity_id": str(session_id),
                 "user_id": str(row.user_id),
                 "reason": "admin_revoked",
+                "workspace_id": str(workspace_id),
             },
+            # Отзыв сессии — глобальное событие доступа: его видят субъект действия и
+            # владельцы установки, а не все участники workspace (включая viewer).
             idempotency_key=audit_key(GLOBAL_SESSION_REVOKED),
-            workspace_id=workspace_id,
             actor=actor.as_actor(),
         )

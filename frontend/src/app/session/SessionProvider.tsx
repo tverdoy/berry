@@ -67,8 +67,9 @@ export function SessionProvider({ children }: SessionProviderProps) {
       try {
         const me = await apiRequest<MeResponse>('/auth/me');
         applyMe(me);
-      } catch {
-        // Сервер принял вход: список workspaces подтянется на целевом экране.
+      } catch (error) {
+        // Вход принят сервером, но список workspaces не загрузился: сообщаем об ошибке.
+        setSessionError(errorMessage(error));
       }
     },
     [applyMe],

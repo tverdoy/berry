@@ -6,7 +6,8 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -89,9 +90,21 @@ async def revoke_invite(
     ).scalar_one_or_none()
     if invite is None:
         raise NotFoundError("Приглашение не найдено")
-    if invite_status(invite) != STATUS_PENDING:
+    now = _now()
+    result = await session.execute(
+        update(Invite)
+        .where(
+            Invite.id == invite_id,
+            Invite.workspace_id == workspace_id,
+            Invite.used_at.is_(None),
+            Invite.revoked_at.is_(None),
+            Invite.expires_at > now,
+        )
+        .values(revoked_at=now)
+    )
+    if not isinstance(result, CursorResult) or result.rowcount != 1:
         raise ConflictError("Приглашение уже использовано, отозвано или просрочено")
-    invite.revoked_at = _now()
+    invite.revoked_at = now
     await session.flush()
     return invite
 
@@ -117,13 +130,29 @@ async def accept_invite(session: AsyncSession, *, invite: Invite, user: User) ->
     if existing is not None:
         raise ConflictError("Пользователь уже состоит в этом workspace")
 
+    # Приглашение забирается одним условным UPDATE: параллельный запрос блокируется на
+    # строке и получает rowcount 0, поэтому приглашение используется ровно один раз.
+    now = _now()
+    claimed = await session.execute(
+        update(Invite)
+        .where(
+            Invite.id == invite.id,
+            Invite.used_at.is_(None),
+            Invite.revoked_at.is_(None),
+            Invite.expires_at > now,
+        )
+        .values(used_at=now, used_by=user.id)
+    )
+    if not isinstance(claimed, CursorResult) or claimed.rowcount != 1:
+        raise ConflictError("Приглашение уже использовано")
+    invite.used_at = now
+    invite.used_by = user.id
+
     membership = Membership(
         workspace_id=invite.workspace_id,
         user_id=user.id,
         role=invite.role,
     )
     session.add(membership)
-    invite.used_at = _now()
-    invite.used_by = user.id
     await session.flush()
     return membership

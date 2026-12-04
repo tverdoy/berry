@@ -9,12 +9,14 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.context import RequestContext, new_correlation_id, reset_context, set_context
 from app.core.logging import get_logger
+from app.core.redaction import redact_path
 from app.observability.metrics import record_http_request
 from app.observability.tracing import get_current_trace_id
 
 log = get_logger(__name__)
 
 CORRELATION_HEADER = "x-correlation-id"
+UNMATCHED_ROUTE = "<unmatched>"
 
 
 def _route_path(scope: Scope) -> str:
@@ -22,7 +24,9 @@ def _route_path(scope: Scope) -> str:
     path = getattr(route, "path", None)
     if isinstance(path, str) and path:
         return path
-    return str(scope.get("path", "/"))
+    # Неизвестный маршрут: сырой путь нельзя брать как label метрики — он неограниченно
+    # расширяет регистр Prometheus и может содержать секрет.
+    return UNMATCHED_ROUTE
 
 
 class RequestContextMiddleware:
@@ -71,7 +75,7 @@ class RequestContextMiddleware:
             log.info(
                 "http.request",
                 method=method,
-                path=str(scope.get("path")),
+                path=redact_path(str(scope.get("path"))),
                 route=path,
                 status=status_code,
                 duration_ms=round(duration * 1000, 2),

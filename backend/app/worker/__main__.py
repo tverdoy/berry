@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import signal
 
-from app.core.config import get_settings
+from app.core.config import get_settings, validate_settings
 from app.core.db import dispose_engine
 from app.core.logging import configure_logging, get_logger
 from app.observability.tracing import configure_tracing, shutdown_tracing
@@ -17,6 +17,7 @@ log = get_logger(__name__)
 
 async def main() -> None:
     settings = get_settings()
+    validate_settings(settings)
     configure_logging(settings)
     configure_tracing(settings)
 

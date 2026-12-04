@@ -292,12 +292,14 @@ async def worker_loop(worker_id: str, stop: asyncio.Event) -> None:
         except Exception:
             log.exception("worker.iteration_failed", worker_id=worker_id)
             processed = False
+        # Периодические задачи ставятся на каждой итерации: при постоянно занятой очереди
+        # проекция и удержание иначе не выполнялись бы вовсе.
+        try:
+            async with session_scope() as session:
+                await ensure_periodic_jobs(session)
+        except Exception:
+            log.exception("worker.periodic_jobs_failed", worker_id=worker_id)
         if not processed:
-            try:
-                async with session_scope() as session:
-                    await ensure_periodic_jobs(session)
-            except Exception:
-                log.exception("worker.periodic_jobs_failed", worker_id=worker_id)
             try:
                 await asyncio.wait_for(stop.wait(), timeout=settings.worker_poll_interval_seconds)
             except TimeoutError:

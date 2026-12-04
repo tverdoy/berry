@@ -5,8 +5,11 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import httpx
+import pytest
 from app.core.config import get_settings
+from app.identity import users
 from app.identity.models import LoginAttempt
+from app.identity.passwords import verify_password_async
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -101,3 +104,57 @@ async def test_successful_login_resets_nothing_but_is_recorded(
 
     events = await read_events(db_session, event_type="identity.login_succeeded")
     assert len(events) == 2  # bootstrap создал сессию, затем явный вход
+
+
+async def test_login_verifies_password_for_unknown_username(
+    client_factory: ClientFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Несуществующий пользователь тоже проходит проверку хеша: время ответа не выдаёт аккаунт."""
+
+    calls: list[str] = []
+    original = verify_password_async
+
+    async def spy(password_hash: str, password: str) -> bool:
+        calls.append(password_hash)
+        return await original(password_hash, password)
+
+    monkeypatch.setattr(users, "verify_password_async", spy)
+
+    client = await client_factory()
+    await bootstrap_owner(client)
+    fresh = await client_factory()
+
+    response = await fresh.post(
+        "/api/auth/login", json={"username": "no-such-user", "password": WRONG_PASSWORD}
+    )
+
+    assert response.status_code == 401
+    assert len(calls) == 1
+
+
+async def test_spoofed_forwarded_header_does_not_bypass_lockout(
+    client_factory: ClientFactory,
+) -> None:
+    """Без доверия прокси подмена X-Forwarded-For не сбрасывает счётчик попыток."""
+
+    settings = get_settings()
+    client = await client_factory()
+    await bootstrap_owner(client)
+    fresh = await client_factory()
+
+    for attempt in range(settings.login_rate_limit_attempts):
+        response = await fresh.post(
+            "/api/auth/login",
+            json={"username": "owner", "password": WRONG_PASSWORD},
+            headers={"X-Forwarded-For": f"198.51.100.{attempt + 1}"},
+        )
+        assert response.status_code == 401
+
+    blocked = await fresh.post(
+        "/api/auth/login",
+        json={"username": "owner", "password": DEFAULT_PASSWORD},
+        headers={"X-Forwarded-For": "198.51.100.250"},
+    )
+
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["code"] == "rate_limited"

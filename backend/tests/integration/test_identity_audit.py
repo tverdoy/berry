@@ -26,6 +26,10 @@ AUDIT_TYPES = (
     "identity.invite_revoked",
     "identity.token_issued",
     "identity.token_revoked",
+    "identity.membership_removed",
+    "identity.login_blocked",
+    "identity.invite_accepted",
+    "identity.bootstrap_completed",
 )
 
 
@@ -86,6 +90,24 @@ async def test_all_access_actions_are_audited(
         headers=csrf_headers(owner.csrf),
     )
     assert session_revoked.status_code == 204
+
+    # Блокировка входа: серия неудачных попыток из нового источника.
+    blocked_client = await client_factory()
+    for _ in range(5):
+        await blocked_client.post(
+            "/api/auth/login", json={"username": "owner", "password": "wrong-password-value"}
+        )
+    blocked = await blocked_client.post(
+        "/api/auth/login", json={"username": "owner", "password": DEFAULT_PASSWORD}
+    )
+    assert blocked.status_code == 429
+
+    # Удаление участника из workspace.
+    removed = await owner.client.delete(
+        f"/api/workspaces/{workspace_id}/members/{member.user_id}",
+        headers=csrf_headers(owner.csrf),
+    )
+    assert removed.status_code == 204
 
     # Выход владельца.
     logout = await owner.client.post("/api/auth/logout", headers=csrf_headers(owner.csrf))

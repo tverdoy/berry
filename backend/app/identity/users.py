@@ -12,12 +12,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import ConflictError, ValidationError
 from app.identity.models import User
 from app.identity.passwords import (
+    hash_password,
     hash_password_async,
     validate_password_strength,
     verify_password_async,
 )
 
 USERNAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_.-]{2,63}$")
+
+_timing_hash: str | None = None
+
+
+def _timing_equalizer_hash() -> str:
+    """Фиктивный хеш для выравнивания времени ответа: считается один раз."""
+
+    global _timing_hash
+    if _timing_hash is None:
+        _timing_hash = hash_password("berry-timing-equalizer")
+    return _timing_hash
 
 
 def normalize_username(value: str) -> str:
@@ -76,6 +88,8 @@ async def authenticate(session: AsyncSession, *, username: str, password: str) -
 
     user = await get_by_username(session, username)
     if user is None or not user.is_active:
+        # Проверка по фиктивному хешу: время ответа не выдаёт существование аккаунта.
+        await verify_password_async(_timing_equalizer_hash(), password)
         return None
     if not await verify_password_async(user.password_hash, password):
         return None

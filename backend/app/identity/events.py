@@ -60,6 +60,7 @@ class SessionRevokedPayload(BaseModel):
     entity_id: str
     user_id: str
     reason: str
+    workspace_id: str | None = None
 
 
 class TokenIssuedPayload(BaseModel):

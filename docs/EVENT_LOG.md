@@ -172,6 +172,7 @@ async with session_scope() as session:
 | Снапшот восстанавливает состояние | `tests/integration/test_event_log_projections.py::test_snapshot_round_trip_restores_state` |
 | Удержание: сроки и класс аудита | `tests/integration/test_event_log_retention.py::test_retention_deletes_expired_and_keeps_audit` |
 | Удержание не ломает проекции | `tests/integration/test_event_log_retention.py::test_retention_protects_events_required_by_projections` |
+| Отзыв сессии публикуется глобальным событием без workspace | `tests/integration/test_identity_session_events.py::test_viewer_cannot_read_session_revocation_events` |
 | Журнал остаётся append-only после удержания | `tests/integration/test_event_log_retention.py::test_journal_stays_append_only_after_retention` |
 
 Запуск: `cd backend && uv run pytest tests/unit tests/integration`.

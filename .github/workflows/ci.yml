@@ -74,6 +74,8 @@ jobs:
         run: uv sync --frozen --dev
       - name: Применить миграции
         run: uv run alembic upgrade head
+      - name: Сверить модели и миграции
+        run: uv run alembic check
       - name: Unit-тесты
         run: uv run pytest tests/unit
       - name: Integration-тесты

@@ -14,8 +14,8 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_actor
-from app.core.db import get_db_session, get_session_factory
+from app.api.deps import get_actor, get_actor_short_lived
+from app.core.db import get_db_session, get_session_factory, session_scope
 from app.events.models import Event
 from app.events.reader import DEFAULT_LIMIT, EventScope, read_range
 from app.identity.models import Membership
@@ -114,8 +114,7 @@ async def stream_events(
     workspace_id: uuid.UUID | None = None,
     type: list[str] | None = Query(default=None),
     after_seq: int | None = None,
-    actor: ActorContext = Depends(get_actor),
-    session: AsyncSession = Depends(get_db_session),
+    actor: ActorContext = Depends(get_actor_short_lived),
 ) -> StreamingResponse:
     """Подписка SSE с продолжением от последнего полученного `seq`.
 
@@ -123,13 +122,13 @@ async def stream_events(
     без потерь и дублей.
     """
 
-    scope = await _build_scope(session, actor, workspace_id)
+    factory = get_session_factory()
+    async with session_scope() as scope_session:
+        scope = await _build_scope(scope_session, actor, workspace_id)
     cursor = after_seq or 0
     last_event_id = request.headers.get("last-event-id")
     if last_event_id and last_event_id.isdigit():
         cursor = int(last_event_id)
-
-    factory = get_session_factory()
 
     async def generator() -> AsyncIterator[str]:
         position = cursor

@@ -37,8 +37,31 @@ def is_sensitive_value(value: str) -> bool:
     return any(pattern.search(value) for pattern in SENSITIVE_VALUE_PATTERNS)
 
 
+# Сегменты пути, похожие на секреты: токены приглашений, сессий и ключи в URL.
+_UUID_SEGMENT = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+_TOKEN_SEGMENT = re.compile(r"^[A-Za-z0-9_\-=]{20,}$")
+
+
 def redact_value(value: str) -> str:
     return MASK
+
+
+def redact_path(path: str) -> str:
+    """Маскирует сегменты пути, похожие на секреты.
+
+    Токены приглашений передаются в пути (`/api/auth/invites/<token>`), поэтому сырой путь
+    нельзя писать в логи и диагностику. Идентификаторы (UUID) остаются видимыми: они не
+    секрет и нужны для расследования инцидентов.
+    """
+
+    return "/".join(
+        MASK
+        if segment and not _UUID_SEGMENT.match(segment) and _TOKEN_SEGMENT.match(segment)
+        else segment
+        for segment in path.split("/")
+    )
 
 
 def redact(data: Any, *, _depth: int = 0) -> Any:

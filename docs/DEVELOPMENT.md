@@ -124,7 +124,8 @@ Makefile             команды разработки
 | `BERRY_DATABASE_URL` | `postgresql+asyncpg://berry:berry@localhost:5433/berry` | подключение к Postgres |
 | `BERRY_API_HOST` / `BERRY_API_PORT` | `0.0.0.0` / `8000` | адрес API |
 | `BERRY_CORS_ORIGINS` | `["http://localhost:5173"]` | разрешённые источники |
-| `BERRY_SESSION_COOKIE_SECURE` | `false` | `true` в production (HTTPS) |
+| `BERRY_SESSION_COOKIE_SECURE` | `false` | `true` в production (HTTPS); в production проверяется при старте |
+| `BERRY_TRUST_PROXY_HEADERS` | `false` | доверять `X-Forwarded-For` (только за обратным прокси) |
 | `BERRY_OTEL_ENABLED` | `true` | трассировка OpenTelemetry |
 | `BERRY_OTEL_EXPORTER_OTLP_ENDPOINT` | — | куда отправлять спаны |
 | `BERRY_WORKER_ID` | `worker-1` | идентификатор воркера |
@@ -133,6 +134,9 @@ Makefile             команды разработки
 
 Приоритет источников: переменные окружения выше `.env`; из двух файлов (`backend/.env` и `.env` в корне)
 приоритет у корневого.
+
+В production API и воркер не стартуют, если `BERRY_SESSION_COOKIE_SECURE=false` или
+`BERRY_DATABASE_URL` использует пароль по умолчанию: конфигурация проверяется при запуске.
 
 ## Миграции
 

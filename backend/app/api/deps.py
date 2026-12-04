@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.context import get_context, set_context
-from app.core.db import get_db_session
+from app.core.db import get_db_session, session_scope
 from app.core.errors import AuthenticationError, PermissionDeniedError
 from app.identity.policy import ActorContext, is_installation_owner
 from app.identity.secrets import tokens_equal
@@ -22,11 +22,17 @@ CSRF_HEADER = "x-csrf-token"
 
 
 def client_ip(request: Request) -> str:
-    """Адрес источника запроса: для rate limit и аудита."""
+    """Адрес источника запроса: для rate limit и аудита.
 
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    Заголовок X-Forwarded-For учитывается только при BERRY_TRUST_PROXY_HEADERS=true.
+    По умолчанию он игнорируется: иначе клиент подменил бы источник и обошёл блокировку
+    попыток входа, а в аудит попадал бы выдуманный адрес.
+    """
+
+    if get_settings().trust_proxy_headers:
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
     return request.client.host if request.client else "unknown"
 
 
@@ -95,6 +101,21 @@ async def get_actor(
     """Требует аутентификации и привязывает субъекта к контексту запроса."""
 
     actor = await resolve_actor(request, session)
+    if actor is None:
+        raise AuthenticationError("Требуется аутентификация")
+    bind_actor(actor)
+    return actor
+
+
+async def get_actor_short_lived(request: Request) -> ActorContext:
+    """Аутентификация без удержания соединения БД на время ответа.
+
+    Нужна для длительных ответов (SSE): зависимость с get_db_session держала бы соединение
+    пула до закрытия потока, и несколько подписчиков исчерпывали бы пул.
+    """
+
+    async with session_scope() as session:
+        actor = await resolve_actor(request, session)
     if actor is None:
         raise AuthenticationError("Требуется аутентификация")
     bind_actor(actor)

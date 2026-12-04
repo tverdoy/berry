@@ -26,16 +26,24 @@ export function useResource<T>(
     loaderRef.current = loader;
   }, [loader]);
 
+  // Номер актуального запроса: ответ устаревшего запроса не применяется.
+  const requestRef = useRef(0);
+
   const reload = useCallback(async () => {
+    const requestId = ++requestRef.current;
     setLoading(true);
     try {
       const value = await loaderRef.current();
+      if (requestId !== requestRef.current) return;
       setData(value);
       setError(null);
     } catch (cause) {
+      if (requestId !== requestRef.current) return;
+      // Данные прежнего запроса не показываются вместе с ошибкой.
+      setData(null);
       setError(errorMessage(cause));
     } finally {
-      setLoading(false);
+      if (requestId === requestRef.current) setLoading(false);
     }
   }, []);
 
