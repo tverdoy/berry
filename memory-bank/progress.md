@@ -4,7 +4,7 @@
 
 - План по фазам и архитектура: `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`, `design.md` (17 решений).
 - OpenSpec change `office-foundation`: proposal, три capability spec, design, 38 задач; `openspec validate --strict` проходит.
-- Phase 1 реализована: `app/core`, `app/api`, `app/events`, `app/identity`, `app/observability`, `app/worker`, четыре миграции, 174 unit и integration тестов, 14 e2e на Playwright.
+- Phase 1 реализована: `app/core`, `app/api`, `app/events`, `app/identity`, `app/observability`, `app/worker`, четыре миграции, 176 unit и integration тестов, 14 e2e на Playwright.
 - Frontend: вход, приглашения, workspaces, projects, участники, сессии, personal access tokens; дизайн-токены и каркас под Phase 2 и Phase 4.
 - Документация: `docs/DEVELOPMENT.md`, `docs/OPERATIONS.md`, `docs/EVENT_LOG.md`, `docs/ACCESS.md`, `docs/SECURITY.md`.
 - CI: `.github/workflows/ci.yml` — линт, типы, миграции и `alembic check`, тесты на Postgres-сервисе, e2e.
@@ -25,7 +25,8 @@
   - история сущности и активность workspace доступны через API; отставшая проекция помечается
     `consistency: eventual` с `lag_events` — закрыты сценарии спеки `event-log`
     «Воспроизводимость состояния» и «Отставание проекции»;
-  - ожидание блокировки журнала при публикации аудита ограничено `lock_timeout = 2s`.
+  - ожидание блокировки журнала при публикации аудита ограничено `lock_timeout = 2s`;
+  - автоматический скан-тест проверяет, что все изменяющие маршруты требуют CSRF-токен.
 
 ## В работе
 

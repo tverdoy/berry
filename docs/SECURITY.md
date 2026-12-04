@@ -20,7 +20,7 @@
 | 2 | Секреты не попадают в события event log | закрыт | `tests/integration/test_event_log_publish.py::test_secrets_are_redacted_in_payload` |
 | 3 | Пароль хранится только как argon2id-хеш с солью | закрыт | `tests/unit/test_passwords.py`, `tests/integration/test_identity_bootstrap.py::test_password_is_never_stored_in_plaintext` |
 | 4 | Сессии серверные, cookie httpOnly, отзыв работает | закрыт | `tests/integration/test_identity_sessions.py::test_login_sets_httponly_session_cookie`, `tests/integration/test_identity_sessions.py::test_admin_can_revoke_member_session` |
-| 5 | Изменяющие запросы требуют CSRF-токен | закрыт | `tests/integration/test_identity_sessions.py::test_mutating_request_without_csrf_token_is_rejected` |
+| 5 | Изменяющие запросы требуют CSRF-токен | закрыт | `tests/integration/test_identity_sessions.py::test_mutating_request_without_csrf_token_is_rejected`, `tests/integration/test_api_security.py::test_every_mutating_route_requires_csrf_token` |
 | 6 | Rate limit и временная блокировка входа | закрыт | `tests/integration/test_identity_rate_limit.py::test_login_is_blocked_after_limit_and_publishes_event` |
 | 7 | RBAC покрыт табличным тестом для всех действий и ролей | закрыт | `tests/unit/test_policy.py::test_role_matrix_matches_spec` |
 | 8 | Отказ в доступе публикуется событием | закрыт | `tests/integration/test_identity_rbac_api.py::test_viewer_cannot_create_project_and_denial_is_audited` |
