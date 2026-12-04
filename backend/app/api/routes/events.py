@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_actor, get_actor_short_lived
 from app.core.db import get_db_session, get_session_factory, session_scope
 from app.events.models import Event
-from app.events.reader import DEFAULT_LIMIT, EventScope, read_range
+from app.events.reader import DEFAULT_LIMIT, EventScope, read_entity_history, read_range
 from app.identity.models import Membership
 from app.identity.policy import Action, ActorContext, authorize
 
@@ -104,6 +104,27 @@ async def list_events(
         until=until,
         after_seq=after_seq,
         limit=limit,
+    )
+    return [_to_response(event) for event in events]
+
+
+@router.get("/entities/{entity_type}/{entity_id}", response_model=list[EventResponse])
+async def entity_history(
+    entity_type: str,
+    entity_id: str,
+    workspace_id: uuid.UUID | None = None,
+    actor: ActorContext = Depends(get_actor),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[EventResponse]:
+    """История изменений сущности: упорядоченная последовательность её событий.
+
+    Достаточна, чтобы восстановить состояние сущности по журналу, не обращаясь к таблицам
+    состояния. Область видимости — та же, что у чтения журнала.
+    """
+
+    scope = await _build_scope(session, actor, workspace_id)
+    events = await read_entity_history(
+        session, scope=scope, entity_type=entity_type, entity_id=entity_id
     )
     return [_to_response(event) for event in events]
 

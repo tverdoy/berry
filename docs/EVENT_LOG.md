@@ -116,6 +116,9 @@ async with session_scope() as session:
 - `subscribe(session_factory, scope=..., after_seq=...)` — подписка с продолжением от
   последнего полученного `seq`. Переподключение передаёт `after_seq` (или идентификатор
   последнего события через `resolve_seq`) и получает все последующие события без дублей.
+- HTTP: `GET /api/events` (диапазон и тип), `GET /api/events/stream` (подписка SSE),
+  `GET /api/events/entities/{entity_type}/{entity_id}` (история изменений сущности),
+  `GET /api/workspaces/{id}/activity` (счётчики из проекции).
 - `EventScope` задаёт область: `workspace_ids`, `include_all_global` (владельцы установки)
   и `global_actor_ids` (сам субъект). Пустая область не отдаёт ничего. Проверка прав
   участника выполняется в policy-слое до формирования области.
@@ -128,6 +131,8 @@ async with session_scope() as session:
 - `catch_up` применяет события после контрольной точки; `rebuild(use_snapshot=False)`
   пересобирает проекцию с начала журнала.
 - Пока журнал целостен, пересборка с начала даёт состояние, идентичное постепенному применению.
+- `projection_freshness(session, projection)` сравнивает контрольную точку с головой журнала;
+  чтение отстающей проекции помечается `consistency: eventual` и содержит `lag_events`.
 - Перед удалением событий политикой удержания каждая активная проекция снимает снапшот;
   после удержания пересборка идёт от снапшота (`rebuild(use_snapshot=True)`).
 
@@ -173,6 +178,8 @@ async with session_scope() as session:
 | Удержание: сроки и класс аудита | `tests/integration/test_event_log_retention.py::test_retention_deletes_expired_and_keeps_audit` |
 | Удержание не ломает проекции | `tests/integration/test_event_log_retention.py::test_retention_protects_events_required_by_projections` |
 | Отзыв сессии публикуется глобальным событием без workspace | `tests/integration/test_identity_session_events.py::test_viewer_cannot_read_session_revocation_events` |
+| История сущности через API упорядочена | `tests/integration/test_event_log_api_reads.py::test_entity_history_returns_ordered_events` |
+| Отставшая проекция помечается eventual | `tests/integration/test_event_log_api_reads.py::test_activity_marks_stale_projection_as_eventual` |
 | Журнал остаётся append-only после удержания | `tests/integration/test_event_log_retention.py::test_journal_stays_append_only_after_retention` |
 
 Запуск: `cd backend && uv run pytest tests/unit tests/integration`.

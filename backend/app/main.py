@@ -15,7 +15,16 @@ from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from app import __version__
 from app.api import health
 from app.api.middleware import RequestContextMiddleware
-from app.api.routes import auth, diagnostics, events, members, projects, tokens, workspaces
+from app.api.routes import (
+    activity,
+    auth,
+    diagnostics,
+    events,
+    members,
+    projects,
+    tokens,
+    workspaces,
+)
 from app.core.config import Settings, get_settings, validate_settings
 from app.core.context import get_correlation_id
 from app.core.db import dispose_engine
@@ -114,6 +123,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health.router)
     app.include_router(auth.router, prefix="/api")
     app.include_router(workspaces.router, prefix="/api")
+    app.include_router(activity.router, prefix="/api")
     app.include_router(members.router, prefix="/api")
     app.include_router(projects.router, prefix="/api")
     app.include_router(tokens.router, prefix="/api")

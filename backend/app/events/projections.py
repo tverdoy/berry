@@ -7,10 +7,11 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -84,6 +85,36 @@ async def set_checkpoint(session: AsyncSession, name: str, seq: int) -> None:
 
 async def get_snapshot(session: AsyncSession, name: str) -> ProjectionSnapshot | None:
     return await session.get(ProjectionSnapshot, name)
+
+
+@dataclass(frozen=True, slots=True)
+class Freshness:
+    """Свежесть проекции относительно журнала."""
+
+    projection: str
+    last_seq: int
+    head_seq: int
+    lag_events: int
+    eventual: bool
+
+
+async def projection_freshness(session: AsyncSession, projection: Projection) -> Freshness:
+    """Сравнивает контрольную точку проекции с головой журнала.
+
+    Отставшая проекция должна читаться с явной пометкой eventual: иначе устаревшее
+    состояние выдаётся за актуальное.
+    """
+
+    last_seq = await get_checkpoint(session, projection.name)
+    head_seq = int((await session.execute(select(func.max(Event.seq)))).scalar() or 0)
+    lag = max(0, head_seq - last_seq)
+    return Freshness(
+        projection=projection.name,
+        last_seq=last_seq,
+        head_seq=head_seq,
+        lag_events=lag,
+        eventual=lag > 0,
+    )
 
 
 async def apply_pending(

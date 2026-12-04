@@ -101,6 +101,11 @@ policy-слой (`app/identity/policy.py`); обработчики роли не
 не привязаны к workspace: они видны субъекту действия и пользователям с ролью `owner` хотя бы
 в одном workspace. Остальные события изолированы по workspace.
 
+Чтение журнала (`GET /api/events`, `/api/events/stream`,
+`/api/events/entities/{entity_type}/{entity_id}`) и проекции активности
+(`GET /api/workspaces/{id}/activity`) требует права `events.read`, которое есть у всех ролей;
+события чужого workspace не раскрываются (404).
+
 ## Соответствие тестам
 
 | Что проверяется | Тест |
@@ -116,5 +121,7 @@ policy-слой (`app/identity/policy.py`); обработчики роли не
 | Токены: хеш, область прав, отзыв, срок | `tests/integration/test_identity_tokens.py` |
 | Отказы в доступе и изоляция workspace | `tests/integration/test_identity_rbac_api.py` |
 | События аудита для всех действий доступа | `tests/integration/test_identity_audit.py` |
+| История сущности и изоляция чужого workspace | `tests/integration/test_event_log_api_reads.py` |
+| Активность workspace и пометка eventual | `tests/integration/test_event_log_api_reads.py::test_activity_marks_stale_projection_as_eventual` |
 
 Запуск: `cd backend && uv run pytest tests/unit tests/integration`.
