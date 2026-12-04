@@ -37,6 +37,26 @@ test('owner выпускает приглашение, показывает сс
   await expect(page.getByTestId('invite-row').first()).toContainText('отозвано');
 });
 
+test('owner исключает участника после подтверждения', async ({ page, browser }) => {
+  const workspaceId = await ownerWorkspaceId();
+  const member = await seedUserWithRole(browser, 'member', 'remove-member-e2e');
+  await member.context.close();
+
+  await signInOwner(page);
+  await page.goto(`/workspaces/${workspaceId}/members`);
+
+  const row = page.getByTestId('member-row').filter({ hasText: 'remove-member-e2e' });
+  await expect(row).toBeVisible();
+
+  await row.getByRole('button', { name: 'Исключить' }).click();
+  await expect(row.getByRole('button', { name: 'Точно исключить' })).toBeVisible();
+  await row.getByRole('button', { name: 'Точно исключить' }).click();
+
+  await expect(page.getByTestId('member-row').filter({ hasText: 'remove-member-e2e' })).toHaveCount(
+    0,
+  );
+});
+
 test('owner изменяет роль участника', async ({ page, browser }) => {
   const workspaceId = await ownerWorkspaceId();
   const member = await seedUserWithRole(browser, 'member', 'role-member-e2e');

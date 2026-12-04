@@ -70,11 +70,12 @@ async def create_user(session: AsyncSession, *, username: str, password: str) ->
         password_hash=await hash_password_async(password),
         is_active=True,
     )
-    session.add(user)
     try:
-        await session.flush()
+        # Savepoint: конфликт откатывает только эту вставку, а не всю транзакцию запроса.
+        async with session.begin_nested():
+            session.add(user)
+            await session.flush()
     except IntegrityError as exc:
-        await session.rollback()
         raise ConflictError("Имя пользователя уже занято") from exc
     return user
 

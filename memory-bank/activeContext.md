@@ -2,7 +2,7 @@
 
 ## Где мы сейчас
 
-Phase 1 (foundation) реализована в ветке `feat/office-foundation`. Локально зелёные: `ruff check`, `ruff format --check`, `mypy app tests`, `alembic check`, 168 unit и integration тестов, eslint, prettier, `tsc -b`, `vite build`, 13 e2e-тестов Playwright на пересобранном Docker-образе. Change `office-foundation`: 38/38 задач, `openspec validate --strict` проходит.
+Phase 1 (foundation) реализована в ветке `feat/office-foundation`. Локально зелёные: `ruff check`, `ruff format --check`, `mypy app tests`, `alembic check`, 170 unit и integration тестов, eslint, prettier, `tsc -b`, `vite build`, 14 e2e-тестов Playwright на пересобранном Docker-образе. Change `office-foundation`: 38/38 задач, `openspec validate --strict` проходит.
 
 Проведено независимое ревью Phase 1 (verifier): 4 high, 8 medium, 9 low находок. Исправлены все four high и существенная часть medium (см. `memory-bank/progress.md`).
 

@@ -85,11 +85,12 @@ async def create_project(
         visibility=visibility,
         created_by=created_by,
     )
-    session.add(project)
     try:
-        await session.flush()
+        # Savepoint: конфликт откатывает только эту вставку, а не всю транзакцию запроса.
+        async with session.begin_nested():
+            session.add(project)
+            await session.flush()
     except IntegrityError as exc:
-        await session.rollback()
         raise ConflictError("Проект с таким именем уже существует") from exc
     return project
 
@@ -121,9 +122,10 @@ async def update_project(
     project.name = name
     project.visibility = visibility
     try:
-        await session.flush()
+        # Savepoint: конфликт откатывает только это изменение, а не всю транзакцию запроса.
+        async with session.begin_nested():
+            await session.flush()
     except IntegrityError as exc:
-        await session.rollback()
         raise ConflictError("Проект с таким именем уже существует") from exc
     return project
 

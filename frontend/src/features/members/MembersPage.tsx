@@ -32,6 +32,7 @@ export function MembersPage() {
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
   const [draftRole, setDraftRole] = useState<Role>('viewer');
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
 
   const roleOptions = mayAssignOwner
     ? [...BASE_ROLE_OPTIONS, OWNER_ROLE_OPTION]
@@ -56,6 +57,7 @@ export function MembersPage() {
     setActionError(null);
     try {
       await removeMember(workspaceId, member.user_id);
+      setConfirmRemoveId(null);
       await resource.reload();
     } catch (cause) {
       setActionError(errorMessage(cause));
@@ -143,14 +145,33 @@ export function MembersPage() {
                         >
                           Изменить роль
                         </Button>
-                        <Button
-                          variant="danger"
-                          size="sm"
-                          loading={busyUserId === member.user_id}
-                          onClick={() => void handleRemove(member)}
-                        >
-                          Исключить
-                        </Button>
+                        {confirmRemoveId === member.user_id ? (
+                          <>
+                            <Button
+                              variant="danger"
+                              size="sm"
+                              loading={busyUserId === member.user_id}
+                              onClick={() => void handleRemove(member)}
+                            >
+                              Точно исключить
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setConfirmRemoveId(null)}
+                            >
+                              Отмена
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            onClick={() => setConfirmRemoveId(member.user_id)}
+                          >
+                            Исключить
+                          </Button>
+                        )}
                       </>
                     )
                   ) : (
