@@ -1,0 +1,112 @@
+/*
+ * Дизайн-токены berry. Все компоненты и поверхности используют только эти переменные,
+ * чтобы тему и плотность интерфейса можно было менять в одном месте.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* Палитра: нейтральная база + один акцент. */
+  --color-bg: #fbfbfa;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #f3f3f1;
+  --color-border: #e4e4e0;
+  --color-border-strong: #cfcfc9;
+  --color-text: #17171a;
+  --color-text-muted: #6b6b73;
+  --color-text-subtle: #9a9aa3;
+  --color-accent: #3d5afe;
+  --color-accent-hover: #2f49d8;
+  --color-accent-soft: #eef1ff;
+  --color-success: #17795e;
+  --color-success-soft: #e6f5ef;
+  --color-warning: #a8620a;
+  --color-warning-soft: #fdf3e3;
+  --color-danger: #c0362c;
+  --color-danger-hover: #a52d25;
+  --color-danger-soft: #fdeceb;
+  --color-on-accent: #ffffff;
+  --color-on-danger: #ffffff;
+  --color-focus: #3d5afe;
+
+  /* Типографика. */
+  --font-sans: 'Inter', 'SF Pro Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'SF Mono', 'Menlo', ui-monospace, monospace;
+  --font-size-xs: 0.75rem;
+  --font-size-sm: 0.875rem;
+  --font-size-md: 1rem;
+  --font-size-lg: 1.125rem;
+  --font-size-xl: 1.375rem;
+  --font-size-2xl: 1.75rem;
+  --line-height-tight: 1.2;
+  --line-height-normal: 1.5;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+
+  /* Шкала отступов (4px). */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-8: 3rem;
+
+  /* Геометрия. */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-accent: 3px;
+  --focus-ring-width: 2px;
+
+  /* Тени: плоские по умолчанию, глубина только у всплывающих слоёв. */
+  --shadow-sm: 0 1px 2px rgb(16 16 20 / 6%);
+  --shadow-md: 0 8px 24px rgb(16 16 20 / 10%);
+  --shadow-lg: 0 24px 64px rgb(16 16 20 / 18%);
+
+  /* Плотность и размеры. */
+  --control-height: 2.5rem;
+  --control-padding-x: 0.875rem;
+  --content-max-width: 72rem;
+  --sidebar-width: 16rem;
+  --surface-min-width: 32rem;
+
+  /* Движение. */
+  --duration-fast: 120ms;
+  --duration-normal: 200ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-bg: #101013;
+    --color-surface: #17171b;
+    --color-surface-raised: #1e1e23;
+    --color-surface-sunken: #0c0c0e;
+    --color-border: #2a2a30;
+    --color-border-strong: #3a3a42;
+    --color-text: #f2f2f4;
+    --color-text-muted: #a1a1ab;
+    --color-text-subtle: #6f6f7a;
+    --color-accent: #7c8cff;
+    --color-accent-hover: #98a5ff;
+    --color-accent-soft: #1c2142;
+    --color-success: #4cc39d;
+    --color-success-soft: #10261f;
+    --color-warning: #e0a458;
+    --color-warning-soft: #2b2113;
+    --color-danger: #f0706a;
+    --color-danger-hover: #db5b55;
+    --color-danger-soft: #2e1615;
+    --color-on-accent: #101013;
+    --color-on-danger: #101013;
+    --color-focus: #7c8cff;
+    --shadow-sm: 0 1px 2px rgb(0 0 0 / 40%);
+    --shadow-md: 0 8px 24px rgb(0 0 0 / 50%);
+    --shadow-lg: 0 24px 64px rgb(0 0 0 / 60%);
+  }
+}

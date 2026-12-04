@@ -1,0 +1,95 @@
+"""Unit-тесты policy-слоя: таблица прав RBAC и области прав токенов."""
+
+from __future__ import annotations
+
+import pytest
+from app.identity.policy import (
+    ACTION_SCOPES,
+    ROLE_PERMISSIONS,
+    TOKEN_SCOPES,
+    Action,
+    role_allows,
+    scope_allows,
+)
+from app.identity.roles import Role
+
+# Ожидаемая матрица прав по спецификации identity-access.
+SPEC_MATRIX: dict[Action, set[Role]] = {
+    Action.WORKSPACE_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    Action.WORKSPACE_UPDATE: {Role.OWNER, Role.ADMIN},
+    Action.WORKSPACE_DELETE: {Role.OWNER},
+    Action.MEMBER_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    Action.MEMBER_INVITE: {Role.OWNER, Role.ADMIN},
+    Action.MEMBER_UPDATE_ROLE: {Role.OWNER, Role.ADMIN},
+    Action.MEMBER_REMOVE: {Role.OWNER, Role.ADMIN},
+    Action.SESSION_READ: {Role.OWNER, Role.ADMIN},
+    Action.SESSION_REVOKE: {Role.OWNER, Role.ADMIN},
+    Action.PROJECT_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    Action.PROJECT_CREATE: {Role.OWNER, Role.ADMIN},
+    Action.PROJECT_UPDATE: {Role.OWNER, Role.ADMIN},
+    Action.PROJECT_DELETE: {Role.OWNER, Role.ADMIN},
+    Action.TASK_CREATE: {Role.OWNER, Role.ADMIN, Role.MEMBER},
+    Action.EVENTS_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+}
+
+READ_ACTIONS = {
+    Action.WORKSPACE_READ,
+    Action.MEMBER_READ,
+    Action.PROJECT_READ,
+    Action.EVENTS_READ,
+}
+
+
+ALL_ACTIONS: list[Action] = list(Action)
+
+
+@pytest.mark.parametrize("action", ALL_ACTIONS)
+def test_role_matrix_matches_spec(action: Action) -> None:
+    expected = SPEC_MATRIX[action]
+    for role in Role:
+        assert role_allows(role, action) is (role in expected), (role, action)
+
+
+def test_matrix_covers_every_action() -> None:
+    assert set(ROLE_PERMISSIONS) == set(Action)
+    assert set(SPEC_MATRIX) == set(Action)
+
+
+def test_viewer_is_read_only() -> None:
+    for action in Action:
+        if action in READ_ACTIONS:
+            assert role_allows(Role.VIEWER, action)
+        else:
+            assert not role_allows(Role.VIEWER, action)
+
+
+def test_member_works_with_tasks_but_does_not_manage_members() -> None:
+    assert role_allows(Role.MEMBER, Action.TASK_CREATE)
+    assert not role_allows(Role.MEMBER, Action.MEMBER_INVITE)
+    assert not role_allows(Role.MEMBER, Action.MEMBER_UPDATE_ROLE)
+    assert not role_allows(Role.MEMBER, Action.MEMBER_REMOVE)
+    assert not role_allows(Role.MEMBER, Action.PROJECT_CREATE)
+
+
+def test_admin_manages_members_and_projects_but_cannot_delete_workspace() -> None:
+    assert role_allows(Role.ADMIN, Action.MEMBER_INVITE)
+    assert role_allows(Role.ADMIN, Action.PROJECT_CREATE)
+    assert not role_allows(Role.ADMIN, Action.WORKSPACE_DELETE)
+
+
+def test_only_owner_deletes_workspace() -> None:
+    assert role_allows(Role.OWNER, Action.WORKSPACE_DELETE)
+    for role in (Role.ADMIN, Role.MEMBER, Role.VIEWER):
+        assert not role_allows(role, Action.WORKSPACE_DELETE)
+
+
+def test_every_action_has_token_scope() -> None:
+    assert set(ACTION_SCOPES) == set(Action)
+    assert TOKEN_SCOPES == set(ACTION_SCOPES.values())
+
+
+def test_scope_allows_enforces_token_scope() -> None:
+    assert scope_allows(None, Action.PROJECT_CREATE)
+    assert scope_allows(frozenset({"projects:write"}), Action.PROJECT_CREATE)
+    assert not scope_allows(frozenset({"projects:read"}), Action.PROJECT_CREATE)
+    assert not scope_allows(frozenset(), Action.WORKSPACE_READ)

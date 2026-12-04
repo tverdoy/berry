@@ -1,0 +1,78 @@
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { request } from '@playwright/test';
+
+const API_BASE_URL = process.env.BERRY_API_URL ?? 'http://localhost:8000';
+const OWNER_USERNAME = process.env.BERRY_E2E_OWNER_USERNAME ?? 'owner';
+const OWNER_PASSWORD = process.env.BERRY_E2E_OWNER_PASSWORD ?? 'owner-password-123';
+
+const RESET_SQL =
+  'TRUNCATE events, projection_checkpoints, projection_snapshots, workspace_activity, jobs, ' +
+  'users, workspaces, memberships, projects, project_members, sessions, invites, ' +
+  'personal_access_tokens, login_attempts RESTART IDENTITY CASCADE';
+
+/**
+ * Подготовка окружения перед прогоном: опциональный сброс БД и проверка владельца.
+ * Результат проверки передаётся в тесты через переменную окружения.
+ */
+async function globalSetup(): Promise<void> {
+  if (process.env.BERRY_E2E_RESET_DB === '1') {
+    resetDatabase();
+  }
+
+  const api = await request.newContext({ baseURL: API_BASE_URL });
+  try {
+    const statusResponse = await api.get('/api/auth/bootstrap/status');
+    if (!statusResponse.ok()) {
+      throw new Error(
+        `API недоступен (${statusResponse.status()}): ${await statusResponse.text()}`,
+      );
+    }
+    const status = (await statusResponse.json()) as { open: boolean };
+    process.env.BERRY_E2E_INSTALLATION_EMPTY = status.open ? '1' : '0';
+
+    if (status.open) {
+      // Установка пуста: первого пользователя создаёт UI-тест bootstrap.
+      return;
+    }
+
+    const login = await api.post('/api/auth/login', {
+      data: { username: OWNER_USERNAME, password: OWNER_PASSWORD },
+    });
+    if (!login.ok()) {
+      throw new Error(
+        `В dev-БД есть пользователи, но владелец «${OWNER_USERNAME}» не может войти. ` +
+          'Выполните «make e2e-reset», чтобы начать с пустой установки.',
+      );
+    }
+  } finally {
+    await api.dispose();
+  }
+}
+
+function resetDatabase(): void {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+  execFileSync(
+    'docker',
+    [
+      'compose',
+      '-f',
+      'deploy/compose.yaml',
+      'exec',
+      '-T',
+      'postgres',
+      'psql',
+      '-U',
+      'berry',
+      '-d',
+      'berry',
+      '-c',
+      RESET_SQL,
+    ],
+    { cwd: repoRoot, stdio: 'inherit' },
+  );
+}
+
+export default globalSetup;

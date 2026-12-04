@@ -1,0 +1,382 @@
+/*
+ * Дизайн-система berry: базовые компоненты.
+ * Все значения — CSS-переменные из tokens.css.
+ */
+
+/* Кнопка. */
+
+.bd-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  height: var(--control-height);
+  padding: 0 var(--control-padding-x);
+  border: var(--border-width) solid transparent;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+.bd-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.bd-button--primary {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.bd-button--primary:hover:not(:disabled) {
+  background: var(--color-accent-hover);
+}
+
+.bd-button--secondary {
+  background: var(--color-surface);
+  color: var(--color-text);
+  border-color: var(--color-border-strong);
+}
+
+.bd-button--secondary:hover:not(:disabled) {
+  background: var(--color-surface-sunken);
+}
+
+.bd-button--ghost {
+  background: transparent;
+  color: var(--color-text-muted);
+}
+
+.bd-button--ghost:hover:not(:disabled) {
+  background: var(--color-surface-sunken);
+  color: var(--color-text);
+}
+
+.bd-button--danger {
+  background: var(--color-danger);
+  color: var(--color-on-danger);
+}
+
+.bd-button--danger:hover:not(:disabled) {
+  background: var(--color-danger-hover);
+}
+
+.bd-button--sm {
+  height: calc(var(--control-height) - var(--space-2));
+  padding: 0 var(--space-3);
+  font-size: var(--font-size-xs);
+}
+
+.bd-button--full {
+  width: 100%;
+}
+
+.bd-button__spinner {
+  width: var(--space-3);
+  height: var(--space-3);
+  border: 2px solid currentcolor;
+  border-right-color: transparent;
+  border-radius: var(--radius-pill);
+  animation: bd-spin var(--duration-normal) linear infinite;
+}
+
+@keyframes bd-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Поле формы. */
+
+.bd-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.bd-field__label-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1);
+}
+
+.bd-field__label {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text);
+}
+
+.bd-field__required {
+  color: var(--color-danger);
+  font-size: var(--font-size-sm);
+}
+
+.bd-field__control {
+  width: 100%;
+  height: var(--control-height);
+  padding: 0 var(--control-padding-x);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-family: inherit;
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-normal);
+}
+
+.bd-field__control::placeholder {
+  color: var(--color-text-subtle);
+}
+
+.bd-field__control:disabled {
+  background: var(--color-surface-sunken);
+  color: var(--color-text-muted);
+  cursor: not-allowed;
+}
+
+.bd-field__control[aria-invalid='true'] {
+  border-color: var(--color-danger);
+}
+
+.bd-field__hint {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.bd-field__error {
+  font-size: var(--font-size-xs);
+  color: var(--color-danger);
+}
+
+textarea.bd-field__control {
+  height: auto;
+  min-height: calc(var(--control-height) * 2);
+  padding: var(--space-2) var(--control-padding-x);
+  resize: vertical;
+}
+
+/* Группа полей. */
+
+.bd-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.bd-fieldset legend {
+  padding: 0;
+}
+
+/* Карточка. */
+
+.bd-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-5);
+  background: var(--color-surface);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+}
+
+.bd-card__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.bd-card__title {
+  font-size: var(--font-size-lg);
+}
+
+.bd-card__description {
+  margin-top: var(--space-1);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.bd-card__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+/* Таблица. */
+
+.bd-table-wrap {
+  overflow-x: auto;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.bd-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-size-sm);
+}
+
+.bd-table caption {
+  padding: var(--space-3) var(--space-4);
+  text-align: left;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.bd-table th,
+.bd-table td {
+  padding: var(--space-3) var(--space-4);
+  text-align: left;
+  vertical-align: top;
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+
+.bd-table th {
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.bd-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.bd-table__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.bd-table__empty {
+  padding: var(--space-6) var(--space-4);
+  text-align: center;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+/* Уведомление. */
+
+.bd-alert {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-left-width: var(--border-width-accent);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm);
+}
+
+.bd-alert__title {
+  font-weight: var(--font-weight-semibold);
+}
+
+.bd-alert--info {
+  background: var(--color-accent-soft);
+  border-left-color: var(--color-accent);
+  color: var(--color-text);
+}
+
+.bd-alert--success {
+  background: var(--color-success-soft);
+  border-left-color: var(--color-success);
+  color: var(--color-text);
+}
+
+.bd-alert--warning {
+  background: var(--color-warning-soft);
+  border-left-color: var(--color-warning);
+  color: var(--color-text);
+}
+
+.bd-alert--error {
+  background: var(--color-danger-soft);
+  border-left-color: var(--color-danger);
+  color: var(--color-text);
+}
+
+.bd-alert__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* Метка. */
+
+.bd-badge {
+  display: inline-flex;
+  align-items: center;
+  height: calc(var(--control-height) - var(--space-4));
+  padding: 0 var(--space-2);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-sunken);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+}
+
+.bd-badge--accent {
+  background: var(--color-accent-soft);
+  border-color: transparent;
+  color: var(--color-accent);
+}
+
+.bd-badge--success {
+  background: var(--color-success-soft);
+  border-color: transparent;
+  color: var(--color-success);
+}
+
+.bd-badge--warning {
+  background: var(--color-warning-soft);
+  border-color: transparent;
+  color: var(--color-warning);
+}
+
+.bd-badge--danger {
+  background: var(--color-danger-soft);
+  border-color: transparent;
+  color: var(--color-danger);
+}
+
+/* Горизонтальный ряд. */
+
+.bd-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.bd-row--tight {
+  gap: var(--space-2);
+}
+
+.bd-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.bd-stack--tight {
+  gap: var(--space-2);
+}

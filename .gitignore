@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.coverage
+htmlcov/
+
+# Node
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Env и секреты
+.env
+.env.*
+!.env.example
+
+# Docker и данные
+.docker-data/
+postgres-data/
+
+# Логи и системные файлы
+*.log
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+
+# Артефакты тестов и сборки фронтенда
+playwright-report/
+test-results/
+frontend/dist/
+
+# Агентское состояние
+.minimax/

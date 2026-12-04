@@ -1,0 +1,186 @@
+# Development
+
+Как поднять окружение berry с чистой машины и что где лежит в репозитории.
+
+## Требования
+
+| Инструмент | Версия | Примечание |
+|---|---|---|
+| Python | 3.12 | uv скачает интерпретатор сам, если его нет в системе |
+| uv | 0.5.9+ | управление зависимостями backend |
+| Node.js | 22+ | для фронтенда и e2e |
+| pnpm | 12.x | пакетный менеджер фронтенда |
+| Docker + Docker Compose | v2 | Postgres, API и воркер в контейнерах |
+| make | 3.81+ | обёртка над командами |
+
+Проверка: `uv --version`, `node --version`, `pnpm --version`, `docker compose version`, `make --version`.
+
+Версия Python зафиксирована в `backend/.python-version` (3.12): uv использует её и при необходимости скачивает интерпретатор.
+
+## Быстрый старт
+
+```bash
+git clone <url-репозитория> berry
+cd berry
+
+make install                 # uv sync + pnpm install
+make up                      # Postgres, миграции, API, воркер
+curl localhost:8000/health/ready
+```
+
+`make up` дожидается, пока сервисы станут healthy (таймаут 180 секунд), поэтому проверка readiness
+сразу после команды корректна. Состояние сервисов: `make ps`.
+
+Ожидаемый ответ readiness:
+
+```json
+{"status": "ready", "checks": {"database": "ok", "migrations": "ok"}, "revision": "..."}
+```
+
+Фронтенд в режиме разработки запускается отдельно:
+
+```bash
+cd frontend && pnpm dev      # http://localhost:5173, проксирует /api и /health на :8000
+```
+
+## Вариант для разработки backend с hot reload
+
+API и воркер запускаются на хосте, в контейнере остаётся только Postgres:
+
+```bash
+docker compose -f deploy/compose.yaml up -d postgres   # Postgres на localhost:5433
+cd backend
+uv run alembic upgrade head
+uv run uvicorn app.main:app --reload --port 8000       # API
+uv run python -m app.worker                           # воркер (в другом терминале)
+```
+
+## Порты
+
+| Сервис | Порт на хосте |
+|---|---|
+| Postgres | 5433 |
+| API | 8000 |
+| Frontend dev | 5173 |
+| Frontend preview | 4173 |
+
+Postgres публикуется на 5433, чтобы не конфликтовать с локальными установками на 5432.
+Если порт занят, поменяйте левую часть маппинга в `deploy/compose.yaml`.
+
+## Структура репозитория
+
+```
+backend/
+  app/
+    api/             HTTP-обработчики, middleware, зависимости
+    core/            конфиг, контекст выполнения, логи, редакция секретов, доступ к БД
+    events/          публикация и чтение event log, проекции, политика удержания
+    identity/        пользователи, сессии, приглашения, RBAC, personal access tokens
+    observability/   трассировка, метрики, health и readiness, диагностика
+    worker/          очередь фоновых задач и воркер
+  migrations/        миграции Alembic
+  tests/             unit и integration тесты
+  Dockerfile         общий образ API и воркера
+frontend/
+  src/
+    app/             каркас приложения и роутинг
+    design/          дизайн-токены и базовые стили
+    features/        экраны: вход, приглашения, workspaces, участники, токены
+    api/             клиент API
+  e2e/               браузерные тесты Playwright
+deploy/
+  compose.yaml       Postgres, миграции, API, воркер
+  .env.example       шаблон переменных окружения
+docs/                документация проекта
+openspec/            спецификации и изменения OpenSpec
+Makefile             команды разработки
+```
+
+## Команды make
+
+| Команда | Что делает |
+|---|---|
+| `make install` | установить зависимости backend и frontend |
+| `make lint` | ruff, ruff format, mypy, eslint, prettier, tsc |
+| `make format` | отформатировать код обоих пакетов |
+| `make test-unit` | unit-тесты backend |
+| `make test-integration` | integration-тесты (нужен запущенный Postgres) |
+| `make build` | собрать оба пакета |
+| `make up` / `make down` | поднять / остановить локальное окружение |
+| `make logs` / `make ps` | логи и состояние сервисов |
+| `make migrate` / `make migrate-down` | применить / откатить последнюю миграцию |
+| `make e2e` | браузерные e2e-тесты |
+
+## Переменные окружения
+
+Все переменные читаются с префиксом `BERRY_`. Шаблон — `deploy/.env.example`;
+скопируйте его в `.env` в корне репозитория и при необходимости измените.
+
+| Переменная | Значение по умолчанию | Назначение |
+|---|---|---|
+| `BERRY_ENVIRONMENT` | `development` | `development`, `test`, `production` |
+| `BERRY_LOG_FORMAT` | `json` | `json` или `console` |
+| `BERRY_LOG_LEVEL` | `INFO` | уровень логирования |
+| `BERRY_DATABASE_URL` | `postgresql+asyncpg://berry:berry@localhost:5433/berry` | подключение к Postgres |
+| `BERRY_API_HOST` / `BERRY_API_PORT` | `0.0.0.0` / `8000` | адрес API |
+| `BERRY_CORS_ORIGINS` | `["http://localhost:5173"]` | разрешённые источники |
+| `BERRY_SESSION_COOKIE_SECURE` | `false` | `true` в production (HTTPS) |
+| `BERRY_OTEL_ENABLED` | `true` | трассировка OpenTelemetry |
+| `BERRY_OTEL_EXPORTER_OTLP_ENDPOINT` | — | куда отправлять спаны |
+| `BERRY_WORKER_ID` | `worker-1` | идентификатор воркера |
+| `BERRY_EVENT_RETENTION_DAYS` | `90` | срок хранения событий |
+| `BERRY_AUDIT_RETENTION_DAYS` | `365` | срок хранения событий аудита |
+
+Приоритет источников: переменные окружения выше `.env`; из двух файлов (`backend/.env` и `.env` в корне)
+приоритет у корневого.
+
+## Миграции
+
+```bash
+make migrate                              # применить все миграции
+make migrate-down                         # откатить последнюю
+cd backend && uv run alembic revision -m "описание"   # создать новую
+```
+
+Миграции применяются отдельным шагом до запуска API и воркеров (сервис `migrate` в Compose).
+Readiness проверяет, что применённая ревизия совпадает с head.
+
+## Тесты
+
+```bash
+make test-unit           # без внешних зависимостей
+make test-integration    # нужен Postgres: make up или docker compose up -d postgres
+make e2e                 # браузерные тесты: сначала очищают данные dev-БД, затем Playwright
+```
+
+Первый запуск e2e требует браузер: `cd frontend && pnpm exec playwright install chromium`.
+Сценарии идут последовательно против общей dev-БД и начинаются с пустой установки, поэтому
+`make e2e` сначала вызывает `make e2e-reset`. В CI база чистая, сброс не нужен; локально его
+можно выполнить и из Playwright: `BERRY_E2E_RESET_DB=1 pnpm test:e2e`.
+
+Integration-тесты работают с той БД, на которую указывает `BERRY_DATABASE_URL`.
+Для отдельной тестовой БД поднимите второй Postgres и передайте его адрес:
+
+```bash
+BERRY_DATABASE_URL=postgresql+asyncpg://berry:berry@localhost:5433/berry_test make test-integration
+```
+
+## Линтеры и типы
+
+```bash
+make lint      # проверка
+make format    # автоисправление и форматирование
+```
+
+Backend: ruff (линт и формат), mypy в строгом режиме. Frontend: eslint, prettier, tsc.
+
+## Частые проблемы
+
+- **Порт 5433 или 8000 занят.** Поменяйте левую часть маппинга портов в `deploy/compose.yaml`.
+- **`pnpm install` падает с `ERR_PNPM_IGNORED_BUILDS`.** pnpm 12 требует явного разрешения build-скриптов:
+  список разрешённых пакетов хранится в `frontend/pnpm-workspace.yaml` (`allowBuilds`).
+- **Сборка образа не может скачать образ uv из GHCR.** Образ не используется: uv ставится из PyPI
+  внутри `python:3.12-slim` (см. `backend/Dockerfile`).
+- **Readiness отвечает 503 с `migrations: outdated`.** Примените миграции: `make migrate`.
+- **Старые контейнеры мешают.** `make down` останавливает стек; `docker compose -f deploy/compose.yaml down -v`
+  дополнительно удаляет данные Postgres.

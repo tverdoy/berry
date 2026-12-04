@@ -1,0 +1,186 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [trunk]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.5.9"
+  PNPM_VERSION: "12.16.1"
+  NODE_VERSION: "22"
+
+jobs:
+  backend-checks:
+    name: "Backend: линт и типы"
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - name: Установить uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Установить зависимости
+        run: uv sync --frozen --dev
+      - name: ruff check
+        run: uv run ruff check .
+      - name: ruff format
+        run: uv run ruff format --check .
+      - name: mypy
+        run: uv run mypy app tests
+
+  backend-tests:
+    name: "Backend: unit и integration тесты"
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: berry
+          POSTGRES_PASSWORD: berry
+          POSTGRES_DB: berry_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      BERRY_ENVIRONMENT: test
+      BERRY_LOG_FORMAT: json
+      BERRY_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Установить uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Установить зависимости
+        run: uv sync --frozen --dev
+      - name: Применить миграции
+        run: uv run alembic upgrade head
+      - name: Unit-тесты
+        run: uv run pytest tests/unit
+      - name: Integration-тесты
+        run: uv run pytest tests/integration
+
+  frontend-checks:
+    name: "Frontend: линт, типы, сборка"
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - name: Установить pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - name: Установить Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Установить зависимости
+        run: pnpm install --frozen-lockfile
+      - name: eslint
+        run: pnpm lint
+      - name: prettier
+        run: pnpm format
+      - name: TypeScript
+        run: pnpm typecheck
+      - name: Сборка
+        run: pnpm build
+
+  e2e:
+    name: "E2E: сквозной сценарий"
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: berry
+          POSTGRES_PASSWORD: berry
+          POSTGRES_DB: berry_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      BERRY_ENVIRONMENT: test
+      BERRY_LOG_FORMAT: json
+      BERRY_OTEL_ENABLED: "false"
+      BERRY_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_test
+      BERRY_API_URL: http://localhost:8000
+      BERRY_E2E_BASE_URL: http://localhost:5173
+    steps:
+      - uses: actions/checkout@v4
+      - name: Установить uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Установить зависимости backend
+        run: uv sync --frozen --dev
+        working-directory: backend
+      - name: Применить миграции
+        run: uv run alembic upgrade head
+        working-directory: backend
+      - name: Запустить API
+        run: nohup uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 > /tmp/api.log 2>&1 &
+        working-directory: backend
+      - name: Дождаться readiness
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://localhost:8000/health/ready > /dev/null; then
+              echo "API готов"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "API не ответил readiness"
+          cat /tmp/api.log
+          exit 1
+      - name: Установить pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - name: Установить Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Установить зависимости frontend
+        run: pnpm install --frozen-lockfile
+        working-directory: frontend
+      - name: Установить браузер Playwright
+        run: pnpm exec playwright install --with-deps chromium
+        working-directory: frontend
+      - name: E2E-тесты
+        run: pnpm test:e2e
+        working-directory: frontend
+      - name: Логи API при падении
+        if: failure()
+        run: cat /tmp/api.log
+

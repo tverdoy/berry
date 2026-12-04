@@ -1,0 +1,82 @@
+"""Сервис пользователей: создание, поиск и аутентификация по username и паролю."""
+
+from __future__ import annotations
+
+import re
+import uuid
+
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import ConflictError, ValidationError
+from app.identity.models import User
+from app.identity.passwords import (
+    hash_password_async,
+    validate_password_strength,
+    verify_password_async,
+)
+
+USERNAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_.-]{2,63}$")
+
+
+def normalize_username(value: str) -> str:
+    return value.strip().lower()
+
+
+def validate_username(value: str) -> str:
+    username = normalize_username(value)
+    if not USERNAME_PATTERN.match(username):
+        raise ValidationError(
+            "Имя пользователя: 3–64 символа, латиница, цифры, точка, дефис и подчёркивание"
+        )
+    return username
+
+
+async def get_by_username(session: AsyncSession, username: str) -> User | None:
+    result = await session.execute(
+        select(User).where(User.username == normalize_username(username))
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_by_id(session: AsyncSession, user_id: uuid.UUID) -> User | None:
+    return await session.get(User, user_id)
+
+
+async def count_users(session: AsyncSession) -> int:
+    return int((await session.execute(select(func.count()).select_from(User))).scalar_one())
+
+
+async def create_user(session: AsyncSession, *, username: str, password: str) -> User:
+    """Создаёт пользователя: пароль хешируется argon2id, открытый пароль не сохраняется."""
+
+    normalized = validate_username(username)
+    validate_password_strength(password)
+    user = User(
+        username=normalized,
+        password_hash=await hash_password_async(password),
+        is_active=True,
+    )
+    session.add(user)
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise ConflictError("Имя пользователя уже занято") from exc
+    return user
+
+
+async def authenticate(session: AsyncSession, *, username: str, password: str) -> User | None:
+    """Проверяет учётные данные.
+
+    Возвращает `None` и для несуществующего пользователя, и для неверного пароля:
+    вызывающий не должен раскрывать, какое из полей неверно.
+    """
+
+    user = await get_by_username(session, username)
+    if user is None or not user.is_active:
+        return None
+    if not await verify_password_async(user.password_hash, password):
+        return None
+    return user

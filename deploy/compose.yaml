@@ -1,0 +1,88 @@
+name: berry
+
+x-app-image: &app-image
+  build:
+    context: ../backend
+    dockerfile: Dockerfile
+
+x-app-env: &app-env
+  BERRY_ENVIRONMENT: development
+  BERRY_LOG_FORMAT: json
+  BERRY_LOG_LEVEL: INFO
+  BERRY_DATABASE_URL: postgresql+asyncpg://berry:berry@postgres:5432/berry
+  BERRY_SESSION_COOKIE_SECURE: "false"
+  BERRY_OTEL_ENABLED: "true"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: berry
+      POSTGRES_PASSWORD: berry
+      POSTGRES_DB: berry
+    ports:
+      # 5433 на хосте: 5432 может быть занят другим проектом.
+      - "5433:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U berry -d berry"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+    restart: unless-stopped
+
+  # Миграции применяются отдельным шагом до запуска API и воркеров.
+  migrate:
+    <<: *app-image
+    command: ["alembic", "upgrade", "head"]
+    environment: *app-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *app-image
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *app-env
+      BERRY_OTEL_SERVICE_NAME: berry-api
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3).status == 200 else 1)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  worker:
+    <<: *app-image
+    command: ["python", "-m", "app.worker"]
+    environment:
+      <<: *app-env
+      BERRY_OTEL_SERVICE_NAME: berry-worker
+      BERRY_WORKER_ID: worker-1
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  postgres-data:

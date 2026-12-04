@@ -1,0 +1,131 @@
+"""Точка входа API."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, Response
+from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+
+from app import __version__
+from app.api import health
+from app.api.middleware import RequestContextMiddleware
+from app.api.routes import auth, diagnostics, events, members, projects, tokens, workspaces
+from app.core.config import Settings, get_settings
+from app.core.context import get_correlation_id
+from app.core.db import dispose_engine
+from app.core.errors import AppError
+from app.core.logging import configure_logging, get_logger
+from app.observability.metrics import render_metrics
+from app.observability.tracing import configure_tracing, shutdown_tracing
+
+log = get_logger(__name__)
+
+
+def _error_response(
+    status_code: int, code: str, message: str, details: dict[str, Any]
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "error": {
+                "code": code,
+                "message": message,
+                "details": details,
+                "correlation_id": get_correlation_id(),
+            }
+        },
+    )
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
+    configure_logging(settings)
+    configure_tracing(settings)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        log.info("api.start", version=__version__, environment=settings.environment)
+        try:
+            yield
+        finally:
+            log.info("api.stop")
+            shutdown_tracing()
+            await dispose_engine()
+
+    app = FastAPI(
+        title="berry",
+        version=__version__,
+        description="Командный сервер-оркестратор office",
+        lifespan=lifespan,
+        docs_url=None if settings.is_production else "/docs",
+        redoc_url=None,
+        openapi_url=None if settings.is_production else "/openapi.json",
+        # Встроенная телеметрия FastAPI отключена: она дублировала бы явную инструментацию
+        # (FastAPIInstrumentor ниже) и несовместима с opentelemetry-api 1.46 — вызов
+        # _logs.get_logger идёт с позиционными аргументами, которые в этой версии keyword-only.
+        # Трассировка и метрики включаются явно, поведение не зависит от версии OTel.
+        telemetry={"tracing": False, "metrics": False, "logs": False},
+    )
+    app.add_middleware(RequestContextMiddleware)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.exception_handler(AppError)
+    async def handle_app_error(_: Request, exc: AppError) -> JSONResponse:
+        return _error_response(exc.status_code, exc.code, exc.message, exc.details)
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_request_validation_error(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        """Ошибки валидации тела запроса — в общем конверте с correlation_id."""
+
+        errors = [
+            {
+                "loc": [str(part) for part in error.get("loc", ())],
+                "msg": str(error.get("msg", "")),
+                "type": str(error.get("type", "")),
+            }
+            for error in exc.errors()
+        ]
+        log.info("http.validation_error", path=request.url.path, errors=len(errors))
+        return _error_response(
+            400, "validation_error", "Некорректные данные запроса", {"errors": errors}
+        )
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+        log.exception("http.unhandled_error", path=request.url.path)
+        return _error_response(500, "internal_error", "Внутренняя ошибка", {})
+
+    app.include_router(health.router)
+    app.include_router(auth.router, prefix="/api")
+    app.include_router(workspaces.router, prefix="/api")
+    app.include_router(members.router, prefix="/api")
+    app.include_router(projects.router, prefix="/api")
+    app.include_router(tokens.router, prefix="/api")
+    app.include_router(events.router, prefix="/api")
+    app.include_router(diagnostics.router, prefix="/api")
+
+    @app.get("/metrics", tags=["observability"], include_in_schema=False)
+    async def metrics() -> Response:
+        body, content_type = render_metrics()
+        return Response(content=body, media_type=content_type)
+
+    if settings.otel_enabled:
+        FastAPIInstrumentor.instrument_app(app, excluded_urls="/health/live,/health/ready,/metrics")
+    return app
+
+
+app = create_app()
