@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
-from sqlalchemy.ext.asyncio import AsyncSession
+import time
+import uuid
+
+from app.core.context import Actor
+from app.events.publisher import EVENT_LOG_LOCK_KEY
+from app.identity.audit import publish_audit
+from app.identity.events import ACCESS_DENIED
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.helpers import (
     DEFAULT_PASSWORD,
@@ -123,6 +131,32 @@ async def test_all_access_actions_are_audited(
 
     # Секреты не попадают в события аудита.
     assert DEFAULT_PASSWORD not in str([event.payload for event in events])
+
+
+async def test_audit_publication_does_not_hang_when_log_lock_is_held(
+    session_factory: async_sessionmaker[AsyncSession],
+    request_context: None,
+) -> None:
+    """Ожидание блокировки журнала в аудите ограничено: запрос не зависает."""
+
+    async with session_factory() as holder:
+        await holder.execute(
+            text("SELECT pg_advisory_xact_lock(:key)"), {"key": EVENT_LOG_LOCK_KEY}
+        )
+        started = time.monotonic()
+
+        await publish_audit(
+            event_type=ACCESS_DENIED,
+            payload={
+                "action": "workspace.read",
+                "resource_type": "workspace",
+                "reason": "lock_is_held",
+            },
+            actor=Actor(type="user", id=str(uuid.uuid4())),
+        )
+
+        assert time.monotonic() - started < 10
+        await holder.rollback()
 
 
 async def test_role_change_event_contains_actor_and_roles(
