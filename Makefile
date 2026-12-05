@@ -5,7 +5,7 @@ FRONTEND := frontend
 COMPOSE := docker compose -f deploy/compose.yaml
 
 .DEFAULT_GOAL := help
-.PHONY: help install lint format typecheck test test-unit test-integration build up down logs ps migrate migrate-down e2e
+.PHONY: help install lint format typecheck test test-unit test-integration eval build up down logs ps migrate migrate-down e2e
 
 help: ## Показать список команд
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -34,6 +34,9 @@ test-unit: ## Unit-тесты
 
 test-integration: ## Integration-тесты (нужен Postgres из make up)
 	cd $(BACKEND) && uv run pytest tests/integration
+
+eval: ## Eval-набор рантайма агента на фиктивном провайдере (нужен Postgres и BERRY_MASTER_KEY)
+	cd $(BACKEND) && uv run python -m evals.runner --provider fake
 
 build: ## Собрать оба пакета
 	cd $(BACKEND) && uv build

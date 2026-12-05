@@ -9,8 +9,17 @@ from app.core.config import Settings
 
 DOC = Path(__file__).resolve().parents[3] / "docs" / "DEVELOPMENT.md"
 
-# Переменные, которые читает не Settings, а тестовый раннер или фронтенд.
-EXTERNAL_VARIABLES = frozenset({"BERRY_TEST_DATABASE_URL"})
+# Переменные, которые читает не Settings, а тестовый раннер, eval-набор или фронтенд.
+EXTERNAL_VARIABLES = frozenset(
+    {
+        "BERRY_TEST_DATABASE_URL",
+        "BERRY_EVAL_BASE_URL",
+        "BERRY_EVAL_API_KEY",
+        "BERRY_EVAL_MODEL",
+        "BERRY_EVAL_PROVIDER_TYPE",
+        "BERRY_EVAL_FALLBACK_MODEL",
+    }
+)
 
 _VARIABLE = re.compile(r"`(BERRY_[A-Z0-9_]+)`")
 

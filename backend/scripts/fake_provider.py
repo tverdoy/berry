@@ -1,0 +1,428 @@
+"""Фиктивный OpenAI-совместимый провайдер: e2e, eval-набор и ручная проверка без ключей.
+
+Запуск (из backend/):
+
+    uv run python scripts/fake_provider.py --port 8001
+
+Сервер отвечает на `GET /v1/models` (проверка подключения) и `POST /v1/chat/completions`
+(поток и обычный вызов). Текст детерминирован: одинаковый запрос даёт одинаковый ответ,
+поэтому сценарии проверяются точным сравнением.
+
+Отказы, задержки и вызов тулза управляются именем модели или меткой в последнем
+сообщении пользователя; метка приоритетнее имени модели.
+
+| Имя модели или метка | Поведение |
+|---|---|
+| `fake-gpt` | потоковый ответ из нескольких фрагментов |
+| `fake-fail-auth`, `[fail:auth]` | 401: неверный ключ |
+| `fake-fail-rate-limited`, `[fail:rate_limited]` | 429 |
+| `fake-fail-unavailable`, `[fail:unavailable]` | 503 |
+| `fake-fail-bad-request`, `[fail:bad_request]` | 400 |
+| `fake-fail-context`, `[fail:context]` | 400 с `context_length_exceeded` |
+| `fake-fail-protocol`, `[fail:protocol]` | кадр потока без JSON |
+| `fake-fail-after-first-chunk`, `[fail:after_first_chunk]` | отказ после первого фрагмента |
+| `fake-tool-call`, `[tool-call]` | вызов тулза вместо текста |
+| `[delay:<секунды>]` | пауза перед ответом |
+| `[chunks:<n>]` | число фрагментов потока |
+| `[cached:<n>]` | кэшированные токены в usage |
+
+Ключ авторизации задаётся `--api-key` (по умолчанию `fake-key`): без него сервер отвечает 401.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import math
+import re
+import time
+import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from typing import Any
+
+import uvicorn
+from fastapi import FastAPI, Header, Request, Response
+from fastapi.responses import JSONResponse, StreamingResponse
+
+DEFAULT_API_KEY = "fake-key"
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 8001
+DEFAULT_CHUNK_DELAY = 0.05
+DEFAULT_CHUNK_SIZE = 24
+DEFAULT_MODEL = "fake-gpt"
+ANSWER_PREFIX = "Ответ фиктивного провайдера: "
+
+MODEL_IDS = (
+    "fake-gpt",
+    "fake-fail-auth",
+    "fake-fail-rate-limited",
+    "fake-fail-unavailable",
+    "fake-fail-bad-request",
+    "fake-fail-context",
+    "fake-fail-protocol",
+    "fake-fail-after-first-chunk",
+    "fake-tool-call",
+)
+
+# Код отказа -> HTTP-статус и код ошибки в теле ответа.
+FAILURES: dict[str, tuple[int, str]] = {
+    "auth": (401, "invalid_api_key"),
+    "rate_limited": (429, "rate_limit_exceeded"),
+    "unavailable": (503, "server_error"),
+    "bad_request": (400, "invalid_request_error"),
+    "context": (400, "context_length_exceeded"),
+}
+
+FAILURE_MESSAGES: dict[str, str] = {
+    "auth": "Неверный ключ авторизации",
+    "rate_limited": "Превышен лимит запросов",
+    "unavailable": "Сервис модели недоступен",
+    "bad_request": "Некорректный запрос",
+    "context": "context_length_exceeded: maximum context length is 128000 tokens",
+}
+
+_MARKER = re.compile(r"\[(fail|delay|chunks|cached|tool-call)(?::([^\]]+))?\]")
+
+TOOL_CALL: dict[str, Any] = {
+    "id": "call_fake_1",
+    "type": "function",
+    "function": {
+        "name": "search",
+        "arguments": json.dumps({"q": "berry"}, ensure_ascii=False),
+    },
+}
+
+
+@dataclass(slots=True)
+class Behavior:
+    """Поведение ответа: отказ, задержка, разбиение на фрагменты и вызов тулза."""
+
+    failure: str | None = None
+    protocol_break: bool = False
+    after_first_chunk: bool = False
+    tool_call: bool = False
+    delay: float = 0.0
+    chunks: int | None = None
+    cached_tokens: int = 0
+
+
+MODEL_BEHAVIORS: dict[str, Behavior] = {
+    "fake-fail-auth": Behavior(failure="auth"),
+    "fake-fail-rate-limited": Behavior(failure="rate_limited"),
+    "fake-fail-unavailable": Behavior(failure="unavailable"),
+    "fake-fail-bad-request": Behavior(failure="bad_request"),
+    "fake-fail-context": Behavior(failure="context"),
+    "fake-fail-protocol": Behavior(protocol_break=True),
+    "fake-fail-after-first-chunk": Behavior(after_first_chunk=True),
+    "fake-tool-call": Behavior(tool_call=True),
+}
+
+
+def _number(value: str | None, default: float) -> float:
+    try:
+        return float(value) if value is not None else default
+    except ValueError:
+        return default
+
+
+def _apply_failure(behavior: Behavior, value: str | None) -> None:
+    if value == "protocol":
+        behavior.protocol_break = True
+    elif value == "after_first_chunk":
+        behavior.after_first_chunk = True
+    elif value in FAILURES:
+        behavior.failure = value
+
+
+def resolve_behavior(model: str, text: str) -> Behavior:
+    """Поведение ответа: имя модели задаёт основу, метки в сообщении её уточняют."""
+
+    base = MODEL_BEHAVIORS.get(model.strip().lower(), Behavior())
+    behavior = Behavior(
+        failure=base.failure,
+        protocol_break=base.protocol_break,
+        after_first_chunk=base.after_first_chunk,
+        tool_call=base.tool_call,
+        delay=base.delay,
+        chunks=base.chunks,
+        cached_tokens=base.cached_tokens,
+    )
+    for kind, value in _MARKER.findall(text):
+        if kind == "fail":
+            _apply_failure(behavior, value)
+        elif kind == "delay":
+            behavior.delay = _number(value, behavior.delay)
+        elif kind == "chunks":
+            behavior.chunks = max(1, int(_number(value, 1)))
+        elif kind == "cached":
+            behavior.cached_tokens = max(0, int(_number(value, 0)))
+        elif kind == "tool-call":
+            behavior.tool_call = True
+    return behavior
+
+
+def clean_text(text: str) -> str:
+    """Текст сообщения без управляющих меток."""
+
+    return _MARKER.sub("", text).strip()
+
+
+def build_text(text: str) -> str:
+    """Детерминированный ответ: префикс и текст последнего сообщения пользователя."""
+
+    return f"{ANSWER_PREFIX}{clean_text(text)}"
+
+
+def split_text(text: str, *, chunks: int | None, chunk_size: int) -> list[str]:
+    """Разбивает текст на фрагменты потока."""
+
+    if not text:
+        return [""]
+    size = max(1, math.ceil(len(text) / chunks)) if chunks else max(1, chunk_size)
+    return [text[index : index + size] for index in range(0, len(text), size)]
+
+
+def _content(item: Any) -> str:
+    if isinstance(item, dict):
+        return str(item.get("content") or "")
+    return ""
+
+
+def _last_user_text(messages: list[Any]) -> str:
+    for item in reversed(messages):
+        if isinstance(item, dict) and item.get("role") == "user":
+            return str(item.get("content") or "")
+    return ""
+
+
+def build_usage(messages: list[Any], text: str, cached_tokens: int) -> dict[str, Any]:
+    """Usage ответа: токены считаются из длины текста, поэтому детерминированы."""
+
+    prompt_tokens = max(1, sum(len(_content(item)) for item in messages) // 4)
+    completion_tokens = max(1, len(text) // 4)
+    return {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": prompt_tokens + completion_tokens,
+        "prompt_tokens_details": {"cached_tokens": cached_tokens},
+    }
+
+
+def _frame(payload: dict[str, Any]) -> str:
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def _chunk(
+    completion_id: str,
+    created: int,
+    model: str,
+    *,
+    delta: dict[str, Any] | None = None,
+    finish_reason: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "id": completion_id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+        "choices": [{"index": 0, "delta": delta or {}, "finish_reason": finish_reason}],
+    }
+
+
+def _usage_chunk(
+    completion_id: str, created: int, model: str, usage: dict[str, Any]
+) -> dict[str, Any]:
+    return {
+        "id": completion_id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+        "choices": [],
+        "usage": usage,
+    }
+
+
+def _completion(model: str, text: str, usage: dict[str, Any], *, tool_call: bool) -> dict[str, Any]:
+    """Ответ обычного вызова без потока."""
+
+    message: dict[str, Any] = {"role": "assistant", "content": text or None}
+    finish_reason = "stop"
+    if tool_call:
+        message = {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{**TOOL_CALL, "index": 0}],
+        }
+        finish_reason = "tool_calls"
+    return {
+        "id": f"chatcmpl-{uuid.uuid4().hex}",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": model,
+        "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
+        "usage": usage,
+    }
+
+
+def _error(status: int, code: str, message: str) -> JSONResponse:
+    """Ошибка в формате OpenAI: адаптер берёт из неё только статус и код."""
+
+    return JSONResponse(
+        status_code=status,
+        content={
+            "error": {
+                "message": message,
+                "type": "invalid_request_error",
+                "code": code,
+            }
+        },
+    )
+
+
+def create_app(
+    *,
+    api_key: str = DEFAULT_API_KEY,
+    chunk_delay: float = DEFAULT_CHUNK_DELAY,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+) -> FastAPI:
+    """Приложение фиктивного провайдера: ключ, задержка и размер фрагмента задаются параметрами."""
+
+    app = FastAPI(
+        title="berry fake provider",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        # Встроенная телеметрия FastAPI несовместима с opentelemetry-api 1.46 (вызов
+        # _logs.get_logger с позиционными аргументами): фиктивному провайдеру она не нужна.
+        telemetry={"tracing": False, "metrics": False, "logs": False},
+    )
+
+    def authorized(authorization: str | None) -> bool:
+        return authorization == f"Bearer {api_key}"
+
+    @app.get("/health")
+    async def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/v1/models")
+    async def models(authorization: str | None = Header(default=None)) -> Response:
+        if not authorized(authorization):
+            return _error(401, "invalid_api_key", FAILURE_MESSAGES["auth"])
+        return JSONResponse(
+            {
+                "object": "list",
+                "data": [
+                    {"id": model, "object": "model", "owned_by": "berry-fake"}
+                    for model in MODEL_IDS
+                ],
+            }
+        )
+
+    @app.post("/v1/chat/completions")
+    async def chat_completions(
+        request: Request, authorization: str | None = Header(default=None)
+    ) -> Response:
+        if not authorized(authorization):
+            return _error(401, "invalid_api_key", FAILURE_MESSAGES["auth"])
+        try:
+            body = await request.json()
+        except ValueError:
+            return _error(400, "invalid_request_error", "Тело запроса не содержит JSON")
+        if not isinstance(body, dict):
+            return _error(400, "invalid_request_error", "Тело запроса должно быть объектом")
+
+        model = str(body.get("model") or DEFAULT_MODEL)
+        messages = body.get("messages")
+        items = messages if isinstance(messages, list) else []
+        stream = bool(body.get("stream"))
+        last_user = _last_user_text(items)
+        behavior = resolve_behavior(model, last_user)
+
+        if behavior.delay > 0:
+            await asyncio.sleep(behavior.delay)
+        if behavior.failure is not None:
+            status, code = FAILURES[behavior.failure]
+            return _error(status, code, FAILURE_MESSAGES[behavior.failure])
+
+        text = "" if behavior.tool_call else build_text(last_user)
+        usage = build_usage(items, text, behavior.cached_tokens)
+        if not stream:
+            return JSONResponse(_completion(model, text, usage, tool_call=behavior.tool_call))
+        return StreamingResponse(
+            _stream(model, text, usage, behavior),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    async def _stream(
+        model: str, text: str, usage: dict[str, Any], behavior: Behavior
+    ) -> AsyncIterator[str]:
+        """Кадры потока: фрагменты текста, итог, usage и завершающий `[DONE]`."""
+
+        completion_id = f"chatcmpl-{uuid.uuid4().hex}"
+        created = int(time.time())
+        if behavior.protocol_break:
+            yield "data: {это не JSON}\n\n"
+            return
+        if behavior.tool_call:
+            yield _frame(
+                _chunk(
+                    completion_id,
+                    created,
+                    model,
+                    delta={"tool_calls": [{**TOOL_CALL, "index": 0}]},
+                )
+            )
+            yield _frame(_chunk(completion_id, created, model, finish_reason="tool_calls"))
+            yield _frame(_usage_chunk(completion_id, created, model, usage))
+            yield "data: [DONE]\n\n"
+            return
+        for index, chunk in enumerate(
+            split_text(text, chunks=behavior.chunks, chunk_size=chunk_size)
+        ):
+            if index and chunk_delay > 0:
+                await asyncio.sleep(chunk_delay)
+            yield _frame(_chunk(completion_id, created, model, delta={"content": chunk}))
+            if index == 0 and behavior.after_first_chunk:
+                yield _frame(
+                    {
+                        "error": {
+                            "message": "отказ после первого фрагмента",
+                            "type": "server_error",
+                        }
+                    }
+                )
+                return
+        yield _frame(_chunk(completion_id, created, model, finish_reason="stop"))
+        yield _frame(_usage_chunk(completion_id, created, model, usage))
+        yield "data: [DONE]\n\n"
+
+    return app
+
+
+def main() -> None:
+    """Запуск сервера из командной строки."""
+
+    parser = argparse.ArgumentParser(description="Фиктивный OpenAI-совместимый провайдер")
+    parser.add_argument("--host", default=DEFAULT_HOST)
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--api-key", default=DEFAULT_API_KEY)
+    parser.add_argument("--chunk-delay", type=float, default=DEFAULT_CHUNK_DELAY)
+    parser.add_argument("--chunk-size", type=int, default=DEFAULT_CHUNK_SIZE)
+    args = parser.parse_args()
+    uvicorn.run(
+        create_app(
+            api_key=args.api_key,
+            chunk_delay=args.chunk_delay,
+            chunk_size=args.chunk_size,
+        ),
+        host=args.host,
+        port=args.port,
+        log_level="warning",
+    )
+
+
+if __name__ == "__main__":
+    main()

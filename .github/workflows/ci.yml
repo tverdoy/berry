@@ -83,6 +83,10 @@ jobs:
         run: uv run pytest tests/unit
       - name: Integration-тесты
         run: uv run pytest tests/integration
+      - name: Eval-набор на фиктивном провайдере
+        run: |
+          export BERRY_MASTER_KEY="$(uv run python -c 'import os; print(os.urandom(32).hex())')"
+          uv run python -m evals.runner --provider fake
 
   frontend-checks:
     name: "Frontend: линт, типы, сборка"

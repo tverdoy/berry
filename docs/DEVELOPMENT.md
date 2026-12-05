@@ -105,6 +105,7 @@ Makefile             команды разработки
 | `make format` | отформатировать код обоих пакетов |
 | `make test-unit` | unit-тесты backend |
 | `make test-integration` | integration-тесты (нужен запущенный Postgres) |
+| `make eval` | eval-набор рантайма агента на фиктивном провайдере |
 | `make build` | собрать оба пакета |
 | `make up` / `make down` | поднять / остановить локальное окружение |
 | `make logs` / `make ps` | логи и состояние сервисов |
@@ -187,6 +188,75 @@ Unit- и integration-тесты работают с тестовой БД `BERRY
 BERRY_TEST_DATABASE_URL=postgresql+asyncpg://berry:berry@localhost:5433/berry_test make test-integration
 ```
 
+## Фиктивный провайдер и eval-набор
+
+Фиктивный провайдер — OpenAI-совместимый сервер без ключей: e2e-сценарии, eval-набор и ручная
+проверка не зависят от внешнего API.
+
+```bash
+cd backend
+uv run python scripts/fake_provider.py --port 8001 --api-key fake-key
+```
+
+Сервер отвечает на `GET /v1/models` (проверка подключения) и `POST /v1/chat/completions`
+(поток и обычный вызов). Текст детерминирован: одинаковый запрос даёт одинаковый ответ.
+Отказы, задержки и вызов тулза задаются именем модели или меткой в последнем сообщении
+пользователя; метка приоритетнее имени модели.
+
+| Имя модели или метка | Поведение |
+|---|---|
+| `fake-gpt` | потоковый ответ из нескольких фрагментов |
+| `fake-fail-auth`, `[fail:auth]` | 401: неверный ключ |
+| `fake-fail-rate-limited`, `[fail:rate_limited]` | 429 |
+| `fake-fail-unavailable`, `[fail:unavailable]` | 503 |
+| `fake-fail-bad-request`, `[fail:bad_request]` | 400 |
+| `fake-fail-context`, `[fail:context]` | 400 с `context_length_exceeded` |
+| `fake-fail-protocol`, `[fail:protocol]` | кадр потока без JSON |
+| `fake-fail-after-first-chunk`, `[fail:after_first_chunk]` | отказ после первого фрагмента |
+| `fake-tool-call`, `[tool-call]` | вызов тулза вместо текста |
+| `[delay:<секунды>]` | пауза перед ответом |
+| `[chunks:<n>]` | число фрагментов потока |
+| `[cached:<n>]` | кэшированные токены в usage |
+
+Ключ авторизации задаётся `--api-key` (по умолчанию `fake-key`): без него сервер отвечает 401.
+Адрес `http://127.0.0.1:8001/v1` приватный, поэтому для провайдера с таким base URL нужен
+`BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS=true`.
+
+Eval-набор проверяет инварианты рантайма на настоящем адаптере: текст сообщения равен
+конкатенации фрагментов потока, токены и стоимость записаны, fallback до первого фрагмента,
+отказ после первого фрагмента, исчерпанная цепочка, отмена, таймаут провайдера, сжатие
+истории и отсутствие ключей в событиях.
+
+```bash
+make eval        # фиктивный провайдер поднимается внутри прогона
+cd backend && uv run python -m evals.runner --case stream_matches_message   # один сценарий
+```
+
+Нужны Postgres (`make up` или `docker compose up -d postgres`), применённые миграции и
+`BERRY_MASTER_KEY`. Каждый сценарий создаёт свой workspace и удаляет его после прогона.
+Код возврата 1, если хотя бы один сценарий не прошёл. В CI набор прогоняется на фиктивном
+провайдере отдельным шагом.
+
+Запуск на реальном провайдере:
+
+```bash
+cd backend
+BERRY_EVAL_BASE_URL=https://api.example.com/v1 \
+BERRY_EVAL_API_KEY=<ключ> \
+BERRY_EVAL_MODEL=<идентификатор модели> \
+uv run python -m evals.runner --provider real
+```
+
+| Переменная | Назначение |
+|---|---|
+| `BERRY_EVAL_BASE_URL` | base URL провайдера |
+| `BERRY_EVAL_API_KEY` | ключ провайдера; в вывод прогона не попадает |
+| `BERRY_EVAL_MODEL` | идентификатор модели |
+| `BERRY_EVAL_PROVIDER_TYPE` | `openai_compatible` (по умолчанию) или `anthropic` |
+| `BERRY_EVAL_FALLBACK_MODEL` | модель для сценариев с цепочкой; по умолчанию не задаётся |
+
+Сценарии с управляемыми отказами зависят от фиктивного провайдера и на реальном API
+пропускаются.
 ## Линтеры и типы
 
 ```bash

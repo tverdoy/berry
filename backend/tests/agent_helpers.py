@@ -182,6 +182,7 @@ async def _create_chain(
     *,
     workspace_id: uuid.UUID,
     models: Sequence[ModelSpec],
+    api_key: str = TEST_API_KEY,
 ) -> list[uuid.UUID]:
     """Создаёт провайдеров, модели и назначение цепочки на workspace."""
 
@@ -193,7 +194,7 @@ async def _create_chain(
             name=f"Provider {index}",
             provider_type="openai_compatible",
             base_url=spec.base_url,
-            api_key=TEST_API_KEY,
+            api_key=api_key,
         )
         model = await create_model(
             db_session,
@@ -250,10 +251,13 @@ async def prepare_turn(
     models: Sequence[ModelSpec],
     content: str = "Привет",
     history: Sequence[tuple[str, str]] = (),
+    api_key: str = TEST_API_KEY,
 ) -> TurnSetup:
     """Создаёт провайдеров, модели, назначение, сессию, историю и ход в очереди."""
 
-    model_ids = await _create_chain(db_session, workspace_id=workspace_id, models=models)
+    model_ids = await _create_chain(
+        db_session, workspace_id=workspace_id, models=models, api_key=api_key
+    )
     setup = await _add_turn(
         db_session,
         workspace_id=workspace_id,
@@ -275,10 +279,13 @@ async def prepare_turns(
     count: int,
     content: str = "Привет",
     history: Sequence[tuple[str, str]] = (),
+    api_key: str = TEST_API_KEY,
 ) -> list[TurnSetup]:
     """Готовит несколько ходов: у каждого своя сессия на общей цепочке моделей."""
 
-    model_ids = await _create_chain(db_session, workspace_id=workspace_id, models=models)
+    model_ids = await _create_chain(
+        db_session, workspace_id=workspace_id, models=models, api_key=api_key
+    )
     setups = [
         await _add_turn(
             db_session,
