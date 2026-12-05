@@ -164,13 +164,26 @@ function MessageUsage({ usage }: { usage: AgentUsage }) {
       className="assistant-message__usage"
       data-testid="message-usage"
       data-model={usage.model_identifier}
+      data-served-model={usage.served_model_identifier ?? undefined}
       data-input-tokens={usage.input_tokens}
       data-output-tokens={usage.output_tokens}
       data-cost={cost ?? undefined}
     >
-      Модель: {usage.model_identifier} · вход {formatTokens(usage.input_tokens)} ток. · выход{' '}
+      Модель: {modelLabel(usage)} · вход {formatTokens(usage.input_tokens)} ток. · выход{' '}
       {formatTokens(usage.output_tokens)} ток.
       {cost ? ` · стоимость ${cost}` : ''}
     </p>
   );
+}
+
+/**
+ * Модель, которая ответила: шлюз может обслужить не ту модель, что запрошена, поэтому
+ * рядом с ней показывается настроенная. Без ответа провайдера — настроенная.
+ */
+function modelLabel(usage: AgentUsage): string {
+  const served = usage.served_model_identifier;
+  if (!served || served === usage.model_identifier) {
+    return usage.model_identifier;
+  }
+  return `${served} (настроена: ${usage.model_identifier})`;
 }

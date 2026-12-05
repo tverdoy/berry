@@ -241,6 +241,37 @@ test('owner открывает сессию, отправляет сообщен
   }
 });
 
+test('чат показывает модель, которая ответила, и настроенную рядом', async ({ page }) => {
+  const { api, workspaceId, csrf } = await setupWorkspace();
+  try {
+    const projectId = await createProject(api, csrf, workspaceId, uniqueName('Проект модели'));
+    // Фиктивный провайдер для этой модели отвечает от другой модели: шлюз мог
+    // маршрутизировать диалог, и клиент должен видеть, кто ответил на самом деле.
+    await seedModelChain(api, csrf, workspaceId, {
+      providerName: uniqueName('Фиктивный провайдер'),
+      modelIds: ['fake-served-gpt'],
+    });
+
+    await signInOwner(page);
+    await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/assistant`);
+    await page.getByTestId('create-session').click();
+
+    const input = page.getByTestId('composer-input');
+    await input.fill('Какая ты модель?');
+    await input.press('Enter');
+
+    const assistantMessage = page.locator('[data-testid="chat-message"][data-role="assistant"]');
+    await expect(assistantMessage).toHaveCount(1);
+    const usage = assistantMessage.locator('[data-testid="message-usage"]');
+    await expect(usage).toHaveAttribute('data-model', 'fake-served-gpt');
+    await expect(usage).toHaveAttribute('data-served-model', 'served-gpt-1');
+    await expect(usage).toContainText('served-gpt-1');
+    await expect(usage).toContainText('настроена: fake-served-gpt');
+  } finally {
+    await api.dispose();
+  }
+});
+
 test('viewer видит переписку, но не может отправить сообщение', async ({ browser }) => {
   const { api, workspaceId, csrf } = await setupWorkspace();
   const viewer = await seedUserWithRole(browser, 'viewer', uniqueName('viewer'));

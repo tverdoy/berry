@@ -6,7 +6,7 @@ import uuid
 from decimal import Decimal
 
 import pytest
-from app.agent.adapters import Done, Message, TextBlock, TextDelta, ToolCall, Usage
+from app.agent.adapters import Done, Message, ServedModel, TextBlock, TextDelta, ToolCall, Usage
 from app.agent.context import COMPACTION_SYSTEM_PROMPT, SUMMARY_PREFIX
 from app.agent.errors import ProviderError, ProviderErrorCode
 from app.agent.models import (
@@ -22,6 +22,7 @@ from app.agent.models import (
     TURN_FAILED,
     TURN_SUCCEEDED,
     AgentTurn,
+    AgentUsage,
     ProviderModel,
 )
 from app.agent.runtime import execute_turn
@@ -32,6 +33,7 @@ from app.core.db import session_scope
 from app.worker import handlers as _handlers  # noqa: F401 - регистрация обработчиков
 from app.worker.models import STATUS_DONE, Job
 from app.worker.queue import process_next
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.agent_helpers import (
@@ -95,6 +97,7 @@ async def test_successful_turn_streams_events_and_records_usage(
             "model_id": str(setup.model_ids[0]),
             "provider_type": "openai_compatible",
             "model_identifier": "gpt-4o-mini",
+            "served_model": None,
             "result": "success",
             "error_code": None,
         }
@@ -120,6 +123,49 @@ async def test_successful_turn_streams_events_and_records_usage(
     assert usage_events[0].payload["purpose"] == "turn"
     # Текст сообщений не попадает в журнал событий.
     assert all("Привет" not in str(event.payload) for event in await read_journal(db_session))
+
+
+async def test_turn_records_model_that_actually_answered(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+) -> None:
+    setup = await prepare_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        models=[ModelSpec(base_url=FIRST_URL)],
+    )
+    adapter = ScriptedAdapter(
+        [ServedModel("served-gpt-1"), TextDelta("Привет"), Usage(10, 2, 0), Done("stop")]
+    )
+
+    result = await execute_turn(
+        turn_id=setup.turn_id,
+        job_id=setup.job_id,
+        factory=RecordingFactory({FIRST_URL: adapter}),
+    )
+
+    assert result == TURN_SUCCEEDED
+    turn = await read_turn(db_session, setup.turn_id)
+    # Настроенная модель и обслужившая различаются: шлюз ответил другой моделью (D15).
+    assert turn.served_model == "served-gpt-1"
+    assert turn.attempts[0]["served_model"] == "served-gpt-1"
+    usage_rows = list(
+        (
+            await db_session.execute(
+                select(AgentUsage).where(AgentUsage.session_id == setup.session_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert [row.served_model_identifier for row in usage_rows] == ["served-gpt-1"]
+    events = await read_stream_events(db_session, setup.session_id)
+    assert events[-1].data["served_model"] == "served-gpt-1"
+    usage_events = await read_journal(db_session, event_type="agent.usage_recorded")
+    assert usage_events[0].payload["served_model_identifier"] == "served-gpt-1"
 
 
 async def test_fallback_switches_model_before_first_fragment(

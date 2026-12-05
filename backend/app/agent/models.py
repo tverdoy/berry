@@ -258,6 +258,9 @@ class AgentTurn(Base):
     model_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("provider_models.id"), nullable=True
     )
+    # Модель, которую провайдер обслужил на самом деле (D15): шлюз может ответить не той
+    # моделью, что запрошена. Пусто, если провайдер не сообщил модель.
+    served_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
     job_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("jobs.id"), nullable=True
     )
@@ -373,6 +376,7 @@ class AgentUsage(Base):
     )
     provider_type: Mapped[str] = mapped_column(String(32), nullable=False)
     model_identifier: Mapped[str] = mapped_column(String(128), nullable=False)
+    served_model_identifier: Mapped[str | None] = mapped_column(String(128), nullable=True)
     input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     cached_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

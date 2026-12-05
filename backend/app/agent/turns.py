@@ -285,6 +285,7 @@ def _turn_payload(turn: AgentTurn) -> dict[str, object]:
         "entity_id": str(turn.id),
         "session_id": str(turn.session_id),
         "model_id": str(turn.model_id) if turn.model_id is not None else None,
+        "served_model": turn.served_model,
         "attempts": max(len(turn.attempts), 1),
     }
 

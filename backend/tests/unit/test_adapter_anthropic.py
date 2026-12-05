@@ -9,6 +9,7 @@ import pytest
 from app.agent.adapters import (
     Done,
     Message,
+    ServedModel,
     TextBlock,
     TextDelta,
     ToolCall,
@@ -43,6 +44,43 @@ async def test_stream_yields_text_tool_call_usage_and_done() -> None:
     # Кэшированные токены входят в `input_tokens`: 1200 + 100 прочитанных из кэша.
     assert (usage.input_tokens, usage.output_tokens, usage.cached_tokens) == (1300, 300, 100)
     assert events[-1] == Done(finish_reason="tool_use")
+
+
+async def test_stream_reports_model_that_answered() -> None:
+    events = await collect(
+        adapter("anthropic", stream_handler(fixture("anthropic_stream.sse"))), request()
+    )
+
+    assert [event.model for event in events if isinstance(event, ServedModel)] == [
+        "claude-sonnet-4"
+    ]
+
+
+async def test_non_stream_reports_model_that_answered() -> None:
+    events = await collect(
+        adapter("anthropic", json_handler(fixture("anthropic_response.json"))),
+        request(stream=False),
+    )
+
+    assert [event.model for event in events if isinstance(event, ServedModel)] == [
+        "claude-sonnet-4"
+    ]
+
+
+async def test_response_without_model_does_not_report_served_model() -> None:
+    body = json.dumps(
+        {
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "text", "text": "Привет"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 10, "output_tokens": 2},
+        }
+    ).encode()
+    events = await collect(adapter("anthropic", json_handler(body)), request(stream=False))
+
+    assert not [event for event in events if isinstance(event, ServedModel)]
 
 
 async def test_frames_split_across_network_chunks() -> None:

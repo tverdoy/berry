@@ -84,8 +84,13 @@ async def record_usage(
     provider_type: str,
     usage: Usage,
     purpose: str = USAGE_PURPOSE_TURN,
+    served_model: str | None = None,
 ) -> AgentUsage:
-    """Сохраняет токены и стоимость вызова и публикует событие использования."""
+    """Сохраняет токены и стоимость вызова и публикует событие использования.
+
+    `served_model` — идентификатор модели, которую провайдер обслужил на самом деле
+    (D15): он может отличаться от настроенного, если шлюз маршрутизировал диалог.
+    """
 
     if purpose not in USAGE_PURPOSES:
         raise ValidationError(f"Недопустимое назначение использования: {purpose}")
@@ -96,6 +101,7 @@ async def record_usage(
         model_id=model.id,
         provider_type=provider_type,
         model_identifier=model.model_id,
+        served_model_identifier=served_model,
         input_tokens=usage.input_tokens,
         output_tokens=usage.output_tokens,
         cached_tokens=usage.cached_tokens,
@@ -115,6 +121,7 @@ async def record_usage(
             "model_id": str(model.id),
             "provider_type": provider_type,
             "model_identifier": model.model_id,
+            "served_model_identifier": served_model,
             "input_tokens": usage.input_tokens,
             "output_tokens": usage.output_tokens,
             "cached_tokens": usage.cached_tokens,

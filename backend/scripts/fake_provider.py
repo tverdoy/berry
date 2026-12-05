@@ -14,6 +14,7 @@
 | Имя модели или метка | Поведение |
 |---|---|
 | `fake-gpt` | потоковый ответ из нескольких фрагментов |
+| `fake-served-gpt` | ответ от другой модели: в ответе провайдера `served-gpt-1` |
 | `fake-fail-auth`, `[fail:auth]` | 401: неверный ключ |
 | `fake-fail-rate-limited`, `[fail:rate_limited]` | 429 |
 | `fake-fail-unavailable`, `[fail:unavailable]` | 503 |
@@ -56,6 +57,7 @@ ANSWER_PREFIX = "Ответ фиктивного провайдера: "
 
 MODEL_IDS = (
     "fake-gpt",
+    "fake-served-gpt",
     "fake-fail-auth",
     "fake-fail-rate-limited",
     "fake-fail-unavailable",
@@ -84,6 +86,9 @@ FAILURE_MESSAGES: dict[str, str] = {
 }
 
 _MARKER = re.compile(r"\[(fail|delay|chunks|cached|tool-call)(?::([^\]]+))?\]")
+
+# Модель, которую провайдер сообщает в ответе: шлюз может обслужить не запрошенную модель.
+SERVED_MODEL_ALIASES: dict[str, str] = {"fake-served-gpt": "served-gpt-1"}
 
 TOOL_CALL: dict[str, Any] = {
     "id": "call_fake_1",
@@ -161,6 +166,12 @@ def resolve_behavior(model: str, text: str) -> Behavior:
         elif kind == "tool-call":
             behavior.tool_call = True
     return behavior
+
+
+def served_model(model: str) -> str:
+    """Идентификатор модели в ответе: для части моделей он отличается от запрошенного."""
+
+    return SERVED_MODEL_ALIASES.get(model.strip().lower(), model)
 
 
 def clean_text(text: str) -> str:
@@ -334,6 +345,7 @@ def create_app(
             return _error(400, "invalid_request_error", "Тело запроса должно быть объектом")
 
         model = str(body.get("model") or DEFAULT_MODEL)
+        reported = served_model(model)
         messages = body.get("messages")
         items = messages if isinstance(messages, list) else []
         stream = bool(body.get("stream"))
@@ -349,9 +361,9 @@ def create_app(
         text = "" if behavior.tool_call else build_text(last_user)
         usage = build_usage(items, text, behavior.cached_tokens)
         if not stream:
-            return JSONResponse(_completion(model, text, usage, tool_call=behavior.tool_call))
+            return JSONResponse(_completion(reported, text, usage, tool_call=behavior.tool_call))
         return StreamingResponse(
-            _stream(model, text, usage, behavior),
+            _stream(reported, text, usage, behavior),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )

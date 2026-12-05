@@ -15,7 +15,15 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.adapters import BaseAdapter, Message, ModelRequest, TextBlock, TextDelta, Usage
+from app.agent.adapters import (
+    BaseAdapter,
+    Message,
+    ModelRequest,
+    ServedModel,
+    TextBlock,
+    TextDelta,
+    Usage,
+)
 from app.agent.errors import ProviderError
 from app.agent.events import AGENT_CONTEXT_COMPACTED
 from app.agent.messages import add_message
@@ -179,11 +187,12 @@ async def summarize_history(
     model: ProviderModel,
     messages: Sequence[Message],
     session_id: str | None = None,
-) -> tuple[str, Usage | None]:
+) -> tuple[str, Usage | None, str | None]:
     """Сжимает сообщения в summary одним вызовом модели.
 
     Отказ провайдера и пустой ответ — `CompactionError`: ход завершится отказом, а не
-    молчаливым усечением истории.
+    молчаливым усечением истории. Третьим значением возвращается идентификатор модели,
+    которую провайдер обслужил на самом деле (D15).
     """
 
     request = ModelRequest(
@@ -195,6 +204,7 @@ async def summarize_history(
     )
     parts: list[str] = []
     usage: Usage | None = None
+    served_model: str | None = None
     try:
         async with aclosing(adapter.stream(request)) as events:
             async for event in events:
@@ -202,12 +212,14 @@ async def summarize_history(
                     parts.append(event.text)
                 elif isinstance(event, Usage):
                     usage = event
+                elif isinstance(event, ServedModel):
+                    served_model = event.model
     except ProviderError as exc:
         raise CompactionError from exc
     text = "".join(parts).strip()
     if not text:
         raise CompactionError
-    return text, usage
+    return text, usage, served_model
 
 
 async def store_summary(
@@ -221,6 +233,7 @@ async def store_summary(
     covers_through_seq: int,
     kept_messages: int,
     usage: Usage | None,
+    served_model: str | None = None,
 ) -> AgentMessage:
     """Сохраняет summary как сообщение сессии и публикует событие сжатия.
 
@@ -260,5 +273,6 @@ async def store_summary(
             provider_type=provider_type,
             usage=usage,
             purpose=USAGE_PURPOSE_COMPACTION,
+            served_model=served_model,
         )
     return summary

@@ -168,6 +168,8 @@ export interface AgentTurn {
   session_id: string;
   status: AgentTurnStatus;
   model_id: string | null;
+  /** Модель, которую провайдер обслужил на самом деле: может отличаться от настроенной. */
+  served_model?: string | null;
   attempts: AgentTurnAttempt[];
   error_code: string | null;
   cancel_requested: boolean;
@@ -218,6 +220,8 @@ export interface AgentUsage {
   model_id: string | null;
   provider_type: string;
   model_identifier: string;
+  /** Модель, которую провайдер обслужил на самом деле: может отличаться от настроенной. */
+  served_model_identifier?: string | null;
   input_tokens: number;
   output_tokens: number;
   cached_tokens: number;

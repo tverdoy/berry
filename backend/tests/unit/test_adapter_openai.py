@@ -9,6 +9,7 @@ import pytest
 from app.agent.adapters import (
     Done,
     Message,
+    ServedModel,
     TextBlock,
     TextDelta,
     ToolCall,
@@ -40,6 +41,33 @@ async def test_stream_yields_text_usage_and_done() -> None:
     usage = next(event for event in events if isinstance(event, Usage))
     assert (usage.input_tokens, usage.output_tokens, usage.cached_tokens) == (1200, 300, 100)
     assert next(event for event in events if isinstance(event, Done)).finish_reason == "tool_calls"
+
+
+async def test_stream_reports_model_that_answered() -> None:
+    events = await collect(
+        adapter("openai_compatible", stream_handler(fixture("openai_stream.sse"))), request()
+    )
+
+    # Шлюз мог обслужить другую модель: в ответе он сообщает, кто ответил (D15).
+    assert [event.model for event in events if isinstance(event, ServedModel)] == ["gpt-4o-mini"]
+
+
+async def test_non_stream_reports_model_that_answered() -> None:
+    events = await collect(
+        adapter("openai_compatible", json_handler(fixture("openai_response.json"))),
+        request(stream=False),
+    )
+
+    assert [event.model for event in events if isinstance(event, ServedModel)] == ["gpt-4o-mini"]
+
+
+async def test_response_without_model_does_not_report_served_model() -> None:
+    body = json.dumps(
+        {"id": "chatcmpl-1", "choices": [{"message": {"role": "assistant", "content": "Привет"}}]}
+    ).encode()
+    events = await collect(adapter("openai_compatible", json_handler(body)), request(stream=False))
+
+    assert not [event for event in events if isinstance(event, ServedModel)]
 
 
 async def test_tool_call_is_assembled_from_fragments() -> None:

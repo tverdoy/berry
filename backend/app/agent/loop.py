@@ -19,6 +19,7 @@ from app.agent.adapters import (
     Message,
     ModelEvent,
     ModelRequest,
+    ServedModel,
     TextDelta,
     ToolCall,
     ToolDefinition,
@@ -60,12 +61,14 @@ class Attempt:
     result: str
     error_code: str | None = None
     usage: Usage | None = None
+    served_model: str | None = None
 
     def as_dict(self) -> dict[str, str | None]:
         return {
             "model_id": str(self.resolved.model.id),
             "provider_type": self.resolved.provider.type,
             "model_identifier": self.resolved.model.model_id,
+            "served_model": self.served_model,
             "result": self.result,
             "error_code": self.error_code,
         }
@@ -144,6 +147,7 @@ async def call_model(
         started = time.monotonic()
         emitted = False
         usage: Usage | None = None
+        served_model: str | None = None
         result = RESULT_SUCCESS
         error_code: str | None = None
         attempt_error: ProviderError | None = None
@@ -158,6 +162,8 @@ async def call_model(
                 async for event in adapter.stream(request):
                     if isinstance(event, Usage):
                         usage = event
+                    if isinstance(event, ServedModel):
+                        served_model = event.model
                     if isinstance(event, TextDelta | ToolCall):
                         emitted = True
                     yield event
@@ -181,6 +187,7 @@ async def call_model(
                             result=result,
                             error_code=error_code,
                             usage=usage,
+                            served_model=served_model,
                         )
                     )
         if result == RESULT_SUCCESS:
