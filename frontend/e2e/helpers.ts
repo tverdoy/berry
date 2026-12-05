@@ -136,3 +136,88 @@ export async function seedUserWithRole(
     }
   }
 }
+
+export const FAKE_PROVIDER_BASE_URL =
+  process.env.BERRY_E2E_FAKE_PROVIDER_URL ?? 'http://fake-provider:8001/v1';
+export const FAKE_PROVIDER_API_KEY = 'fake-key';
+
+export interface SeededProvider {
+  providerId: string;
+  modelIds: string[];
+}
+
+/** Создаёт проект в workspace и возвращает его идентификатор. */
+export async function createProject(
+  api: APIRequestContext,
+  csrf: string,
+  workspaceId: string,
+  name: string,
+): Promise<string> {
+  const response = await api.post(`/api/workspaces/${workspaceId}/projects`, {
+    headers: { 'X-CSRF-Token': csrf },
+    data: { name, visibility: 'workspace' },
+  });
+  if (!response.ok()) {
+    throw new Error(`Проект не создан (${response.status()}): ${await response.text()}`);
+  }
+  const body = (await response.json()) as { id: string };
+  return body.id;
+}
+
+/**
+ * Провайдер на фиктивном сервере, его модели и назначение цепочки на workspace.
+ * Имя провайдера должно быть уникальным: сценарии работают с общей dev-БД.
+ */
+export async function seedModelChain(
+  api: APIRequestContext,
+  csrf: string,
+  workspaceId: string,
+  options: { providerName: string; modelIds: string[]; withPrices?: boolean },
+): Promise<SeededProvider> {
+  const headers = { 'X-CSRF-Token': csrf };
+  const provider = await api.post(`/api/workspaces/${workspaceId}/providers`, {
+    headers,
+    data: {
+      name: options.providerName,
+      type: 'openai_compatible',
+      base_url: FAKE_PROVIDER_BASE_URL,
+      api_key: FAKE_PROVIDER_API_KEY,
+    },
+  });
+  if (!provider.ok()) {
+    throw new Error(`Провайдер не создан (${provider.status()}): ${await provider.text()}`);
+  }
+  const providerBody = (await provider.json()) as { id: string };
+
+  const modelIds: string[] = [];
+  for (const modelId of options.modelIds) {
+    const model = await api.post(
+      `/api/workspaces/${workspaceId}/providers/${providerBody.id}/models`,
+      {
+        headers,
+        data: {
+          model_id: modelId,
+          display_name: modelId,
+          context_window: 128000,
+          max_output_tokens: 4096,
+          input_price_per_million: options.withPrices ? 3 : null,
+          output_price_per_million: options.withPrices ? 15 : null,
+        },
+      },
+    );
+    if (!model.ok()) {
+      throw new Error(`Модель не создана (${model.status()}): ${await model.text()}`);
+    }
+    const modelBody = (await model.json()) as { id: string };
+    modelIds.push(modelBody.id);
+  }
+
+  const assignment = await api.put(`/api/workspaces/${workspaceId}/model-assignments`, {
+    headers,
+    data: { model_ids: modelIds },
+  });
+  if (!assignment.ok()) {
+    throw new Error(`Назначение не сохранено (${assignment.status()}): ${await assignment.text()}`);
+  }
+  return { providerId: providerBody.id, modelIds };
+}

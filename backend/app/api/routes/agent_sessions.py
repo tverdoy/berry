@@ -1,0 +1,537 @@
+"""Сессии агентов: список, создание, чтение, архивирование, сообщения и отмена хода.
+
+Обработчики тонкие: право проверяется через policy-слой, доменную операцию и публикацию
+событий делает сервис, ответ собирается из доменных объектов. Текст сообщений в ответах
+есть — он и есть содержимое сессии, но в события event log он не попадает (D10).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+import uuid
+from collections.abc import AsyncIterator
+from datetime import datetime
+
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agent.errors import StreamCursorExpiredError
+from app.agent.messages import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, list_messages
+from app.agent.models import (
+    AgentMessage,
+    AgentSession,
+    AgentStreamEvent,
+    AgentTurn,
+    AgentUsage,
+)
+from app.agent.sessions import (
+    MAX_SESSION_PAGE_SIZE,
+    archive_session,
+    create_session,
+    get_session,
+    list_sessions,
+    session_totals,
+)
+from app.agent.stream import cursor_expired, read_events
+from app.agent.turns import (
+    ACTIVE_STATUSES,
+    find_active_turn,
+    get_turn,
+    request_cancel,
+    send_message,
+)
+from app.agent.usage import list_usage
+from app.api.deps import get_actor, get_actor_short_lived, require_csrf
+from app.api.transactions import TransactionalRoute
+from app.core.db import get_db_session, get_session_factory, session_scope
+from app.core.errors import NotFoundError
+from app.core.logging import get_logger
+from app.identity.policy import Action, ActorContext, authorize
+
+log = get_logger(__name__)
+
+router = APIRouter(
+    route_class=TransactionalRoute,
+    prefix="/workspaces/{workspace_id}/projects/{project_id}/agent-sessions",
+    tags=["agent-sessions"],
+)
+
+STREAM_BATCH_SIZE = 200
+STREAM_ACTIVE_POLL_SECONDS = 0.2
+STREAM_IDLE_POLL_SECONDS = 1.0
+STREAM_KEEPALIVE_SECONDS = 15
+
+
+class CreateSessionRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+class SessionResponse(BaseModel):
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    project_id: uuid.UUID
+    title: str
+    status: str
+    created_by: uuid.UUID | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class TurnResponse(BaseModel):
+    id: uuid.UUID
+    session_id: uuid.UUID
+    status: str
+    model_id: uuid.UUID | None
+    attempts: list[dict[str, object]]
+    error_code: str | None
+    cancel_requested: bool
+    started_at: datetime | None
+    finished_at: datetime | None
+    created_at: datetime
+
+
+class SessionDetailResponse(SessionResponse):
+    active_turn: TurnResponse | None = None
+
+
+class MessageResponse(BaseModel):
+    id: uuid.UUID
+    session_id: uuid.UUID
+    role: str
+    content: str
+    seq: int
+    client_message_id: str | None
+    covers_through_seq: int | None
+    turn_id: uuid.UUID | None
+    created_at: datetime
+
+
+class MessagePageResponse(BaseModel):
+    messages: list[MessageResponse]
+    has_more: bool
+    next_before_seq: int | None
+
+
+class SendMessageRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=100_000)
+    client_message_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class SendMessageResponse(BaseModel):
+    message: MessageResponse
+    turn: TurnResponse
+    created: bool
+
+
+class SessionTotalsResponse(BaseModel):
+    input_tokens: int
+    output_tokens: int
+    cached_tokens: int
+    costs: dict[str, float]
+
+
+class UsageResponse(BaseModel):
+    id: uuid.UUID
+    turn_id: uuid.UUID | None
+    model_id: uuid.UUID | None
+    provider_type: str
+    model_identifier: str
+    input_tokens: int
+    output_tokens: int
+    cached_tokens: int
+    # Стоимость — точная десятичная строка: float потерял бы разряды цены.
+    cost: str | None
+    currency: str | None
+    purpose: str
+    created_at: datetime
+
+
+class StreamEventResponse(BaseModel):
+    seq: int
+    turn_id: uuid.UUID
+    type: str
+    data: dict[str, object]
+    created_at: datetime
+
+
+def _session_response(agent_session: AgentSession) -> SessionResponse:
+    return SessionResponse(
+        id=agent_session.id,
+        workspace_id=agent_session.workspace_id,
+        project_id=agent_session.project_id,
+        title=agent_session.title,
+        status=agent_session.status,
+        created_by=agent_session.created_by,
+        created_at=agent_session.created_at,
+        updated_at=agent_session.updated_at,
+    )
+
+
+def _turn_response(turn: AgentTurn) -> TurnResponse:
+    return TurnResponse(
+        id=turn.id,
+        session_id=turn.session_id,
+        status=turn.status,
+        model_id=turn.model_id,
+        attempts=list(turn.attempts),
+        error_code=turn.error_code,
+        cancel_requested=turn.cancel_requested,
+        started_at=turn.started_at,
+        finished_at=turn.finished_at,
+        created_at=turn.created_at,
+    )
+
+
+def _stream_event_response(event: AgentStreamEvent) -> StreamEventResponse:
+    return StreamEventResponse(
+        seq=event.seq,
+        turn_id=event.turn_id,
+        type=event.type,
+        data=dict(event.data),
+        created_at=event.created_at,
+    )
+
+
+def _message_response(message: AgentMessage) -> MessageResponse:
+    return MessageResponse(
+        id=message.id,
+        session_id=message.session_id,
+        role=message.role,
+        content=message.content,
+        seq=message.seq,
+        client_message_id=message.client_message_id,
+        covers_through_seq=message.covers_through_seq,
+        turn_id=message.turn_id,
+        created_at=message.created_at,
+    )
+
+
+def _usage_response(row: AgentUsage) -> UsageResponse:
+    return UsageResponse(
+        id=row.id,
+        turn_id=row.turn_id,
+        model_id=row.model_id,
+        provider_type=row.provider_type,
+        model_identifier=row.model_identifier,
+        input_tokens=row.input_tokens,
+        output_tokens=row.output_tokens,
+        cached_tokens=row.cached_tokens,
+        cost=None if row.cost is None else str(row.cost),
+        currency=row.currency,
+        purpose=row.purpose,
+        created_at=row.created_at,
+    )
+
+
+async def _active_turn(session: AsyncSession, *, session_id: uuid.UUID) -> AgentTurn | None:
+    result = await session.execute(
+        select(AgentTurn).where(
+            AgentTurn.session_id == session_id,
+            AgentTurn.status.in_(ACTIVE_STATUSES),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+@router.get("", response_model=list[SessionResponse])
+async def list_sessions_endpoint(
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    include_archived: bool = False,
+    limit: int = Query(default=50, ge=1, le=MAX_SESSION_PAGE_SIZE),
+    actor: ActorContext = Depends(get_actor),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[SessionResponse]:
+    await authorize(
+        session, actor, Action.AGENT_SESSION_READ, workspace_id=workspace_id, project_id=project_id
+    )
+    items = await list_sessions(
+        session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        include_archived=include_archived,
+        limit=limit,
+    )
+    return [_session_response(item) for item in items]
+
+
+@router.post("", status_code=201, response_model=SessionResponse)
+async def create_session_endpoint(
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    payload: CreateSessionRequest,
+    actor: ActorContext = Depends(get_actor),
+    session: AsyncSession = Depends(get_db_session),
+    _: None = Depends(require_csrf),
+) -> SessionResponse:
+    await authorize(
+        session, actor, Action.AGENT_SESSION_WRITE, workspace_id=workspace_id, project_id=project_id
+    )
+    agent_session = await create_session(
+        session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        created_by=actor.user_id,
+        title=payload.title,
+    )
+    return _session_response(agent_session)
+
+
+@router.get("/{session_id}", response_model=SessionDetailResponse)
+async def get_session_endpoint(
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    session_id: uuid.UUID,
+    actor: ActorContext = Depends(get_actor),
+    session: AsyncSession = Depends(get_db_session),
+) -> SessionDetailResponse:
+    await authorize(
+        session, actor, Action.AGENT_SESSION_READ, workspace_id=workspace_id, project_id=project_id
+    )
+    agent_session = await get_session(
+        session, workspace_id=workspace_id, session_id=session_id, project_id=project_id
+    )
+    turn = await _active_turn(session, session_id=agent_session.id)
+    detail = SessionDetailResponse(**_session_response(agent_session).model_dump())
+    detail.active_turn = _turn_response(turn) if turn is not None else None
+    return detail
+
+
+@router.post("/{session_id}/archive", response_model=SessionResponse)
+async def archive_session_endpoint(
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    session_id: uuid.UUID,
+    actor: ActorContext = Depends(get_actor),
+    session: AsyncSession = Depends(get_db_session),
+    _: None = Depends(require_csrf),
+) -> SessionResponse:
+    await authorize(
+        session, actor, Action.AGENT_SESSION_WRITE, workspace_id=workspace_id, project_id=project_id
+    )
+    agent_session = await get_session(
+        session, workspace_id=workspace_id, session_id=session_id, project_id=project_id
+    )
+    await archive_session(session, agent_session=agent_session)
+    return _session_response(agent_session)
+
+
+@router.get("/{session_id}/messages", response_model=MessagePageResponse)
+async def list_messages_endpoint(
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    session_id: uuid.UUID,
+    limit: int = Query(default=DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE),
+    before_seq: int | None = Query(default=None, ge=1),
+    actor: ActorContext = Depends(get_actor),
+    session: AsyncSession = Depends(get_db_session),
+) -> MessagePageResponse:
+    await authorize(
+        session, actor, Action.AGENT_SESSION_READ, workspace_id=workspace_id, project_id=project_id
+    )
+    agent_session = await get_session(
+        session, workspace_id=workspace_id, session_id=session_id, project_id=project_id
+    )
+    page = await list_messages(
+        session, agent_session=agent_session, limit=limit, before_seq=before_seq
+    )
+    return MessagePageResponse(
+        messages=[_message_response(message) for message in page.messages],
+        has_more=page.has_more,
+        next_before_seq=page.next_before_seq,
+    )
+
+
+@router.post("/{session_id}/messages", status_code=201, response_model=SendMessageResponse)
+async def send_message_endpoint(
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    session_id: uuid.UUID,
+    payload: SendMessageRequest,
+    actor: ActorContext = Depends(get_actor),
+    session: AsyncSession = Depends(get_db_session),
+    _: None = Depends(require_csrf),
+) -> SendMessageResponse:
+    """Сохраняет сообщение и ставит ход в очередь: ответ не ждёт вызова модели (D1)."""
+
+    await authorize(
+        session, actor, Action.AGENT_SESSION_WRITE, workspace_id=workspace_id, project_id=project_id
+    )
+    agent_session = await get_session(
+        session, workspace_id=workspace_id, session_id=session_id, project_id=project_id
+    )
+    result = await send_message(
+        session,
+        agent_session=agent_session,
+        content=payload.content,
+        client_message_id=payload.client_message_id,
+    )
+    return SendMessageResponse(
+        message=_message_response(result.message),
+        turn=_turn_response(result.turn),
+        created=result.created,
+    )
+
+
+@router.get("/{session_id}/totals", response_model=SessionTotalsResponse)
+async def session_totals_endpoint(
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    session_id: uuid.UUID,
+    actor: ActorContext = Depends(get_actor),
+    session: AsyncSession = Depends(get_db_session),
+) -> SessionTotalsResponse:
+    await authorize(
+        session, actor, Action.AGENT_SESSION_READ, workspace_id=workspace_id, project_id=project_id
+    )
+    agent_session = await get_session(
+        session, workspace_id=workspace_id, session_id=session_id, project_id=project_id
+    )
+    totals = await session_totals(session, agent_session=agent_session)
+    return SessionTotalsResponse(
+        input_tokens=totals.input_tokens,
+        output_tokens=totals.output_tokens,
+        cached_tokens=totals.cached_tokens,
+        costs={currency: float(amount) for currency, amount in totals.costs.items()},
+    )
+
+
+@router.get("/{session_id}/usage", response_model=list[UsageResponse])
+async def list_usage_endpoint(
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    session_id: uuid.UUID,
+    actor: ActorContext = Depends(get_actor),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[UsageResponse]:
+    """Токены и стоимость по вызовам моделей сессии: клиент показывает их у ответа."""
+
+    await authorize(
+        session, actor, Action.AGENT_SESSION_READ, workspace_id=workspace_id, project_id=project_id
+    )
+    agent_session = await get_session(
+        session, workspace_id=workspace_id, session_id=session_id, project_id=project_id
+    )
+    rows = await list_usage(session, agent_session=agent_session)
+    return [_usage_response(row) for row in rows]
+
+
+@router.post("/{session_id}/turns/{turn_id}/cancel", response_model=TurnResponse)
+async def cancel_turn_endpoint(
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    session_id: uuid.UUID,
+    turn_id: uuid.UUID,
+    actor: ActorContext = Depends(get_actor),
+    session: AsyncSession = Depends(get_db_session),
+    _: None = Depends(require_csrf),
+) -> TurnResponse:
+    await authorize(
+        session, actor, Action.AGENT_SESSION_WRITE, workspace_id=workspace_id, project_id=project_id
+    )
+    agent_session = await get_session(
+        session, workspace_id=workspace_id, session_id=session_id, project_id=project_id
+    )
+    turn = await get_turn(session, turn_id=turn_id)
+    if turn.session_id != agent_session.id:
+        raise NotFoundError("Ход не найден")
+    await request_cancel(session, turn=turn)
+    return _turn_response(turn)
+
+
+def _stream_cursor(request: Request, after_seq: int | None) -> int:
+    """Курсор потока: заголовок `Last-Event-ID` приоритетнее параметра `after_seq`."""
+
+    header = request.headers.get("last-event-id")
+    if header and header.isdigit():
+        return int(header)
+    return after_seq or 0
+
+
+@router.get("/{session_id}/stream")
+async def stream_session_events(
+    request: Request,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    session_id: uuid.UUID,
+    after_seq: int | None = Query(default=None, ge=0),
+    actor: ActorContext = Depends(get_actor_short_lived),
+) -> StreamingResponse:
+    """События потока сессии с продолжением от последнего полученного `seq` (D2).
+
+    Право проверяется один раз, дальше поток читает события короткими сессиями: открытая
+    подписка не удерживает соединение пула. Истёкший курсор отвечает 409 до начала потока,
+    чтобы клиент перечитал историю сессии.
+    """
+
+    factory = get_session_factory()
+    cursor = _stream_cursor(request, after_seq)
+    async with session_scope() as scope_session:
+        await authorize(
+            scope_session,
+            actor,
+            Action.AGENT_SESSION_READ,
+            workspace_id=workspace_id,
+            project_id=project_id,
+        )
+        agent_session = await get_session(
+            scope_session,
+            workspace_id=workspace_id,
+            session_id=session_id,
+            project_id=project_id,
+        )
+        if await cursor_expired(scope_session, agent_session=agent_session, cursor=cursor):
+            raise StreamCursorExpiredError(
+                "События потока до курсора уже удалены: перечитайте историю сессии"
+            )
+
+    async def generator() -> AsyncIterator[str]:
+        position = cursor
+        last_sent = time.monotonic()
+        while not await request.is_disconnected():
+            async with factory() as stream_session:
+                events = await read_events(
+                    stream_session,
+                    session_id=session_id,
+                    after_seq=position,
+                    limit=STREAM_BATCH_SIZE,
+                )
+                current = await stream_session.get(AgentSession, session_id)
+                expired = current is not None and await cursor_expired(
+                    stream_session, agent_session=current, cursor=position
+                )
+                active = await find_active_turn(stream_session, session_id=session_id) is not None
+            if expired:
+                # События после курсора удалены по сроку хранения: клиент переподключится
+                # с тем же курсором и получит 409, после чего перечитает историю.
+                log.info(
+                    "agent.stream_cursor_expired",
+                    session_id=str(session_id),
+                    cursor=position,
+                )
+                return
+            for event in events:
+                position = event.seq
+                data = json.dumps(
+                    _stream_event_response(event).model_dump(mode="json"),
+                    ensure_ascii=False,
+                )
+                yield f"id: {event.seq}\nevent: {event.type}\ndata: {data}\n\n"
+            if events:
+                last_sent = time.monotonic()
+                continue
+            if time.monotonic() - last_sent >= STREAM_KEEPALIVE_SECONDS:
+                last_sent = time.monotonic()
+                yield ": keep-alive\n\n"
+            await asyncio.sleep(STREAM_ACTIVE_POLL_SECONDS if active else STREAM_IDLE_POLL_SECONDS)
+
+    return StreamingResponse(
+        generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

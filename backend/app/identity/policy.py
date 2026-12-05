@@ -38,6 +38,10 @@ class Action(StrEnum):
     PROJECT_DELETE = "project.delete"
     TASK_CREATE = "task.create"
     EVENTS_READ = "events.read"
+    PROVIDER_READ = "provider.read"
+    PROVIDER_MANAGE = "provider.manage"
+    AGENT_SESSION_READ = "agent_session.read"
+    AGENT_SESSION_WRITE = "agent_session.write"
 
 
 _ALL_ROLES = frozenset(Role)
@@ -60,6 +64,10 @@ ROLE_PERMISSIONS: dict[Action, frozenset[Role]] = {
     Action.PROJECT_DELETE: _MANAGERS,
     Action.TASK_CREATE: frozenset({Role.OWNER, Role.ADMIN, Role.MEMBER}),
     Action.EVENTS_READ: _ALL_ROLES,
+    Action.PROVIDER_READ: _ALL_ROLES,
+    Action.PROVIDER_MANAGE: _MANAGERS,
+    Action.AGENT_SESSION_READ: _ALL_ROLES,
+    Action.AGENT_SESSION_WRITE: frozenset({Role.OWNER, Role.ADMIN, Role.MEMBER}),
 }
 
 # Область прав personal access token, требуемая для действия.
@@ -79,6 +87,10 @@ ACTION_SCOPES: dict[Action, str] = {
     Action.PROJECT_DELETE: "projects:write",
     Action.TASK_CREATE: "tasks:write",
     Action.EVENTS_READ: "events:read",
+    Action.PROVIDER_READ: "providers:read",
+    Action.PROVIDER_MANAGE: "providers:write",
+    Action.AGENT_SESSION_READ: "agent_sessions:read",
+    Action.AGENT_SESSION_WRITE: "agent_sessions:write",
 }
 
 TOKEN_SCOPES: frozenset[str] = frozenset(ACTION_SCOPES.values())

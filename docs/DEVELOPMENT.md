@@ -63,6 +63,7 @@ uv run python -m app.worker                           # воркер (в дру�
 | API | 8000 |
 | Frontend dev | 5173 |
 | Frontend preview | 4173 |
+| Фиктивный провайдер | 8001 |
 
 Postgres публикуется на 5433, чтобы не конфликтовать с локальными установками на 5432.
 Если порт занят, поменяйте левую часть маппинга в `deploy/compose.yaml`.
@@ -80,6 +81,8 @@ backend/
     worker/          очередь фоновых задач и воркер
   migrations/        миграции Alembic
   tests/             unit и integration тесты
+  scripts/           фиктивный провайдер и вспомогательные скрипты
+  evals/             eval-набор рантайма агента
   Dockerfile         общий образ API и воркера
 frontend/
   src/
@@ -105,6 +108,7 @@ Makefile             команды разработки
 | `make format` | отформатировать код обоих пакетов |
 | `make test-unit` | unit-тесты backend |
 | `make test-integration` | integration-тесты (нужен запущенный Postgres) |
+| `make eval` | eval-набор рантайма агента на фиктивном провайдере |
 | `make build` | собрать оба пакета |
 | `make up` / `make down` | поднять / остановить локальное окружение |
 | `make logs` / `make ps` | логи и состояние сервисов |
@@ -115,6 +119,10 @@ Makefile             команды разработки
 
 Все переменные читаются с префиксом `BERRY_`. Шаблон — `deploy/.env.example`;
 скопируйте его в `.env` в корне репозитория и при необходимости измените.
+
+Команды `make` передают корневой `.env` в Compose (`--env-file`): сам Compose читает `.env`
+из каталога compose-файла. При прямом вызове `docker compose -f deploy/compose.yaml ...`
+переменные берутся из `deploy/.env` или из окружения shell.
 
 | Переменная | Значение по умолчанию | Назначение |
 |---|---|---|
@@ -130,14 +138,28 @@ Makefile             команды разработки
 | `BERRY_OTEL_ENABLED` | `true` | трассировка OpenTelemetry |
 | `BERRY_OTEL_EXPORTER_OTLP_ENDPOINT` | — | куда отправлять спаны |
 | `BERRY_WORKER_ID` | `worker-1` | идентификатор воркера |
+| `BERRY_WORKER_POLL_INTERVAL_SECONDS` | `0.5` | интервал опроса очереди воркером |
 | `BERRY_EVENT_RETENTION_DAYS` | `90` | срок хранения событий |
 | `BERRY_AUDIT_RETENTION_DAYS` | `365` | срок хранения событий аудита |
+| `BERRY_MASTER_KEY` | — | мастер-ключ шифрования ключей провайдеров (32 байта в hex или base64); в production обязателен |
+| `BERRY_AGENT_PROVIDER_TIMEOUT_SECONDS` | `60` | таймаут ожидания ответа провайдера модели |
+| `BERRY_AGENT_TURN_TIMEOUT_SECONDS` | `600` | предельная длительность хода |
+| `BERRY_AGENT_COMPACTION_THRESHOLD` | `0.8` | доля окна контекста модели, после которой история сжимается в summary |
+| `BERRY_AGENT_COMPACTION_KEEP_MESSAGES` | `6` | сколько последних сообщений остаётся без сжатия |
+| `BERRY_AGENT_STREAM_RETENTION_HOURS` | `24` | срок хранения событий потока сессии |
+| `BERRY_AGENT_MAX_CONCURRENT_TURNS` | `4` | сколько ходов воркер исполняет одновременно |
+| `BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS` | `false` | разрешить base URL провайдера в приватной, loopback и link-local сети; вместе с этим для таких адресов допускается HTTP (локальные Ollama, vLLM, фиктивный провайдер). Публичные адреса остаются только HTTPS |
 
 Приоритет источников: переменные окружения выше `.env`; из двух файлов (`backend/.env` и `.env` в корне)
 приоритет у корневого.
 
-В production API и воркер не стартуют, если `BERRY_SESSION_COOKIE_SECURE=false` или
-`BERRY_DATABASE_URL` использует пароль по умолчанию: конфигурация проверяется при запуске.
+В production API и воркер не стартуют, если `BERRY_SESSION_COOKIE_SECURE=false`,
+`BERRY_DATABASE_URL` использует пароль по умолчанию или не задан `BERRY_MASTER_KEY`:
+конфигурация проверяется при запуске. Заданный мастер-ключ проверяется на формат в любом
+окружении: 32 байта в hex или base64 (url-safe).
+
+Мастер-ключ шифрует ключи провайдеров моделей: у каждого секрета свой ключ данных,
+зашифрованный мастер-ключом. Ротация мастер-ключа в Phase 2 не поддерживается.
 
 ## Миграции
 
@@ -159,6 +181,12 @@ make e2e                 # браузерные тесты: сначала оч�
 ```
 
 Первый запуск e2e требует браузер: `cd frontend && pnpm exec playwright install chromium`.
+
+Сценарии чата агента и провайдеров работают на фиктивном провайдере из compose. Перед
+прогоном нужны сервис `fake-provider` и `BERRY_MASTER_KEY` в корневом `.env`: без мастер-ключа API
+не создаёт провайдеров и не отправляет сообщения. Адрес фиктивного провайдера для
+сценариев задаёт `BERRY_E2E_FAKE_PROVIDER_URL` (по умолчанию `http://fake-provider:8001/v1` —
+адрес внутри сети compose).
 Сценарии идут последовательно против общей dev-БД и начинаются с пустой установки, поэтому
 `make e2e` сначала вызывает `make e2e-reset`. В CI база чистая, сброс не нужен; локально его
 можно выполнить и из Playwright: `BERRY_E2E_RESET_DB=1 pnpm test:e2e`.
@@ -173,6 +201,75 @@ Unit- и integration-тесты работают с тестовой БД `BERRY
 BERRY_TEST_DATABASE_URL=postgresql+asyncpg://berry:berry@localhost:5433/berry_test make test-integration
 ```
 
+## Фиктивный провайдер и eval-набор
+
+Фиктивный провайдер — OpenAI-совместимый сервер без ключей: e2e-сценарии, eval-набор и ручная
+проверка не зависят от внешнего API.
+
+```bash
+cd backend
+uv run python scripts/fake_provider.py --port 8001 --api-key fake-key
+```
+
+Сервер отвечает на `GET /v1/models` (проверка подключения) и `POST /v1/chat/completions`
+(поток и обычный вызов). Текст детерминирован: одинаковый запрос даёт одинаковый ответ.
+Отказы, задержки и вызов тулза задаются именем модели или меткой в последнем сообщении
+пользователя; метка приоритетнее имени модели.
+
+| Имя модели или метка | Поведение |
+|---|---|
+| `fake-gpt` | потоковый ответ из нескольких фрагментов |
+| `fake-fail-auth`, `[fail:auth]` | 401: неверный ключ |
+| `fake-fail-rate-limited`, `[fail:rate_limited]` | 429 |
+| `fake-fail-unavailable`, `[fail:unavailable]` | 503 |
+| `fake-fail-bad-request`, `[fail:bad_request]` | 400 |
+| `fake-fail-context`, `[fail:context]` | 400 с `context_length_exceeded` |
+| `fake-fail-protocol`, `[fail:protocol]` | кадр потока без JSON |
+| `fake-fail-after-first-chunk`, `[fail:after_first_chunk]` | отказ после первого фрагмента |
+| `fake-tool-call`, `[tool-call]` | вызов тулза вместо текста |
+| `[delay:<секунды>]` | пауза перед ответом |
+| `[chunks:<n>]` | число фрагментов потока |
+| `[cached:<n>]` | кэшированные токены в usage |
+
+Ключ авторизации задаётся `--api-key` (по умолчанию `fake-key`): без него сервер отвечает 401.
+Адрес `http://127.0.0.1:8001/v1` приватный, поэтому для провайдера с таким base URL нужен
+`BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS=true`.
+
+Eval-набор проверяет инварианты рантайма на настоящем адаптере: текст сообщения равен
+конкатенации фрагментов потока, токены и стоимость записаны, fallback до первого фрагмента,
+отказ после первого фрагмента, исчерпанная цепочка, отмена, таймаут провайдера, сжатие
+истории и отсутствие ключей в событиях.
+
+```bash
+make eval        # фиктивный провайдер поднимается внутри прогона
+cd backend && uv run python -m evals.runner --case stream_matches_message   # один сценарий
+```
+
+Нужны Postgres (`make up` или `docker compose up -d postgres`), применённые миграции и
+`BERRY_MASTER_KEY`. Каждый сценарий создаёт свой workspace и удаляет его после прогона.
+Код возврата 1, если хотя бы один сценарий не прошёл. В CI набор прогоняется на фиктивном
+провайдере отдельным шагом.
+
+Запуск на реальном провайдере:
+
+```bash
+cd backend
+BERRY_EVAL_BASE_URL=https://api.example.com/v1 \
+BERRY_EVAL_API_KEY=<ключ> \
+BERRY_EVAL_MODEL=<идентификатор модели> \
+uv run python -m evals.runner --provider real
+```
+
+| Переменная | Назначение |
+|---|---|
+| `BERRY_EVAL_BASE_URL` | base URL провайдера |
+| `BERRY_EVAL_API_KEY` | ключ провайдера; в вывод прогона не попадает |
+| `BERRY_EVAL_MODEL` | идентификатор модели |
+| `BERRY_EVAL_PROVIDER_TYPE` | `openai_compatible` (по умолчанию) или `anthropic` |
+| `BERRY_EVAL_FALLBACK_MODEL` | модель для сценариев с цепочкой; по умолчанию не задаётся |
+
+Сценарии с управляемыми отказами зависят от фиктивного провайдера и на реальном API
+пропускаются.
 ## Линтеры и типы
 
 ```bash

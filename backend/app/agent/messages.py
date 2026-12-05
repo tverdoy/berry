@@ -1,0 +1,182 @@
+"""Сообщения сессии агента: добавление с идемпотентностью и история по страницам.
+
+Текст сообщения хранится только в `agent_messages`: в событие event log попадают
+идентификаторы, роль, порядковый номер и длина текста (D10). Порядок задаётся `seq` —
+строка сессии блокируется на время вставки, поэтому `seq` монотонен и совпадает с
+порядком записи (D4).
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agent.errors import SessionArchivedError
+from app.agent.events import AGENT_MESSAGE_ADDED
+from app.agent.models import (
+    MESSAGE_ROLE_ASSISTANT,
+    MESSAGE_ROLE_SUMMARY,
+    MESSAGE_ROLE_USER,
+    SESSION_ACTIVE,
+    AgentMessage,
+    AgentSession,
+)
+from app.core.errors import ValidationError
+from app.events.publisher import publish
+
+MESSAGE_ROLES = (MESSAGE_ROLE_USER, MESSAGE_ROLE_ASSISTANT, MESSAGE_ROLE_SUMMARY)
+MAX_CLIENT_MESSAGE_ID_LENGTH = 128
+DEFAULT_PAGE_SIZE = 50
+MAX_PAGE_SIZE = 200
+
+
+@dataclass(frozen=True, slots=True)
+class AddedMessage:
+    """Результат добавления сообщения: сообщение и признак новой записи."""
+
+    message: AgentMessage
+    created: bool
+
+
+@dataclass(frozen=True, slots=True)
+class MessagePage:
+    """Страница истории: сообщения в порядке добавления и курсор более старых."""
+
+    messages: list[AgentMessage]
+    has_more: bool
+    next_before_seq: int | None
+
+
+async def find_message_by_client_id(
+    session: AsyncSession, *, session_id: uuid.UUID, client_message_id: str
+) -> AgentMessage | None:
+    """Сообщение, отправленное клиентом с этим идентификатором, если оно уже есть."""
+
+    result = await session.execute(
+        select(AgentMessage).where(
+            AgentMessage.session_id == session_id,
+            AgentMessage.client_message_id == client_message_id,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def add_message(
+    session: AsyncSession,
+    *,
+    agent_session: AgentSession,
+    role: str,
+    content: str,
+    client_message_id: str | None = None,
+    turn_id: uuid.UUID | None = None,
+    covers_through_seq: int | None = None,
+) -> AddedMessage:
+    """Добавляет сообщение в сессию и публикует событие без текста сообщения.
+
+    Повторная отправка с тем же клиентским идентификатором возвращает прежнее сообщение
+    и не создаёт дубль: событие публикуется только для новой записи.
+    """
+
+    _validate_message(role=role, content=content, client_message_id=client_message_id)
+
+    if client_message_id is not None:
+        existing = await find_message_by_client_id(
+            session, session_id=agent_session.id, client_message_id=client_message_id
+        )
+        if existing is not None:
+            return AddedMessage(message=existing, created=False)
+
+    if agent_session.status != SESSION_ACTIVE:
+        raise SessionArchivedError("Сессия архивирована: новые сообщения не принимаются")
+
+    message = AgentMessage(
+        session_id=agent_session.id,
+        role=role,
+        content=content,
+        seq=await _next_seq(session, session_id=agent_session.id),
+        client_message_id=client_message_id,
+        covers_through_seq=covers_through_seq,
+        turn_id=turn_id,
+    )
+    session.add(message)
+    await session.flush()
+    await publish(
+        session,
+        event_type=AGENT_MESSAGE_ADDED,
+        payload={
+            "entity_id": str(message.id),
+            "session_id": str(agent_session.id),
+            "turn_id": str(turn_id) if turn_id is not None else None,
+            "role": role,
+            "seq": message.seq,
+            "content_length": len(content),
+        },
+        idempotency_key=f"agent_message:{message.id}:added",
+        workspace_id=agent_session.workspace_id,
+    )
+    return AddedMessage(message=message, created=True)
+
+
+async def list_messages(
+    session: AsyncSession,
+    *,
+    agent_session: AgentSession,
+    limit: int = DEFAULT_PAGE_SIZE,
+    before_seq: int | None = None,
+) -> MessagePage:
+    """Последние сообщения сессии в порядке добавления и курсор более старых."""
+
+    if limit < 1 or limit > MAX_PAGE_SIZE:
+        raise ValidationError(f"Размер страницы должен быть от 1 до {MAX_PAGE_SIZE}")
+    if before_seq is not None and before_seq < 1:
+        raise ValidationError("Курсор before_seq должен быть положительным")
+
+    stmt = select(AgentMessage).where(AgentMessage.session_id == agent_session.id)
+    if before_seq is not None:
+        stmt = stmt.where(AgentMessage.seq < before_seq)
+    # Берём на одно сообщение больше: оно и показывает, что более старые ещё есть.
+    rows = list(
+        (await session.execute(stmt.order_by(AgentMessage.seq.desc()).limit(limit + 1)))
+        .scalars()
+        .all()
+    )
+    has_more = len(rows) > limit
+    page = rows[:limit]
+    page.reverse()
+    return MessagePage(
+        messages=page,
+        has_more=has_more,
+        next_before_seq=page[0].seq if has_more and page else None,
+    )
+
+
+def _validate_message(*, role: str, content: str, client_message_id: str | None) -> None:
+    if role not in MESSAGE_ROLES:
+        raise ValidationError(f"Недопустимая роль сообщения: {role}")
+    if not content.strip():
+        raise ValidationError("Текст сообщения не может быть пустым")
+    if client_message_id is not None and not client_message_id.strip():
+        raise ValidationError("Клиентский идентификатор сообщения не может быть пустым")
+    if client_message_id is not None and len(client_message_id) > MAX_CLIENT_MESSAGE_ID_LENGTH:
+        raise ValidationError(
+            f"Клиентский идентификатор сообщения длиннее {MAX_CLIENT_MESSAGE_ID_LENGTH} символов"
+        )
+
+
+async def _next_seq(session: AsyncSession, *, session_id: uuid.UUID) -> int:
+    """Следующий порядковый номер сообщения сессии."""
+
+    # Блокировка строки сессии сериализует писателей: без неё два параллельных запроса
+    # получили бы один `seq` и упали бы на уникальном ограничении.
+    await session.execute(
+        select(AgentSession.id).where(AgentSession.id == session_id).with_for_update()
+    )
+    current = await session.execute(
+        select(func.coalesce(func.max(AgentMessage.seq), 0)).where(
+            AgentMessage.session_id == session_id
+        )
+    )
+    return int(current.scalar_one()) + 1

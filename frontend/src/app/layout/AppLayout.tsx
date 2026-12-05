@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { NavLink, Outlet, useMatch, useNavigate } from 'react-router-dom';
 
 import { Alert, Badge, Button } from '../../design/components';
-import { canManageMembers, canManageSessions } from '../permissions';
+import { canManageMembers, canManageProviders, canManageSessions } from '../permissions';
 import { useSession } from '../session/session-context';
 
 interface NavItem {
@@ -29,6 +29,9 @@ export function AppLayout() {
     if (activeMembership) {
       const base = `/workspaces/${activeMembership.workspace_id}`;
       items.push({ to: `${base}/projects`, label: 'Projects' });
+      if (canManageProviders(role)) {
+        items.push({ to: `${base}/providers`, label: 'Providers' });
+      }
       items.push({ to: `${base}/members`, label: 'Members' });
       if (canManageMembers(role)) {
         items.push({ to: `${base}/invites`, label: 'Invites' });

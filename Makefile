@@ -2,10 +2,13 @@
 
 BACKEND := backend
 FRONTEND := frontend
-COMPOSE := docker compose -f deploy/compose.yaml
+# Compose читает .env из каталога compose-файла, а переменные проекта лежат в корне:
+# подключаем корневой .env явно, если он есть.
+COMPOSE_ENV := $(if $(wildcard $(CURDIR)/.env),--env-file $(CURDIR)/.env)
+COMPOSE := docker compose -f deploy/compose.yaml $(COMPOSE_ENV)
 
 .DEFAULT_GOAL := help
-.PHONY: help install lint format typecheck test test-unit test-integration build up down logs ps migrate migrate-down e2e
+.PHONY: help install lint format typecheck test test-unit test-integration eval build up down logs ps migrate migrate-down e2e
 
 help: ## Показать список команд
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -35,6 +38,9 @@ test-unit: ## Unit-тесты
 test-integration: ## Integration-тесты (нужен Postgres из make up)
 	cd $(BACKEND) && uv run pytest tests/integration
 
+eval: ## Eval-набор рантайма агента на фиктивном провайдере (нужен Postgres и BERRY_MASTER_KEY)
+	cd $(BACKEND) && uv run python -m evals.runner --provider fake
+
 build: ## Собрать оба пакета
 	cd $(BACKEND) && uv build
 	cd $(FRONTEND) && pnpm build
@@ -61,4 +67,4 @@ e2e: e2e-reset ## Браузерные e2e-тесты (сначала очища
 	cd $(FRONTEND) && pnpm test:e2e
 
 e2e-reset: ## Очистить данные dev-БД: e2e-сценарии начинаются с пустой установки
-	$(COMPOSE) exec -T postgres psql -U berry -d berry -c "TRUNCATE events, projection_checkpoints, projection_snapshots, workspace_activity, jobs, users, workspaces, memberships, projects, project_members, sessions, invites, personal_access_tokens, login_attempts RESTART IDENTITY CASCADE"
+	$(COMPOSE) exec -T postgres psql -U berry -d berry -c "TRUNCATE events, projection_checkpoints, projection_snapshots, workspace_activity, jobs, users, workspaces, memberships, projects, project_members, sessions, invites, personal_access_tokens, login_attempts, model_assignment_targets, model_assignments, provider_models, model_providers, agent_usage, agent_stream_events, agent_messages, agent_turns, agent_sessions RESTART IDENTITY CASCADE"

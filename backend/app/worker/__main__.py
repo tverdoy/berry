@@ -10,7 +10,7 @@ from app.core.db import dispose_engine
 from app.core.logging import configure_logging, get_logger
 from app.observability.tracing import configure_tracing, shutdown_tracing
 from app.worker import handlers as _handlers  # noqa: F401  (регистрация обработчиков)
-from app.worker.queue import worker_loop
+from app.worker.queue import agent_loop, worker_loop
 
 log = get_logger(__name__)
 
@@ -30,7 +30,11 @@ async def main() -> None:
             pass
 
     try:
-        await worker_loop(settings.worker_id, stop)
+        # Два цикла в одном процессе: последовательная очередь `default` и пул ходов `agent`.
+        await asyncio.gather(
+            worker_loop(settings.worker_id, stop),
+            agent_loop(settings.worker_id, stop),
+        )
     finally:
         shutdown_tracing()
         await dispose_engine()
