@@ -13,35 +13,12 @@ from app.agent.models import (
     ModelProvider,
 )
 from app.core.errors import ConflictError, NotFoundError, ValidationError
-from app.identity.models import User, Workspace
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 API_KEY = "sk-live-0123456789abcdefghij"
 OTHER_KEY = "sk-live-9876543210zyxwvutsrq"
 PUBLIC_URL = "https://api.example.com/v1"
-PUBLIC_ADDRESS = "93.184.216.34"
-
-
-@pytest.fixture(autouse=True)
-def public_dns(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Имя хоста провайдера разрешается в публичный адрес: тесты не ходят в сеть."""
-
-    async def fake_resolve(host: str) -> list[str]:
-        return [PUBLIC_ADDRESS]
-
-    monkeypatch.setattr("app.agent.urls.resolve_host", fake_resolve)
-
-
-@pytest.fixture
-async def workspace_id(db_session: AsyncSession) -> uuid.UUID:
-    user = User(username=f"owner-{uuid.uuid4().hex[:8]}", password_hash="hash")
-    db_session.add(user)
-    await db_session.flush()
-    workspace = Workspace(name="Acme", slug=f"acme-{uuid.uuid4().hex[:8]}", created_by=user.id)
-    db_session.add(workspace)
-    await db_session.flush()
-    return workspace.id
 
 
 async def _create_provider(

@@ -13,14 +13,6 @@ API_KEY = "sk-live-0123456789abcdefghij"
 BASE_URL = "https://api.example.com/v1"
 
 
-@pytest.fixture(autouse=True)
-def public_dns(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_resolve(host: str) -> list[str]:
-        return ["93.184.216.34"]
-
-    monkeypatch.setattr("app.agent.urls.resolve_host", fake_resolve)
-
-
 def _transport(handler: Callable[[httpx.Request], httpx.Response]) -> httpx.MockTransport:
     return httpx.MockTransport(handler)
 

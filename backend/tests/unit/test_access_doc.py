@@ -39,9 +39,10 @@ def test_access_doc_matches_policy_matrix() -> None:
 
 
 def test_access_doc_lists_every_audit_event() -> None:
+    from app.agent.events import DEFINITIONS as AGENT_DEFINITIONS
     from app.identity.events import DEFINITIONS
 
     text = ACCESS_DOC.read_text(encoding="utf-8")
-    for definition in DEFINITIONS:
+    for definition in (*DEFINITIONS, *AGENT_DEFINITIONS):
         if definition.retention_class == "audit":
             assert f"`{definition.type}`" in text, definition.type

@@ -122,6 +122,8 @@ async def update_provider(
                 await session.flush()
         except IntegrityError as exc:
             raise ConflictError("Провайдер с таким названием уже есть в workspace") from exc
+        # updated_at считается на стороне БД: без refresh чтение атрибута делает ленивый запрос.
+        await session.refresh(provider)
     return changed
 
 
@@ -296,6 +298,8 @@ async def update_model(
             changed.append(field)
     if changed:
         await session.flush()
+        # updated_at считается на стороне БД: без refresh чтение атрибута делает ленивый запрос.
+        await session.refresh(model)
     return changed
 
 

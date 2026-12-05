@@ -38,6 +38,10 @@ policy-слой (`app/identity/policy.py`); обработчики роли не
 | `project.delete` | ✓ | ✓ | — | — | `projects:write` |
 | `task.create` | ✓ | ✓ | ✓ | — | `tasks:write` |
 | `events.read` | ✓ | ✓ | ✓ | ✓ | `events:read` |
+| `provider.read` | ✓ | ✓ | ✓ | ✓ | `providers:read` |
+| `provider.manage` | ✓ | ✓ | — | — | `providers:write` |
+| `agent_session.read` | ✓ | ✓ | ✓ | ✓ | `agent_sessions:read` |
+| `agent_session.write` | ✓ | ✓ | ✓ | — | `agent_sessions:write` |
 
 Правила, которые не выражаются таблицей:
 
@@ -45,6 +49,11 @@ policy-слой (`app/identity/policy.py`); обработчики роли не
 - последнего `owner` нельзя понизить или удалить из workspace;
 - запрос к workspace, в котором пользователь не состоит, отвечает 404 и не раскрывает существование
   workspace; любой отказ публикуется событием `identity.access_denied`.
+
+Сессии агентов и сессии аутентификации разграничены: `session.read` и `session.revoke` — права на
+сессии аутентификации и остаются у `owner` и `admin`; `member` работает с сессиями агентов
+(`agent_session.read`, `agent_session.write`). Чтение списка провайдеров, их моделей и назначений
+доступно всем ролям, управление провайдерами и проверка подключения — только `owner` и `admin`.
 
 ## Аутентификация
 
@@ -96,6 +105,10 @@ policy-слой (`app/identity/policy.py`); обработчики роли не
 `identity.membership_removed`, `identity.invite_issued`, `identity.invite_revoked`,
 `identity.invite_accepted`, `identity.token_issued`, `identity.token_revoked`,
 `identity.bootstrap_completed`.
+
+К классу `audit` также относятся события конфигурации провайдеров моделей: `provider.created`,
+`provider.updated`, `provider.deleted`, `provider.model_created`, `provider.model_updated`,
+`provider.model_deleted`, `model.assignment_updated`. Значение ключа провайдера в них не публикуется.
 
 Глобальные события доступа (вход, выход, отзыв сессии, выпуск и отзыв токена, неудачная попытка)
 не привязаны к workspace: они видны субъекту действия и пользователям с ролью `owner` хотя бы
