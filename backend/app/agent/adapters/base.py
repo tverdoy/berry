@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from dataclasses import dataclass
 from typing import Any, Literal, NoReturn, Protocol
 
@@ -108,6 +108,8 @@ class ToolCall:
 
 @dataclass(frozen=True, slots=True)
 class Usage:
+    """Токены вызова: `input_tokens` включает кэшированные, `cached_tokens` — их часть."""
+
     input_tokens: int
     output_tokens: int
     cached_tokens: int = 0
@@ -145,7 +147,7 @@ class BaseAdapter:
     def __init__(self, config: AdapterConfig) -> None:
         self._config = config
 
-    async def stream(self, request: ModelRequest) -> AsyncIterator[ModelEvent]:
+    async def stream(self, request: ModelRequest) -> AsyncGenerator[ModelEvent, None]:
         """Вызывает модель и отдаёт события по мере получения."""
 
         # Адрес проверяется перед каждым вызовом: пользовательский base URL не должен

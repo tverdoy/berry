@@ -72,6 +72,9 @@ docker compose -f deploy/compose.yaml logs api | grep "<correlation_id>"
 
 - Инструментированы: HTTP-запросы (`FastAPIInstrumentor`), SQL-запросы (`SQLAlchemyInstrumentor`),
   внешние вызовы (`HTTPXClientInstrumentor`), фоновые задачи (спан `job <type>`).
+- На каждый вызов модели создаётся span `model.call` внутри span задачи: атрибуты — тип
+  провайдера, идентификатор модели, токены, стоимость и результат. Текст сообщений, ключи
+  и идентификаторы пользователей в атрибуты не попадают.
 - Переменные: `BERRY_OTEL_ENABLED`, `BERRY_OTEL_SERVICE_NAME`, `BERRY_OTEL_EXPORTER_OTLP_ENDPOINT`.
 - Контекст трассировки передаётся в фоновую задачу через `jobs.traceparent`: span задачи —
   дочерний к span запроса, поэтому запрос и его задача видны в одном трейсе.
@@ -91,9 +94,20 @@ docker compose -f deploy/compose.yaml logs api | grep "<correlation_id>"
 | `http_errors_total` | `method`, `path`, `status` | ответы 5xx |
 | `background_jobs_total` | `type`, `result` | завершённые фоновые задачи (`success`, `retry`, `failure`) |
 | `background_job_duration_seconds` | `type` | длительность фоновых задач |
+| `agent_model_calls_total` | `provider_type`, `model`, `result` | вызовы моделей (`success`, `error`) |
+| `agent_model_call_duration_seconds` | `provider_type`, `model` | длительность вызова модели |
+| `agent_tokens_total` | `provider_type`, `model`, `direction` | токены вызовов (`input`, `output`, `cached`) |
+| `agent_cost_total` | `provider_type`, `model`, `currency` | стоимость вызовов моделей |
+| `agent_turns_total` | `result` | завершённые ходы агента (`succeeded`, `failed`, `cancelled`) |
+| `agent_turn_duration_seconds` | — | длительность хода агента |
+| `agent_fallbacks_total` | `provider_type`, `model` | переходы на следующую модель цепочки |
 | `process_cpu_seconds_total` | `mode` | CPU-время процесса |
 | `process_resident_memory_bytes` | — | пиковая резидентная память |
 | `process_open_fds` | — | открытые дескрипторы |
+
+Метки метрик рантайма — только тип провайдера и идентификатор модели: кардинальность
+ограничена, а текст сообщений, ключи провайдеров и идентификаторы пользователей в метрики
+и спаны не попадают.
 
 Примеры запросов:
 
@@ -101,6 +115,7 @@ docker compose -f deploy/compose.yaml logs api | grep "<correlation_id>"
 rate(http_requests_total{status=~"5.."}[5m])
 histogram_quantile(0.95, sum by (le, path) (rate(http_request_duration_seconds_bucket[5m])))
 rate(background_jobs_total{result="failure"}[15m])
+rate(agent_model_calls_total{result="error"}[5m])
 ```
 
 ## Диагностика по correlation_id

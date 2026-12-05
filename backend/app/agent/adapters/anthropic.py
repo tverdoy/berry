@@ -132,8 +132,8 @@ class AnthropicAdapter(BaseAdapter):
         for state in blocks.values():
             yield _tool_call(state)
         yield Usage(
-            # Токены записи в кэш тарифицируются как обычный вход.
-            input_tokens=input_tokens + cache_creation,
+            # Входные токены — суммарно: запись в кэш и чтение из кэша тоже вход.
+            input_tokens=input_tokens + cache_creation + cache_read,
             output_tokens=output_tokens,
             cached_tokens=cache_read,
         )
@@ -161,7 +161,8 @@ class AnthropicAdapter(BaseAdapter):
         usage = payload.get("usage") or {}
         yield Usage(
             input_tokens=int(usage.get("input_tokens") or 0)
-            + int(usage.get("cache_creation_input_tokens") or 0),
+            + int(usage.get("cache_creation_input_tokens") or 0)
+            + int(usage.get("cache_read_input_tokens") or 0),
             output_tokens=int(usage.get("output_tokens") or 0),
             cached_tokens=int(usage.get("cache_read_input_tokens") or 0),
         )

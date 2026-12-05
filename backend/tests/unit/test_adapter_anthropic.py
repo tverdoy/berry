@@ -40,7 +40,8 @@ async def test_stream_yields_text_tool_call_usage_and_done() -> None:
     call = next(event for event in events if isinstance(event, ToolCall))
     assert (call.id, call.name, call.arguments) == ("toolu_1", "search", {"q": "berry"})
     usage = next(event for event in events if isinstance(event, Usage))
-    assert (usage.input_tokens, usage.output_tokens, usage.cached_tokens) == (1200, 300, 100)
+    # Кэшированные токены входят в `input_tokens`: 1200 + 100 прочитанных из кэша.
+    assert (usage.input_tokens, usage.output_tokens, usage.cached_tokens) == (1300, 300, 100)
     assert events[-1] == Done(finish_reason="tool_use")
 
 
@@ -148,11 +149,11 @@ async def test_non_stream_call_returns_single_delta() -> None:
     call = next(event for event in events if isinstance(event, ToolCall))
     assert call.arguments == {"q": "berry"}
     usage = next(event for event in events if isinstance(event, Usage))
-    assert (usage.input_tokens, usage.output_tokens, usage.cached_tokens) == (1200, 300, 100)
+    assert (usage.input_tokens, usage.output_tokens, usage.cached_tokens) == (1300, 300, 100)
     assert events[-1] == Done(finish_reason="tool_use")
 
 
-async def test_cache_creation_tokens_count_as_input() -> None:
+async def test_cache_tokens_are_included_in_input() -> None:
     body = (
         b'{"type":"message","content":[],"stop_reason":"end_turn",'
         b'"usage":{"input_tokens":10,"cache_creation_input_tokens":500,'
@@ -161,7 +162,8 @@ async def test_cache_creation_tokens_count_as_input() -> None:
     events = await collect(adapter("anthropic", json_handler(body)), request(stream=False))
 
     usage = next(event for event in events if isinstance(event, Usage))
-    assert (usage.input_tokens, usage.output_tokens, usage.cached_tokens) == (510, 7, 200)
+    # 10 обычных + 500 записанных в кэш + 200 прочитанных из кэша.
+    assert (usage.input_tokens, usage.output_tokens, usage.cached_tokens) == (710, 7, 200)
 
 
 @pytest.mark.parametrize(
