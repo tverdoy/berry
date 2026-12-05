@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from app.agent.adapters import Done, TextDelta, Usage
+from app.agent.adapters import Done, ServedModel, TextDelta, Usage
 from app.agent.context import (
     COMPACTION_SYSTEM_PROMPT,
     SUMMARY_PREFIX,
@@ -109,7 +109,7 @@ async def test_summarize_history_collects_text_and_usage() -> None:
         [TextDelta("Сводка: "), TextDelta("запуск в пятницу"), Usage(50, 20, 0), Done("stop")]
     )
 
-    text, usage = await summarize_history(
+    text, usage, served_model = await summarize_history(
         adapter=adapter,
         model=resolved_model().model,
         messages=[to_request_message(_message(MESSAGE_ROLE_USER, "Когда запуск?", 1))],
@@ -117,6 +117,17 @@ async def test_summarize_history_collects_text_and_usage() -> None:
 
     assert text == "Сводка: запуск в пятницу"
     assert usage == Usage(input_tokens=50, output_tokens=20, cached_tokens=0)
+    assert served_model is None
+
+
+async def test_summarize_history_reports_model_that_answered() -> None:
+    adapter = ScriptedAdapter([TextDelta("Сводка"), ServedModel("served-gpt-1"), Done("stop")])
+
+    _text, _usage, served_model = await summarize_history(
+        adapter=adapter, model=resolved_model().model, messages=[]
+    )
+
+    assert served_model == "served-gpt-1"
     assert adapter.requests[0].messages[0].content[0].text == COMPACTION_SYSTEM_PROMPT  # type: ignore[union-attr]
 
 

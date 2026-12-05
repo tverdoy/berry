@@ -135,6 +135,8 @@ class AgentTurnCompletedPayload(BaseModel):
     entity_id: str
     session_id: str
     model_id: str | None = None
+    # Модель, которую провайдер обслужил на самом деле (D15).
+    served_model: str | None = None
     message_id: str | None = None
     attempts: int = Field(default=1, ge=1)
     content_length: int = Field(default=0, ge=0)
@@ -146,6 +148,7 @@ class AgentTurnFailedPayload(BaseModel):
     entity_id: str
     session_id: str
     model_id: str | None = None
+    served_model: str | None = None
     error_code: str
     attempts: int = Field(default=1, ge=1)
     content_length: int = Field(default=0, ge=0)
@@ -157,6 +160,7 @@ class AgentTurnCancelledPayload(BaseModel):
     entity_id: str
     session_id: str
     model_id: str | None = None
+    served_model: str | None = None
     message_id: str | None = None
     content_length: int = Field(default=0, ge=0)
     duration_ms: int | None = Field(default=None, ge=0)
@@ -181,6 +185,8 @@ class AgentUsageRecordedPayload(BaseModel):
     model_id: str | None = None
     provider_type: str
     model_identifier: str
+    # Модель, которую провайдер обслужил на самом деле (D15).
+    served_model_identifier: str | None = None
     input_tokens: int = Field(ge=0)
     output_tokens: int = Field(ge=0)
     cached_tokens: int = Field(default=0, ge=0)

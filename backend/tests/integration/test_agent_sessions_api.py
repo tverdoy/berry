@@ -352,6 +352,7 @@ async def test_usage_of_session_is_readable_by_all_roles(
             model_id=None,
             provider_type="openai_compatible",
             model_identifier="gpt-4o-mini",
+            served_model_identifier="served-gpt-1",
             input_tokens=1000,
             output_tokens=200,
             cached_tokens=100,
@@ -370,6 +371,8 @@ async def test_usage_of_session_is_readable_by_all_roles(
     rows = response.json()
     assert len(rows) == 1
     assert rows[0]["model_identifier"] == "gpt-4o-mini"
+    # Модель, которая ответила, отличается от настроенной: API отдаёт оба значения.
+    assert rows[0]["served_model_identifier"] == "served-gpt-1"
     assert rows[0]["input_tokens"] == 1000
     assert rows[0]["output_tokens"] == 200
     assert rows[0]["cached_tokens"] == 100

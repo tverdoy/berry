@@ -14,6 +14,7 @@ from app.agent.adapters.base import (
     Message,
     ModelEvent,
     ModelRequest,
+    ServedModel,
     TextBlock,
     TextDelta,
     ToolCall,
@@ -62,12 +63,19 @@ class OpenAICompatibleAdapter(BaseAdapter):
     async def _parse_stream(self, response: httpx.Response) -> AsyncIterator[ModelEvent]:
         calls: dict[int, dict[str, str]] = {}
         finish_reason: str | None = None
+        served: str | None = None
         async for frame in iter_sse_frames(response.aiter_bytes()):
             if frame.data.strip() == "[DONE]":
                 break
             payload = decode_frame(frame.data)
             if payload.get("error"):
                 raise ProviderError(code_for_error_payload(payload["error"]))
+            # Шлюз сообщает, какую модель обслужил на самом деле (D15): первый кадр с
+            # идентификатором — источник истины, последующие его не меняют.
+            model = payload.get("model")
+            if served is None and isinstance(model, str) and model.strip():
+                served = model.strip()
+                yield ServedModel(model=served)
             for choice in payload.get("choices") or []:
                 delta = choice.get("delta") or {}
                 text = delta.get("content")
@@ -88,6 +96,9 @@ class OpenAICompatibleAdapter(BaseAdapter):
         payload = decode_json_object(response.text)
         if payload.get("error"):
             raise ProviderError(code_for_error_payload(payload["error"]))
+        model = payload.get("model")
+        if isinstance(model, str) and model.strip():
+            yield ServedModel(model=model.strip())
         choices = payload.get("choices") or []
         finish_reason: str | None = None
         if choices:

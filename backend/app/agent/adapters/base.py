@@ -122,12 +122,24 @@ class Usage:
 
 
 @dataclass(frozen=True, slots=True)
+class ServedModel:
+    """Идентификатор модели, сообщённый провайдером в ответе (D15).
+
+    Настроенный идентификатор — это запрос; шлюз может обслужить другую модель, и
+    тогда это значение — единственный источник истины о том, кто ответил.
+    """
+
+    model: str
+    type: Literal["served_model"] = "served_model"
+
+
+@dataclass(frozen=True, slots=True)
 class Done:
     finish_reason: str | None = None
     type: Literal["done"] = "done"
 
 
-ModelEvent = TextDelta | ToolCall | Usage | Done
+ModelEvent = TextDelta | ToolCall | Usage | ServedModel | Done
 
 
 class ModelAdapter(Protocol):

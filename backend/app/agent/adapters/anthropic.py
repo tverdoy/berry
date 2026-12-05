@@ -15,6 +15,7 @@ from app.agent.adapters.base import (
     Message,
     ModelEvent,
     ModelRequest,
+    ServedModel,
     TextBlock,
     TextDelta,
     ToolCall,
@@ -96,7 +97,11 @@ class AnthropicAdapter(BaseAdapter):
             if event == "error":
                 raise ProviderError(_error_code(payload.get("error")))
             if event == "message_start":
-                usage = (payload.get("message") or {}).get("usage") or {}
+                message = payload.get("message") or {}
+                model = message.get("model")
+                if isinstance(model, str) and model.strip():
+                    yield ServedModel(model=model.strip())
+                usage = message.get("usage") or {}
                 input_tokens = int(usage.get("input_tokens") or 0)
                 cache_creation = int(usage.get("cache_creation_input_tokens") or 0)
                 cache_read = int(usage.get("cache_read_input_tokens") or 0)
@@ -143,6 +148,9 @@ class AnthropicAdapter(BaseAdapter):
         payload = decode_json_object(response.text)
         if payload.get("type") == "error" or payload.get("error"):
             raise ProviderError(_error_code(payload.get("error")))
+        model = payload.get("model")
+        if isinstance(model, str) and model.strip():
+            yield ServedModel(model=model.strip())
         for block in payload.get("content") or []:
             if block.get("type") == "text" and block.get("text"):
                 yield TextDelta(text=str(block["text"]))

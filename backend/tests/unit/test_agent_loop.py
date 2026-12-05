@@ -9,6 +9,7 @@ from app.agent.adapters import (
     Done,
     Message,
     ModelEvent,
+    ServedModel,
     TextDelta,
     ToolCall,
     ToolDefinition,
@@ -85,6 +86,23 @@ async def test_failure_before_first_fragment_switches_to_next_model() -> None:
     ]
     assert attempts[0].error_code == "provider_unavailable"
     assert attempts[1].usage == Usage(input_tokens=3, output_tokens=1, cached_tokens=0)
+
+
+async def test_attempt_records_model_that_answered() -> None:
+    model = resolved_model(base_url="https://first.example.com/v1", model_id="configured")
+    factory = RecordingFactory(
+        {
+            model.provider.base_url: ScriptedAdapter(
+                [ServedModel("served-by-gateway"), TextDelta("ок"), Done("stop")]
+            )
+        }
+    )
+    attempts: list[Attempt] = []
+
+    await _collect([model], factory, attempts=attempts)
+
+    assert attempts[0].served_model == "served-by-gateway"
+    assert attempts[0].as_dict()["served_model"] == "served-by-gateway"
 
 
 async def test_failure_after_first_fragment_does_not_switch_model() -> None:

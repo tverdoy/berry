@@ -79,6 +79,7 @@ class TurnState:
     attempts: list[Attempt] = field(default_factory=list)
     usage: Usage | None = None
     model: ResolvedModel | None = None
+    served_model: str | None = None
     result: str = TURN_FAILED
 
 
@@ -200,6 +201,7 @@ def _apply_last_attempt(state: TurnState) -> None:
         return
     last = state.attempts[-1]
     state.model = last.resolved
+    state.served_model = last.served_model
     if last.result == RESULT_SUCCESS:
         state.usage = last.usage
 
@@ -328,7 +330,7 @@ async def _compact_if_needed(
         # Сжимать нечего: окно превышено самими последними сообщениями.
         return conversation
     adapter = build_adapter(first, factory=factory)
-    text, usage = await summarize_history(
+    text, usage, served_model = await summarize_history(
         adapter=adapter,
         model=first.model,
         messages=[to_request_message(item) for item in old],
@@ -352,6 +354,7 @@ async def _compact_if_needed(
             covers_through_seq=old[-1].seq,
             kept_messages=len(kept),
             usage=usage,
+            served_model=served_model,
         )
     return rebuild_conversation(system_prompt=system_prompt, summary=summary, history=kept)
 
@@ -395,6 +398,7 @@ async def _finish(
             return turn.status
         turn.attempts = [attempt.as_dict() for attempt in state.attempts]
         turn.model_id = state.model.model.id if state.model is not None else None
+        turn.served_model = state.served_model
         message_id: uuid.UUID | None = None
         content_length = len(state.text)
         if state.text.strip():
@@ -414,6 +418,7 @@ async def _finish(
                 model=state.model.model,
                 provider_type=state.model.provider.type,
                 usage=state.usage,
+                served_model=state.served_model,
             )
         payload: dict[str, Any] = {
             "turn_id": str(turn.id),
@@ -464,6 +469,7 @@ def _usage_payload(state: TurnState) -> dict[str, Any]:
     cost = calculate_cost(state.model.model, state.usage)
     return {
         "model_identifier": state.model.model.model_id,
+        "served_model": state.served_model,
         "provider_type": state.model.provider.type,
         "input_tokens": state.usage.input_tokens,
         "output_tokens": state.usage.output_tokens,

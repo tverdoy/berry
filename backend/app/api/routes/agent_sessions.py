@@ -87,6 +87,8 @@ class TurnResponse(BaseModel):
     session_id: uuid.UUID
     status: str
     model_id: uuid.UUID | None
+    # Модель, которую провайдер обслужил на самом деле (D15).
+    served_model: str | None
     attempts: list[dict[str, object]]
     error_code: str | None
     cancel_requested: bool
@@ -141,6 +143,8 @@ class UsageResponse(BaseModel):
     model_id: uuid.UUID | None
     provider_type: str
     model_identifier: str
+    # Модель, которую провайдер обслужил на самом деле (D15).
+    served_model_identifier: str | None
     input_tokens: int
     output_tokens: int
     cached_tokens: int
@@ -178,6 +182,7 @@ def _turn_response(turn: AgentTurn) -> TurnResponse:
         session_id=turn.session_id,
         status=turn.status,
         model_id=turn.model_id,
+        served_model=turn.served_model,
         attempts=list(turn.attempts),
         error_code=turn.error_code,
         cancel_requested=turn.cancel_requested,
@@ -218,6 +223,7 @@ def _usage_response(row: AgentUsage) -> UsageResponse:
         model_id=row.model_id,
         provider_type=row.provider_type,
         model_identifier=row.model_identifier,
+        served_model_identifier=row.served_model_identifier,
         input_tokens=row.input_tokens,
         output_tokens=row.output_tokens,
         cached_tokens=row.cached_tokens,
