@@ -58,6 +58,47 @@ async def test_private_addresses_are_allowed_by_setting(
     )
 
 
+async def test_http_url_is_allowed_for_private_address_when_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _resolve_to(monkeypatch, "127.0.0.1")
+
+    assert (
+        await validate_provider_base_url("http://localhost:8000/v1/", allow_private=True)
+        == "http://localhost:8000/v1"
+    )
+
+
+async def test_http_url_is_rejected_for_public_address_even_when_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _resolve_to(monkeypatch, PUBLIC_ADDRESS)
+
+    with pytest.raises(ValidationError, match="приватных"):
+        await validate_provider_base_url("http://api.example.com/v1", allow_private=True)
+
+
+async def test_http_url_is_rejected_when_host_mixes_private_and_public(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _resolve_to(monkeypatch, "127.0.0.1", PUBLIC_ADDRESS)
+
+    with pytest.raises(ValidationError, match="приватных"):
+        await validate_provider_base_url("http://provider.example.com/v1", allow_private=True)
+
+
+async def test_http_url_with_unresolvable_host_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def failing_resolve(host: str) -> list[str]:
+        raise socket.gaierror("name or service not known")
+
+    monkeypatch.setattr("app.agent.urls.resolve_host", failing_resolve)
+
+    with pytest.raises(ValidationError, match="разрешить"):
+        await validate_provider_base_url("http://unknown.example/v1", allow_private=True)
+
+
 async def test_url_with_credentials_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     _resolve_to(monkeypatch, PUBLIC_ADDRESS)
 

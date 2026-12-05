@@ -139,7 +139,7 @@ Makefile             команды разработки
 | `BERRY_AGENT_COMPACTION_KEEP_MESSAGES` | `6` | сколько последних сообщений остаётся без сжатия |
 | `BERRY_AGENT_STREAM_RETENTION_HOURS` | `24` | срок хранения событий потока сессии |
 | `BERRY_AGENT_MAX_CONCURRENT_TURNS` | `4` | сколько ходов воркер исполняет одновременно |
-| `BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS` | `false` | разрешить base URL провайдера в приватной, loopback и link-local сети |
+| `BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS` | `false` | разрешить base URL провайдера в приватной, loopback и link-local сети; вместе с этим для таких адресов допускается HTTP (локальные Ollama, vLLM, фиктивный провайдер). Публичные адреса остаются только HTTPS |
 
 Приоритет источников: переменные окружения выше `.env`; из двух файлов (`backend/.env` и `.env` в корне)
 приоритет у корневого.

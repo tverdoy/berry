@@ -49,12 +49,14 @@ def is_blocked_address(address: str) -> bool:
 async def validate_provider_base_url(url: str, *, allow_private: bool | None = None) -> str:
     """Проверяет base URL провайдера и возвращает нормализованное значение.
 
-    Схема HTTPS обязательна. Приватные адреса отклоняются, пока
-    `BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS` не разрешает их явно.
+    Схема HTTPS обязательна для публичных адресов. HTTP допускается только для адресов
+    внутренней сети и только при `BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS=true`: локальные
+    Ollama, vLLM и фиктивный провайдер e2e работают без TLS, но публичный адрес по HTTP
+    не принимается никогда. Приватные адреса отклоняются, пока настройка их не разрешит.
     """
 
     parts = urlsplit(url.strip())
-    if parts.scheme != "https":
+    if parts.scheme not in ("https", "http"):
         raise ValidationError("Base URL провайдера должен использовать схему HTTPS")
     if not parts.hostname:
         raise ValidationError("Base URL провайдера должен содержать имя хоста")
@@ -64,11 +66,24 @@ async def validate_provider_base_url(url: str, *, allow_private: bool | None = N
     allow = (
         get_settings().agent_allow_private_provider_urls if allow_private is None else allow_private
     )
-    if not allow:
-        try:
-            addresses = await resolve_host(parts.hostname)
-        except socket.gaierror as exc:
-            raise ValidationError("Не удалось разрешить имя хоста провайдера") from exc
+    if parts.scheme == "http":
+        if not allow:
+            raise ValidationError("Base URL провайдера должен использовать схему HTTPS")
+        addresses = await _resolve_or_fail(parts.hostname)
+        # HTTP без TLS допустим только там, где адрес заведомо внутренний: иначе ключ
+        # провайдера и текст сообщений ушли бы по открытому каналу.
+        if any(not is_blocked_address(address) for address in addresses):
+            log.info(
+                "provider.url_rejected",
+                host=parts.hostname,
+                reason="http_public_address",
+                addresses=len(addresses),
+            )
+            raise ValidationError(
+                "HTTP допускается только для приватных, loopback и link-local адресов"
+            )
+    elif not allow:
+        addresses = await _resolve_or_fail(parts.hostname)
         blocked = [address for address in addresses if is_blocked_address(address)]
         if blocked:
             log.info(
@@ -82,3 +97,10 @@ async def validate_provider_base_url(url: str, *, allow_private: bool | None = N
             )
 
     return urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip("/"), "", ""))
+
+
+async def _resolve_or_fail(hostname: str) -> list[str]:
+    try:
+        return await resolve_host(hostname)
+    except socket.gaierror as exc:
+        raise ValidationError("Не удалось разрешить имя хоста провайдера") from exc
