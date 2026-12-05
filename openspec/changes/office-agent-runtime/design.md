@@ -77,6 +77,10 @@ Phase 1 в `trunk`: `app/core` (конфиг, контекст выполнен�
 - `openai_compatible`: `POST {base_url}/chat/completions`, `stream: true`, `stream_options.include_usage`, `tools` и `tool_calls`; без потока — обычный вызов.
 - `anthropic`: `POST {base_url}/v1/messages`, `system`, `max_tokens`, поток событий, `cache_control` при флаге кэширования, usage с кэшированными токенами.
 
+Идентификатор диалога: `ModelRequest.session_id` добавляется в заголовок `x-opencode-session` (константа `SESSION_HEADER` в `BaseAdapter.stream`), если идентификатор задан. Шлюзы, которые маршрутизируют диалог по сессии, отклоняют запрос без него: OpenCode Go (base URL `https://opencode.ai/inference/go/openai/v1`) отвечает 400 с типом `MissingSessionID`. Рантайм передаёт идентификатор сессии агента, и он одинаков для всех попыток цепочки и для вызова сжатия истории — шлюз видит один диалог. Заголовок отправляется обоим типам адаптеров: тип провайдера не определяет, нужен ли шлюзу идентификатор, а лишний заголовок игнорируется. В заголовке только идентификатор сессии агента, без текста сообщений, ключей и идентификаторов пользователей.
+
+Альтернативы идентификатору в запросе: поле «дополнительные заголовки» у провайдера (миграция, UI и ручная настройка каждого шлюза); собственный тип провайдера под OpenCode (частный случай в общем контракте).
+
 Разбор `text/event-stream` — внутренний (строки `event:` и `data:`), покрытый тестами на разрез кадров. Ошибки нормализованы в коды: `provider_auth`, `provider_rate_limited`, `provider_timeout`, `provider_unavailable`, `provider_bad_request`, `context_too_large`, `provider_protocol`.
 
 Альтернативы: SDK `openai` и `anthropic` (привязывают base URL и версии, лишний вес); `httpx-sse` (зависимость ради тридцати строк, которые всё равно нужны в тестах).

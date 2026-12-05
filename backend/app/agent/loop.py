@@ -100,9 +100,13 @@ def build_adapter(
 
 
 def build_request(
-    model: ProviderModel, messages: tuple[Message, ...], tools: tuple[ToolDefinition, ...]
+    model: ProviderModel,
+    messages: tuple[Message, ...],
+    tools: tuple[ToolDefinition, ...],
+    *,
+    session_id: str | None = None,
 ) -> ModelRequest:
-    """Запрос к модели с учётом её capability-флагов."""
+    """Запрос к модели с учётом её capability-флагов и идентификатора диалога."""
 
     return ModelRequest(
         model=model.model_id,
@@ -111,6 +115,7 @@ def build_request(
         stream=model.supports_streaming,
         tools=tools if model.supports_tools else (),
         prompt_caching=model.supports_prompt_caching,
+        session_id=session_id,
     )
 
 
@@ -121,6 +126,7 @@ async def call_model(
     registry: ToolRegistry = EMPTY_TOOL_REGISTRY,
     on_attempt: Callable[[Attempt], None] | None = None,
     factory: AdapterFactory | None = None,
+    session_id: str | None = None,
 ) -> AsyncGenerator[ModelEvent, None]:
     """События первого успешного вызова модели.
 
@@ -133,7 +139,7 @@ async def call_model(
 
     tools = registry.definitions()
     for index, resolved in enumerate(chain):
-        request = build_request(resolved.model, messages, tools)
+        request = build_request(resolved.model, messages, tools, session_id=session_id)
         adapter = build_adapter(resolved, factory=factory)
         started = time.monotonic()
         emitted = False

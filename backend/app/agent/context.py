@@ -178,6 +178,7 @@ async def summarize_history(
     adapter: BaseAdapter,
     model: ProviderModel,
     messages: Sequence[Message],
+    session_id: str | None = None,
 ) -> tuple[str, Usage | None]:
     """Сжимает сообщения в summary одним вызовом модели.
 
@@ -190,6 +191,7 @@ async def summarize_history(
         messages=(Message.text("system", COMPACTION_SYSTEM_PROMPT), *messages),
         max_output_tokens=model.max_output_tokens,
         stream=model.supports_streaming,
+        session_id=session_id,
     )
     parts: list[str] = []
     usage: Usage | None = None

@@ -20,6 +20,10 @@ from app.agent.urls import validate_provider_base_url
 
 ANTHROPIC_VERSION = "2023-06-01"
 
+# Шлюзы, которые маршрутизируют диалог по идентификатору сессии (OpenCode Go), отклоняют
+# запрос без него: заголовок отправляется со стабильным ID сессии агента (D5).
+SESSION_HEADER = "x-opencode-session"
+
 # Признаки переполнения контекста в теле ответа: тело нужно только для выбора кода и
 # в ошибку не попадает.
 _CONTEXT_TOO_LARGE_MARKERS = (
@@ -90,6 +94,7 @@ class ModelRequest:
     stream: bool = True
     tools: tuple[ToolDefinition, ...] = ()
     prompt_caching: bool = False
+    session_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +160,8 @@ class BaseAdapter:
         url = await validate_provider_base_url(self._config.base_url)
         body = self._build_body(request)
         headers = self._headers()
+        if request.session_id:
+            headers[SESSION_HEADER] = request.session_id
         try:
             async with httpx.AsyncClient(
                 timeout=self._config.timeout_seconds, transport=self._config.transport

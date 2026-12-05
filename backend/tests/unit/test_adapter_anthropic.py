@@ -190,3 +190,21 @@ async def test_error_event_is_mapped_to_code(error_type: str, code: ProviderErro
 
     assert exc_info.value.code == code
     assert "отказ" not in str(exc_info.value)
+
+
+async def test_session_header_is_sent_with_session_id() -> None:
+    captured: list[httpx.Request] = []
+    instance = adapter("anthropic", stream_handler(b"", captured=captured))
+
+    await collect(instance, request(session_id="session-1"))
+
+    assert captured[0].headers["x-opencode-session"] == "session-1"
+
+
+async def test_session_header_is_absent_without_session_id() -> None:
+    captured: list[httpx.Request] = []
+    instance = adapter("anthropic", stream_handler(b"", captured=captured))
+
+    await collect(instance, request())
+
+    assert "x-opencode-session" not in captured[0].headers

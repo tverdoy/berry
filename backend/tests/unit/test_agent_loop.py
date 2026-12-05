@@ -220,3 +220,18 @@ async def test_cost_is_recorded_for_priced_model() -> None:
     )
 
     assert attempts[0].usage == Usage(input_tokens=1000, output_tokens=200, cached_tokens=100)
+
+
+async def test_session_id_reaches_model_request() -> None:
+    resolved = resolved_model()
+    adapter = ScriptedAdapter([TextDelta("ответ"), Done("stop")])
+
+    async for _ in call_model(
+        chain=[resolved],
+        messages=MESSAGES,
+        factory=RecordingFactory({resolved.provider.base_url: adapter}),
+        session_id="session-1",
+    ):
+        pass
+
+    assert adapter.requests[0].session_id == "session-1"

@@ -460,6 +460,8 @@ async def test_compaction_creates_summary_before_model_call(
     assert _text(adapter.requests[0].messages[0]) == COMPACTION_SYSTEM_PROMPT
     assert len(adapter.requests[0].messages) == 4
     assert len(adapter.requests[1].messages) == 8
+    # Идентификатор диалога одинаков для сжатия и для ответа: шлюз маршрутизирует по нему.
+    assert [item.session_id for item in adapter.requests] == [str(setup.session_id)] * 2
     assert SUMMARY_PREFIX in _text(adapter.requests[1].messages[1])
     compacted = await read_journal(db_session, event_type="agent.context_compacted")
     assert len(compacted) == 1
@@ -467,6 +469,31 @@ async def test_compaction_creates_summary_before_model_call(
     assert compacted[0].payload["kept_messages"] == 6
     usage_events = await read_journal(db_session, event_type="agent.usage_recorded")
     assert [event.payload["purpose"] for event in usage_events] == ["compaction", "turn"]
+
+
+async def test_turn_sends_stable_session_id_to_the_model(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+) -> None:
+    setup = await prepare_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        models=[ModelSpec(base_url=FIRST_URL)],
+    )
+    adapter = ScriptedAdapter([TextDelta("Привет"), Usage(10, 5, 0), Done("stop")])
+
+    result = await execute_turn(
+        turn_id=setup.turn_id,
+        job_id=setup.job_id,
+        factory=RecordingFactory({FIRST_URL: adapter}),
+    )
+
+    assert result == TURN_SUCCEEDED
+    # Шлюзы вроде OpenCode Go отклоняют запрос без идентификатора диалога.
+    assert adapter.requests[0].session_id == str(setup.session_id)
 
 
 async def test_compaction_failure_fails_turn(

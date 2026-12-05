@@ -82,6 +82,12 @@ class TurnState:
     result: str = TURN_FAILED
 
 
+def _session_header(state: TurnState) -> str | None:
+    """Стабильный идентификатор диалога для шлюзов, которые маршрутизируют по сессии."""
+
+    return str(state.session_id) if state.session_id is not None else None
+
+
 async def execute_turn(
     *,
     turn_id: uuid.UUID,
@@ -158,6 +164,7 @@ async def _run(
                 registry=registry,
                 on_attempt=state.attempts.append,
                 factory=factory,
+                session_id=_session_header(state),
             )
         ) as events:
             async for event in events:
@@ -325,6 +332,7 @@ async def _compact_if_needed(
         adapter=adapter,
         model=first.model,
         messages=[to_request_message(item) for item in old],
+        session_id=_session_header(state),
     )
     kept = conversation.history[len(old) :]
     if state.session_id is None:
