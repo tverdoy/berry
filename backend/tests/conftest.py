@@ -1,0 +1,165 @@
+"""Общие фикстуры: тестовая БД, чистое состояние между тестами, тестовые типы событий."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
+
+import app.identity  # noqa: F401 - регистрация реальных типов событий identity
+import pytest
+import pytest_asyncio
+import sqlalchemy.ext.asyncio as sa_asyncio
+from app.core.context import Actor, context_scope
+from app.core.db import dispose_engine
+from app.core.logging import configure_logging
+from app.events.registry import EventDefinition, register, unregister
+from pydantic import BaseModel, Field
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+)
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+TEST_DATABASE_URL = os.environ.get(
+    "BERRY_TEST_DATABASE_URL",
+    "postgresql+asyncpg://berry:berry@localhost:5433/berry_test",
+)
+
+# Настройки должны быть установлены до первого вызова get_settings().
+os.environ["BERRY_DATABASE_URL"] = TEST_DATABASE_URL
+os.environ["BERRY_ENVIRONMENT"] = "test"
+os.environ.setdefault("BERRY_LOG_LEVEL", "WARNING")
+os.environ.setdefault("BERRY_OTEL_ENABLED", "false")
+
+# Логирование настраивается до первого использования логгеров: иначе записи уйдут
+# в конфигурацию structlog по умолчанию, без контекста и редакции секретов.
+configure_logging()
+
+TRUNCATE_TABLES = (
+    "events, projection_checkpoints, projection_snapshots, workspace_activity, jobs, "
+    "users, workspaces, memberships, projects, project_members, sessions, invites, "
+    "personal_access_tokens, login_attempts"
+)
+
+
+class TaskCreatedPayload(BaseModel):
+    entity_type: str = "task"
+    entity_id: str
+    title: str = Field(min_length=1)
+
+
+class ProjectCreatedPayload(BaseModel):
+    entity_type: str = "project"
+    entity_id: str
+    name: str
+
+
+class ProviderConfiguredPayload(BaseModel):
+    entity_type: str = "provider"
+    entity_id: str
+    api_key: str
+
+
+TEST_DEFINITIONS = (
+    EventDefinition(
+        type="board.task_created",
+        payload_model=TaskCreatedPayload,
+        retention_class="default",
+        description="Тестовое доменное событие",
+    ),
+    EventDefinition(
+        type="office.project_created",
+        payload_model=ProjectCreatedPayload,
+        retention_class="default",
+    ),
+    EventDefinition(
+        type="test.provider_configured",
+        payload_model=ProviderConfiguredPayload,
+        retention_class="audit",
+    ),
+)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def apply_migrations() -> None:
+    """Применяет миграции к тестовой БД один раз за прогон."""
+
+    alembic = shutil.which("alembic")
+    assert alembic is not None, "alembic не найден в PATH: запускайте тесты через uv run pytest"
+    subprocess.run(  # noqa: S603 - запуск alembic из виртуального окружения тестов
+        [alembic, "upgrade", "head"],
+        cwd=BACKEND_DIR,
+        env={**os.environ},
+        check=True,
+        capture_output=True,
+    )
+
+
+@pytest.fixture
+def event_types() -> Iterator[None]:
+    """Регистрирует тестовые типы событий на время теста."""
+
+    for definition in TEST_DEFINITIONS:
+        register(definition)
+    yield
+    for definition in TEST_DEFINITIONS:
+        unregister(definition.type, definition.schema_version)
+
+
+@pytest.fixture
+def request_context() -> Iterator[None]:
+    """Контекст выполнения: correlation_id и субъект действия."""
+
+    with context_scope(correlation_id="test-correlation-id", actor=Actor(type="user", id="user-1")):
+        yield
+
+
+@pytest_asyncio.fixture
+async def engine() -> AsyncIterator[AsyncEngine]:
+    # Через атрибут модуля: движок, созданный после включения трассировки, инструментируется.
+    engine = sa_asyncio.create_async_engine(TEST_DATABASE_URL)
+    try:
+        yield engine
+    finally:
+        await engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
+    return async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def app_engine_lifecycle() -> AsyncIterator[None]:
+    """Глобальный движок приложения привязан к event loop теста.
+
+    pytest-asyncio создаёт новый цикл на каждый тест, поэтому пул соединений закрывается
+    до и после теста: иначе следующий тест получил бы соединение из чужого цикла.
+    """
+
+    await dispose_engine()
+    yield
+    await dispose_engine()
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def clean_database(engine: AsyncEngine) -> AsyncIterator[None]:
+    """Чистит таблицы перед каждым тестом."""
+
+    async with engine.begin() as conn:
+        await conn.execute(text(f"TRUNCATE {TRUNCATE_TABLES} RESTART IDENTITY CASCADE"))
+    yield
+
+
+@pytest_asyncio.fixture
+async def db_session(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> AsyncIterator[AsyncSession]:
+    async with session_factory() as session:
+        yield session
+        await session.rollback()

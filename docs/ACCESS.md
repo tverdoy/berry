@@ -1,0 +1,127 @@
+# Access
+
+Роли, права и правила аутентификации berry. Требования — в `openspec/specs/identity-access/spec.md`
+(после архивации change), решения — D6 и D7 в `design.md`. Единственное место проверки прав —
+policy-слой (`app/identity/policy.py`); обработчики роли не проверяют.
+
+## Роли
+
+| Роль | Что может |
+|---|---|
+| `owner` | управление workspace и его удаление, назначение и снятие владельцев |
+| `admin` | управление участниками, приглашениями, проектами, провайдерами моделей и секретами |
+| `member` | работа с задачами и сессиями агентов в проектах, к которым есть доступ |
+| `viewer` | только чтение |
+
+Роль назначается на уровне workspace. Доступ к проекту — через членство в workspace; у проекта с
+`visibility: restricted` доступ только у владельцев, админов и явно добавленных участников
+(таблица `project_members`).
+
+## Таблица прав
+
+Столбец «Scope токена» — область прав personal access token, требуемая для действия.
+
+| Действие | owner | admin | member | viewer | Scope токена |
+|---|---|---|---|---|---|
+| `workspace.read` | ✓ | ✓ | ✓ | ✓ | `workspaces:read` |
+| `workspace.update` | ✓ | ✓ | — | — | `workspaces:write` |
+| `workspace.delete` | ✓ | — | — | — | `workspaces:write` |
+| `member.read` | ✓ | ✓ | ✓ | ✓ | `members:read` |
+| `member.invite` | ✓ | ✓ | — | — | `members:write` |
+| `member.update_role` | ✓ | ✓ | — | — | `members:write` |
+| `member.remove` | ✓ | ✓ | — | — | `members:write` |
+| `session.read` | ✓ | ✓ | — | — | `sessions:read` |
+| `session.revoke` | ✓ | ✓ | — | — | `sessions:write` |
+| `project.read` | ✓ | ✓ | ✓ | ✓ | `projects:read` |
+| `project.create` | ✓ | ✓ | — | — | `projects:write` |
+| `project.update` | ✓ | ✓ | — | — | `projects:write` |
+| `project.delete` | ✓ | ✓ | — | — | `projects:write` |
+| `task.create` | ✓ | ✓ | ✓ | — | `tasks:write` |
+| `events.read` | ✓ | ✓ | ✓ | ✓ | `events:read` |
+
+Правила, которые не выражаются таблицей:
+
+- назначить роль `owner` может только `owner`;
+- последнего `owner` нельзя понизить или удалить из workspace;
+- запрос к workspace, в котором пользователь не состоит, отвечает 404 и не раскрывает существование
+  workspace; любой отказ публикуется событием `identity.access_denied`.
+
+## Аутентификация
+
+- Локальные аккаунты: username (3–64 символа, латиница, цифры, `.`, `-`, `_`, регистр не важен) и пароль.
+- Пароль: argon2id с солью (`app/identity/passwords.py`), длина 12–256 символов. Открытый пароль
+  не хранится, не логируется и не попадает в события.
+- Ответ на неверный username и на неверный пароль одинаковый: «Неверное имя пользователя или пароль».
+- Rate limit: не более 5 неудачных попыток за 5 минут по паре (username, источник); после этого
+  попытки блокируются на 15 минут и публикуется `identity.login_blocked`.
+  Значения: `BERRY_LOGIN_RATE_LIMIT_ATTEMPTS`, `BERRY_LOGIN_RATE_LIMIT_WINDOW_SECONDS`,
+  `BERRY_LOGIN_LOCKOUT_SECONDS`.
+
+## Сессии и CSRF
+
+- Сессия серверная: в БД хранится SHA-256 хеш токена (`sessions`), клиент получает cookie
+  `berry_session` с флагами `HttpOnly`, `SameSite=Lax`, `Secure` в production.
+- CSRF-токен сессии передаётся в читаемой cookie `berry_csrf` и в ответах входа и `/api/auth/me`.
+  Каждый изменяющий запрос (POST, PUT, PATCH, DELETE), аутентифицированный cookie-сессией, обязан
+  передать заголовок `X-CSRF-Token`; иначе запрос отклоняется и состояние не меняется.
+- Выход отзывает сессию; администратор может отозвать сессию участника своего workspace
+  (`DELETE /api/workspaces/{id}/sessions/{session_id}`), пользователь — свою
+  (`DELETE /api/auth/sessions/{session_id}`).
+- Запросы с personal access token CSRF не требуют: токен не передаётся браузером автоматически.
+
+## Bootstrap и приглашения
+
+- `POST /api/auth/bootstrap` доступен только на пустой установке: создаёт первого пользователя,
+  его workspace и членство с ролью `owner` в одной транзакции. Повторный вызов — 409.
+- Регистрация закрыта: `POST /api/auth/register` требует валидное приглашение. Без приглашения
+  или с неизвестным токеном — 403; повторное использование — 409; просроченное — 400.
+- Приглашение: срок жизни 72 часа (`BERRY_INVITE_TTL_SECONDS`), одно использование, отзыв админом.
+  В БД хранится хеш токена; ссылка показывается один раз при выпуске.
+- Почтовая отправка приглашений в Phase 1 не входит: администратор копирует ссылку.
+
+## Personal access tokens
+
+- Формат: `ber_pat_<случайные байты>`; в БД хранится только SHA-256 хеш.
+- Область прав — подмножество `TOKEN_SCOPES` (столбец «Scope токена» в таблице прав).
+  Токен выполняет запрос от имени владельца в пределах своей области и его ролей в workspace.
+- Срок жизни по умолчанию 90 дней (`BERRY_PAT_DEFAULT_TTL_SECONDS`); отзыв мгновенный.
+- Управлять токенами можно только из браузерной сессии: токен не может выпускать и отзывать токены.
+
+## Аудит доступа
+
+Все события доступа относятся к классу `audit` (хранение не менее 365 дней):
+
+`identity.login_succeeded`, `identity.login_failed`, `identity.login_blocked`, `identity.logout`,
+`identity.session_revoked`, `identity.access_denied`, `identity.role_changed`,
+`identity.membership_removed`, `identity.invite_issued`, `identity.invite_revoked`,
+`identity.invite_accepted`, `identity.token_issued`, `identity.token_revoked`,
+`identity.bootstrap_completed`.
+
+Глобальные события доступа (вход, выход, отзыв сессии, выпуск и отзыв токена, неудачная попытка)
+не привязаны к workspace: они видны субъекту действия и пользователям с ролью `owner` хотя бы
+в одном workspace. Остальные события изолированы по workspace.
+
+Чтение журнала (`GET /api/events`, `/api/events/stream`,
+`/api/events/entities/{entity_type}/{entity_id}`) и проекции активности
+(`GET /api/workspaces/{id}/activity`) требует права `events.read`, которое есть у всех ролей;
+события чужого workspace не раскрываются (404).
+
+## Соответствие тестам
+
+| Что проверяется | Тест |
+|---|---|
+| Таблица прав в этом документе совпадает с policy-слоем | `tests/unit/test_access_doc.py::test_access_doc_matches_policy_matrix` |
+| Матрица прав по спецификации | `tests/unit/test_policy.py` |
+| Области прав токенов | `tests/unit/test_policy.py::test_scope_allows_enforces_token_scope` |
+| Хеширование пароля и отсутствие открытого пароля | `tests/unit/test_passwords.py`, `tests/integration/test_identity_bootstrap.py::test_password_is_never_stored_in_plaintext` |
+| Bootstrap и закрытая регистрация | `tests/integration/test_identity_bootstrap.py` |
+| Приглашения: одно использование, срок, отзыв | `tests/integration/test_identity_bootstrap.py` |
+| Вход, выход, сессии, httpOnly-cookie, CSRF | `tests/integration/test_identity_sessions.py` |
+| Rate limit и блокировка | `tests/integration/test_identity_rate_limit.py` |
+| Токены: хеш, область прав, отзыв, срок | `tests/integration/test_identity_tokens.py` |
+| Отказы в доступе и изоляция workspace | `tests/integration/test_identity_rbac_api.py` |
+| События аудита для всех действий доступа | `tests/integration/test_identity_audit.py` |
+| История сущности и изоляция чужого workspace | `tests/integration/test_event_log_api_reads.py` |
+| Активность workspace и пометка eventual | `tests/integration/test_event_log_api_reads.py::test_activity_marks_stale_projection_as_eventual` |
+
+Запуск: `cd backend && uv run pytest tests/unit tests/integration`.

@@ -1,0 +1,203 @@
+# Operations
+
+Эксплуатация и наблюдаемость berry: логи, трассировка, метрики, health и readiness,
+диагностика инцидентов, резервное копирование и пороги производительности.
+
+## Состав стека
+
+| Сервис | Роль | Порт на хосте |
+|---|---|---|
+| `postgres` | состояние, event log, очередь | 5433 |
+| `migrate` | применение миграций отдельным шагом | — |
+| `api` | REST + SSE, аутентификация, RBAC | 8000 |
+| `worker` | фоновые задачи и проекции | — |
+
+```bash
+make up       # сборка и запуск; команда ждёт, пока сервисы станут healthy
+make ps       # состояние сервисов
+make logs     # логи всех сервисов
+make down     # остановка
+```
+
+Миграции применяются сервисом `migrate` до запуска API и воркера. Вручную: `make migrate`.
+
+## Health и readiness
+
+| Эндпоинт | Успех | Неуспех |
+|---|---|---|
+| `GET /health/live` | 200 `{"status":"ok"}` | — |
+| `GET /health/ready` | 200 `{"status":"ready","checks":{"database":"ok","migrations":"ok"},"revision":"..."}` | 503 `{"status":"not_ready","checks":{...}}` |
+
+Readiness проверяет доступность БД (`SELECT 1`) и совпадение применённой ревизии Alembic с head.
+При недоступной БД readiness отвечает 503, а liveness остаётся успешной. Пока readiness неуспешен,
+трафик на API подавать нельзя.
+
+```bash
+curl -s localhost:8000/health/live
+curl -s localhost:8000/health/ready
+```
+
+## Обратный прокси и источник запроса
+
+Источник запроса (`source` в событиях входа и ключ rate limit) берётся из адреса соединения.
+Заголовок `X-Forwarded-For` учитывается только при `BERRY_TRUST_PROXY_HEADERS=true`: включайте
+его, только если API стоит за прокси, который переписывает заголовок и не пропускает клиентов
+напрямую. Иначе любой клиент подменил бы источник и обошёл блокировку входа.
+
+## Логи
+
+- Формат: JSON (`BERRY_LOG_FORMAT=json`, по умолчанию) или `console` для локальной разработки.
+- Уровень: `BERRY_LOG_LEVEL` (`INFO` по умолчанию).
+- Каждая запись содержит: `timestamp` (UTC), `level`, `logger`, `event`, `correlation_id`,
+  `workspace_id`, `actor_type`, `actor_id`, `trace_id` и поля конкретного события.
+- Секреты (пароли, токены, ключи провайдеров, cookie, приватные ключи) маскируются до записи:
+  и в вывод, и в буфер диагностики.
+
+Пример записи:
+
+```json
+{"timestamp": "2026-12-04T20:15:54.789538Z", "level": "info", "logger": "app.api.middleware",
+ "event": "http.request", "method": "POST", "path": "/api/workspaces/.../projects", "status": 201,
+ "duration_ms": 12.4, "correlation_id": "0f2c...", "workspace_id": "9b1e...", "actor_type": "user",
+ "actor_id": "5a7d...", "trace_id": "8f3a..."}
+```
+
+Поиск по correlation_id:
+
+```bash
+docker compose -f deploy/compose.yaml logs api | grep "<correlation_id>"
+```
+
+## Трассировка
+
+- Инструментированы: HTTP-запросы (`FastAPIInstrumentor`), SQL-запросы (`SQLAlchemyInstrumentor`),
+  внешние вызовы (`HTTPXClientInstrumentor`), фоновые задачи (спан `job <type>`).
+- Переменные: `BERRY_OTEL_ENABLED`, `BERRY_OTEL_SERVICE_NAME`, `BERRY_OTEL_EXPORTER_OTLP_ENDPOINT`.
+- Контекст трассировки передаётся в фоновую задачу через `jobs.traceparent`: span задачи —
+  дочерний к span запроса, поэтому запрос и его задача видны в одном трейсе.
+- Спаны складываются в буфер процесса (2000 последних) для диагностики.
+- Нативная телеметрия FastAPI отключена намеренно: она несовместима с `opentelemetry-api 1.46`
+  (вызов `_logs.get_logger` с позиционными аргументами) и дублировала бы явную инструментацию.
+
+## Метрики
+
+`GET /metrics` отдаёт метрики в формате Prometheus. Эндпоинт не аутентифицирован — публикуйте
+его только во внутренней сети.
+
+| Серия | Метки | Что показывает |
+|---|---|---|
+| `http_requests_total` | `method`, `path`, `status` | число запросов |
+| `http_request_duration_seconds` | `method`, `path` | латентность запросов |
+| `http_errors_total` | `method`, `path`, `status` | ответы 5xx |
+| `background_jobs_total` | `type`, `result` | завершённые фоновые задачи (`success`, `retry`, `failure`) |
+| `background_job_duration_seconds` | `type` | длительность фоновых задач |
+| `process_cpu_seconds_total` | `mode` | CPU-время процесса |
+| `process_resident_memory_bytes` | — | пиковая резидентная память |
+| `process_open_fds` | — | открытые дескрипторы |
+
+Примеры запросов:
+
+```promql
+rate(http_requests_total{status=~"5.."}[5m])
+histogram_quantile(0.95, sum by (le, path) (rate(http_request_duration_seconds_bucket[5m])))
+rate(background_jobs_total{result="failure"}[15m])
+```
+
+## Диагностика по correlation_id
+
+```bash
+curl -s -b cookies.txt localhost:8000/api/diagnostics/<correlation_id>
+```
+
+Ответ содержит `logs`, `trace_ids`, `spans` и `events` одного запроса. Доступно только
+владельцам установки (роль `owner` хотя бы в одном workspace).
+
+Ограничение: буферы логов (5000 записей) и спанов (2000) живут в процессе API. При нескольких
+процессах и для длительного хранения используйте внешнюю систему логов и трейсов
+(`BERRY_OTEL_EXPORTER_OTLP_ENDPOINT` и сбор JSON-логов).
+
+## Фоновые задачи
+
+- Воркер: `python -m app.worker`; очередь в Postgres (`SELECT ... FOR UPDATE SKIP LOCKED`),
+  lease 60 с, heartbeat 15 с, до 3 попыток с backoff.
+- Периодические задачи: `projection.catch_up` (каждые 5 с) и `event_log.apply_retention`
+  (раз в час).
+- Падение воркера: просроченный lease освобождает задачу для повторного взятия, события не
+  теряются; проекции догоняют журнал.
+
+## Политика удержания event log
+
+- `BERRY_EVENT_RETENTION_DAYS` (90) — события класса `default`.
+- `BERRY_AUDIT_RETENTION_DAYS` (365) — события класса `audit`.
+- Перед удалением активные проекции снимают снапшоты; удаляются только события не выше
+  минимального `base_seq` снапшотов, поэтому пересборка проекций не ломается.
+
+Ручной запуск:
+
+```bash
+docker compose -f deploy/compose.yaml exec -T api python -c "
+import asyncio
+from app.core.db import session_scope
+from app.events.retention import apply_retention
+
+async def main() -> None:
+    async with session_scope() as session:
+        print(await apply_retention(session))
+
+asyncio.run(main())
+"
+```
+
+## Резервное копирование
+
+```bash
+# Дамп
+docker compose -f deploy/compose.yaml exec -T postgres pg_dump -U berry -d berry > backup.sql
+# Восстановление в чистую БД
+docker compose -f deploy/compose.yaml exec -T postgres createdb -U berry berry_restore
+docker compose -f deploy/compose.yaml exec -T postgres psql -U berry -d berry_restore < backup.sql
+```
+
+Восстановление проверяется регулярно: после восстановления сверьте счётчики `events`, `users`,
+`workspaces` и применённую ревизию миграций. Перед деплоем делайте бэкап: миграции обратно
+совместимы (expand/contract), но состояние и event log — единственный источник истины.
+
+## Пороги производительности
+
+| Что | Порог |
+|---|---|
+| Публикация событий | не менее 200 событий/с, p95 ≤ 50 мс |
+| Чтение диапазона (1000 событий) | p95 ≤ 100 мс |
+| Очередь: задержка взятия задачи | не более 2 с |
+
+Проверка:
+
+```bash
+cd backend && uv run python scripts/load_event_log.py
+```
+
+Скрипт публикует 800 событий восемью параллельными издателями, читает их диапазоном, печатает
+пропускную способность и p95, сравнивает с порогами и удаляет свои события. Невыполнение порога —
+код выхода 1.
+
+## Ограничения, о которых стоит знать
+
+- Поток SSE (`/api/events/stream`) не удерживает соединение пула БД: чтение идёт короткими
+  сессиями. Число одновременных подписчиков ограничено только памятью процесса.
+- Событие отказа в доступе публикуется отдельной транзакцией с `lock_timeout = 2s`. Если
+  маршрут опубликовал событие до проверки прав, аудит не дождётся блокировки журнала и
+  запишет `audit.publish_failed` в лог. Правило для маршрутов: `authorize` до `publish`.
+- Отзыв сессии участника публикуется глобальным событием без `workspace_id`: его видят
+  владельцы установки и субъект действия, участники workspace (включая viewer) — нет.
+- CI сверяет модели и миграции (`alembic check`): расхождение ломает сборку.
+
+## Типовые инциденты
+
+| Симптом | Что проверить |
+|---|---|
+| `/health/ready` = 503 | `checks.database` (БД недоступна) или `checks.migrations` (отстала схема: `make migrate`) |
+| Проекции отстают | `background_jobs_total{type="projection.catch_up"}`, логи воркера, `projection_checkpoints` |
+| Много `identity.login_blocked` | перебор паролей: проверить источник, при необходимости усилить rate limit |
+| Ошибки 5xx | `http_errors_total`, логи по `correlation_id`, `/api/diagnostics/<correlation_id>` |
+| Очередь растёт | `background_jobs_total{result="retry"}`, `last_error` в `jobs`, состояние воркера |
+| `audit.publish_failed` в логах | маршрут опубликовал событие до проверки прав: перенесите `authorize` в начало обработчика |

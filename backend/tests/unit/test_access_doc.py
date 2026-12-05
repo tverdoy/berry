@@ -1,0 +1,47 @@
+"""Документ docs/ACCESS.md не должен расходиться с policy-слоем."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from app.identity.policy import ACTION_SCOPES, Action, role_allows
+from app.identity.roles import Role
+
+ACCESS_DOC = Path(__file__).resolve().parents[3] / "docs" / "ACCESS.md"
+ROLE_COLUMNS = ("owner", "admin", "member", "viewer")
+
+
+def _parse_permission_table(text: str) -> dict[str, tuple[dict[str, bool], str]]:
+    """Читает таблицу прав: действие -> (роли, scope токена)."""
+
+    table: dict[str, tuple[dict[str, bool], str]] = {}
+    for line in text.splitlines():
+        if not line.startswith("| `"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) != 6:
+            continue
+        action = cells[0].strip("`")
+        roles = {role: cells[index + 1] == "✓" for index, role in enumerate(ROLE_COLUMNS)}
+        table[action] = (roles, cells[5].strip("`"))
+    return table
+
+
+def test_access_doc_matches_policy_matrix() -> None:
+    table = _parse_permission_table(ACCESS_DOC.read_text(encoding="utf-8"))
+
+    assert set(table) == {action.value for action in Action}
+    for action in Action:
+        roles, scope = table[action.value]
+        assert scope == ACTION_SCOPES[action], action
+        for role in Role:
+            assert roles[role.value] is role_allows(role, action), (action, role)
+
+
+def test_access_doc_lists_every_audit_event() -> None:
+    from app.identity.events import DEFINITIONS
+
+    text = ACCESS_DOC.read_text(encoding="utf-8")
+    for definition in DEFINITIONS:
+        if definition.retention_class == "audit":
+            assert f"`{definition.type}`" in text, definition.type

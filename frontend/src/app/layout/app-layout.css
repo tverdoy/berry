@@ -1,0 +1,94 @@
+/* Каркас приложения: шапка, навигация и область страниц. */
+
+.app-layout {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+.app-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  padding: var(--space-3) var(--space-5);
+  background: var(--color-surface);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+
+.app-header__brand {
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: -0.01em;
+}
+
+.app-header__nav {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+}
+
+.app-header__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.app-header__user {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.app-nav-link {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+}
+
+.app-nav-link:hover {
+  background: var(--color-surface-sunken);
+  color: var(--color-text);
+  text-decoration: none;
+}
+
+.app-nav-link--active {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.app-workspace-switcher {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.app-workspace-switcher .bd-field__control {
+  height: calc(var(--control-height) - var(--space-2));
+  min-width: 12rem;
+}
+
+.app-main {
+  flex: 1;
+}
+
+.app-main__notice {
+  max-width: var(--content-max-width);
+  margin: var(--space-4) auto 0;
+  padding: 0 var(--space-5);
+}
+
+@media (max-width: 48rem) {
+  .app-header {
+    padding: var(--space-3) var(--space-4);
+  }
+
+  .app-header__actions {
+    margin-left: 0;
+    width: 100%;
+  }
+}
