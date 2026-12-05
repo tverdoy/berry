@@ -56,6 +56,21 @@ class Settings(BaseSettings):
     invite_ttl_seconds: int = 60 * 60 * 72
     pat_default_ttl_seconds: int = 60 * 60 * 24 * 90
 
+    # Секреты at rest: мастер-ключ envelope-шифрования ключей провайдеров (D8).
+    # Формат — 32 байта в hex или base64 (url-safe); в production обязателен.
+    master_key: str | None = None
+
+    # Agent runtime: вызовы моделей, ходы, поток и компактизация контекста.
+    agent_provider_timeout_seconds: float = Field(default=60.0, gt=0)
+    agent_turn_timeout_seconds: float = Field(default=600.0, gt=0)
+    agent_compaction_threshold: float = Field(default=0.8, gt=0, le=1)
+    agent_compaction_keep_messages: int = Field(default=6, ge=1)
+    agent_stream_retention_hours: int = Field(default=24, ge=1)
+    agent_max_concurrent_turns: int = Field(default=4, ge=1)
+    # Приватные, loopback и link-local адреса провайдеров (Ollama, vLLM в локальной сети)
+    # запрещены по умолчанию: адрес задаёт пользователь, а запрос делает сервер (D9).
+    agent_allow_private_provider_urls: bool = False
+
     # Политика удержания event log.
     event_retention_days: int = 90
     audit_retention_days: int = 365
@@ -80,13 +95,23 @@ class Settings(BaseSettings):
 def validate_settings(settings: Settings) -> None:
     """Проверяет, что конфигурация безопасна для окружения.
 
-    В production запуск с cookie без флага Secure или с паролем БД по умолчанию запрещён:
-    процесс не стартует, пока оператор не задаст безопасные значения.
+    В production запуск с cookie без флага Secure, с паролем БД по умолчанию или без
+    мастер-ключа шифрования секретов запрещён: процесс не стартует, пока оператор не задаст
+    безопасные значения. Заданный мастер-ключ проверяется на формат в любом окружении.
     """
+
+    if settings.master_key is not None:
+        # Локальный импорт: crypto импортирует конфигурацию, поэтому импорт на уровне
+        # модуля создал бы циклическую зависимость.
+        from app.core.crypto import parse_master_key
+
+        parse_master_key(settings.master_key)
 
     if not settings.is_production:
         return
     problems: list[str] = []
+    if settings.master_key is None:
+        problems.append("BERRY_MASTER_KEY обязателен в production")
     if not settings.session_cookie_secure:
         problems.append("BERRY_SESSION_COOKIE_SECURE=true обязателен в production")
     if settings.database_url == DEFAULT_DATABASE_URL:

@@ -132,12 +132,25 @@ Makefile             команды разработки
 | `BERRY_WORKER_ID` | `worker-1` | идентификатор воркера |
 | `BERRY_EVENT_RETENTION_DAYS` | `90` | срок хранения событий |
 | `BERRY_AUDIT_RETENTION_DAYS` | `365` | срок хранения событий аудита |
+| `BERRY_MASTER_KEY` | — | мастер-ключ шифрования ключей провайдеров (32 байта в hex или base64); в production обязателен |
+| `BERRY_AGENT_PROVIDER_TIMEOUT_SECONDS` | `60` | таймаут ожидания ответа провайдера модели |
+| `BERRY_AGENT_TURN_TIMEOUT_SECONDS` | `600` | предельная длительность хода |
+| `BERRY_AGENT_COMPACTION_THRESHOLD` | `0.8` | доля окна контекста модели, после которой история сжимается в summary |
+| `BERRY_AGENT_COMPACTION_KEEP_MESSAGES` | `6` | сколько последних сообщений остаётся без сжатия |
+| `BERRY_AGENT_STREAM_RETENTION_HOURS` | `24` | срок хранения событий потока сессии |
+| `BERRY_AGENT_MAX_CONCURRENT_TURNS` | `4` | сколько ходов воркер исполняет одновременно |
+| `BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS` | `false` | разрешить base URL провайдера в приватной, loopback и link-local сети |
 
 Приоритет источников: переменные окружения выше `.env`; из двух файлов (`backend/.env` и `.env` в корне)
 приоритет у корневого.
 
-В production API и воркер не стартуют, если `BERRY_SESSION_COOKIE_SECURE=false` или
-`BERRY_DATABASE_URL` использует пароль по умолчанию: конфигурация проверяется при запуске.
+В production API и воркер не стартуют, если `BERRY_SESSION_COOKIE_SECURE=false`,
+`BERRY_DATABASE_URL` использует пароль по умолчанию или не задан `BERRY_MASTER_KEY`:
+конфигурация проверяется при запуске. Заданный мастер-ключ проверяется на формат в любом
+окружении: 32 байта в hex или base64 (url-safe).
+
+Мастер-ключ шифрует ключи провайдеров моделей: у каждого секрета свой ключ данных,
+зашифрованный мастер-ключом. Ротация мастер-ключа в Phase 2 не поддерживается.
 
 ## Миграции
 
