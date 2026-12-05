@@ -65,9 +65,7 @@ async def test_response_without_model_does_not_report_served_model() -> None:
     body = json.dumps(
         {"id": "chatcmpl-1", "choices": [{"message": {"role": "assistant", "content": "Привет"}}]}
     ).encode()
-    events = await collect(
-        adapter("openai_compatible", json_handler(body)), request(stream=False)
-    )
+    events = await collect(adapter("openai_compatible", json_handler(body)), request(stream=False))
 
     assert not [event for event in events if isinstance(event, ServedModel)]
 
