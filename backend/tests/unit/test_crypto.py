@@ -63,7 +63,10 @@ def test_foreign_aad_fails() -> None:
 
 def test_tampered_ciphertext_fails() -> None:
     parts = encrypt_secret(SECRET, aad=AAD, master_key=MASTER_KEY).split(".")
-    parts[4] = parts[4][:-1] + ("A" if parts[4][-1] != "A" else "B")
+    # Меняем первый символ шифротекста: он кодирует старшие биты первого байта и всегда
+    # значим. Последний символ менял бы только неиспользуемые биты base64 и иногда
+    # оставлял расшифровку успешной.
+    parts[4] = ("A" if parts[4][0] != "A" else "B") + parts[4][1:]
 
     with pytest.raises(SecretDecryptionError):
         decrypt_secret(".".join(parts), aad=AAD, master_key=MASTER_KEY)
