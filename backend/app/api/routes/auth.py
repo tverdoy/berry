@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import client_ip, get_actor, require_csrf
+from app.api.transactions import TransactionalRoute
 from app.core.config import get_settings
 from app.core.context import Actor
 from app.core.db import get_db_session
@@ -35,7 +36,11 @@ from app.identity.sessions import create_session, revoke_session
 from app.identity.users import authenticate, normalize_username
 from app.identity.workspaces import get_workspace, list_workspaces_for_user
 
-router = APIRouter(prefix="/auth", tags=["auth"])
+router = APIRouter(
+    route_class=TransactionalRoute,
+    prefix="/auth",
+    tags=["auth"],
+)
 
 
 class BootstrapRequest(BaseModel):

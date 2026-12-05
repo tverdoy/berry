@@ -122,6 +122,7 @@ Makefile             команды разработки
 | `BERRY_LOG_FORMAT` | `json` | `json` или `console` |
 | `BERRY_LOG_LEVEL` | `INFO` | уровень логирования |
 | `BERRY_DATABASE_URL` | `postgresql+asyncpg://berry:berry@localhost:5433/berry` | подключение к Postgres |
+| `BERRY_TEST_DATABASE_URL` | `postgresql+asyncpg://berry:berry@localhost:5433/berry_test` | тестовая БД: её используют unit и integration тесты |
 | `BERRY_API_HOST` / `BERRY_API_PORT` | `0.0.0.0` / `8000` | адрес API |
 | `BERRY_CORS_ORIGINS` | `["http://localhost:5173"]` | разрешённые источники |
 | `BERRY_SESSION_COOKIE_SECURE` | `false` | `true` в production (HTTPS); в production проверяется при старте |
@@ -162,11 +163,14 @@ make e2e                 # браузерные тесты: сначала оч�
 `make e2e` сначала вызывает `make e2e-reset`. В CI база чистая, сброс не нужен; локально его
 можно выполнить и из Playwright: `BERRY_E2E_RESET_DB=1 pnpm test:e2e`.
 
-Integration-тесты работают с той БД, на которую указывает `BERRY_DATABASE_URL`.
+Unit- и integration-тесты работают с тестовой БД `BERRY_TEST_DATABASE_URL` (по умолчанию
+`postgresql+asyncpg://berry:berry@localhost:5433/berry_test`): фикстура `apply_migrations`
+поднимает на ней схему и на время тестов переопределяет ею `BERRY_DATABASE_URL`. Поэтому
+в CI переменная задаётся явно — иначе тесты идут в локальный дефолт и не находят Postgres.
 Для отдельной тестовой БД поднимите второй Postgres и передайте его адрес:
 
 ```bash
-BERRY_DATABASE_URL=postgresql+asyncpg://berry:berry@localhost:5433/berry_test make test-integration
+BERRY_TEST_DATABASE_URL=postgresql+asyncpg://berry:berry@localhost:5433/berry_test make test-integration
 ```
 
 ## Линтеры и типы

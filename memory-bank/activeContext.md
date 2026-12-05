@@ -2,15 +2,20 @@
 
 ## Где мы сейчас
 
-Phase 1 (foundation) реализована в ветке `feat/office-foundation`. Локально зелёные: `ruff check`, `ruff format --check`, `mypy app tests`, `alembic check`, 176 unit и integration тестов, eslint, prettier, `tsc -b`, `vite build`, 14 e2e-тестов Playwright на пересобранном Docker-образе. Change `office-foundation`: 38/38 задач, `openspec validate --strict` проходит.
+Phase 1 (foundation) смержена в `trunk` (PR #1), но на момент мерджа CI был красным. Разбор показал два дефекта:
 
-Проведено независимое ревью Phase 1 (verifier): 4 high, 8 medium, 9 low находок. Исправлены все four high и существенная часть medium (см. `memory-bank/progress.md`).
+- фикстура `apply_migrations` брала локальный дефолт БД (порт 5433), потому что в CI не задан `BERRY_TEST_DATABASE_URL` — все unit-тесты падали на setup;
+- ответ уходил клиенту до коммита транзакции (teardown зависимости выполняется после отправки ответа), поэтому сразу после входа или выпуска приглашения следующий запрос мог получить 401 или 404 — это ловили два e2e-теста.
 
-Phase 1 считается закрытой после ревью человека и зелёного CI в PR; затем change архивируется.
+Оба исправлены в ветке `fix/office-foundation-ci-transaction`: коммит до отправки ответа через `TransactionalRoute` (решение D18 в `design.md`, задачи 7.1–7.3 в `tasks.md`), переменная в workflow, регрессионные тесты. Локально зелёные ruff, mypy, 62 unit и 117 integration тестов, 14 e2e.
+
+Проведено независимое ревью Phase 1 (verifier): 4 high, 8 medium, 9 low находок. Исправлены все high и существенная часть medium (см. `memory-bank/progress.md`).
+
+Phase 1 считается закрытой после зелёного CI в PR и ревью человека; затем change архивируется.
 
 ## Текущий фокус
 
-PR с Phase 1 и исправлениями ревью, зелёный CI, затем архивирование `office-foundation` и change для Phase 2 (agent runtime).
+PR с исправлением CI и границы транзакции, зелёный CI, затем архивирование `office-foundation` и change для Phase 2 (agent runtime).
 
 ## Что уже сделано
 
@@ -25,7 +30,7 @@ PR с Phase 1 и исправлениями ревью, зелёный CI, за�
 
 ## Следующий шаг
 
-Запушить ветку, открыть PR, дождаться зелёного CI. После подтверждения человека — архивировать `office-foundation` и создать change для Phase 2.
+Дождаться зелёного CI в PR с исправлением, отметить задачу 7.3 и смержить. После подтверждения человека — архивировать `office-foundation` и создать change для Phase 2.
 
 ## Открытые вопросы
 

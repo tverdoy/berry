@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 
 import sqlalchemy.ext.asyncio as sa_asyncio
 from sqlalchemy import MetaData
@@ -56,6 +57,17 @@ def get_session_factory() -> async_sessionmaker[AsyncSession]:
     return _session_factory
 
 
+_request_session: ContextVar[AsyncSession | None] = ContextVar(
+    "berry_request_session", default=None
+)
+
+
+def current_request_session() -> AsyncSession | None:
+    """Сессия транзакции текущего запроса, если она открыта."""
+
+    return _request_session.get()
+
+
 @asynccontextmanager
 async def session_scope() -> AsyncIterator[AsyncSession]:
     """Транзакционная область: коммит при успехе, откат при любой ошибке."""
@@ -71,10 +83,19 @@ async def session_scope() -> AsyncIterator[AsyncSession]:
 
 
 async def get_db_session() -> AsyncIterator[AsyncSession]:
-    """Зависимость FastAPI: одна транзакция на запрос."""
+    """Зависимость FastAPI: одна транзакция на запрос.
+
+    Сессия публикуется в контексте выполнения, чтобы маршрут мог закоммитить её до отправки
+    ответа (см. `app.api.transactions.TransactionalRoute`): teardown зависимости выполняется
+    уже после того, как клиент получил ответ.
+    """
 
     async with session_scope() as session:
-        yield session
+        token = _request_session.set(session)
+        try:
+            yield session
+        finally:
+            _request_session.reset(token)
 
 
 async def dispose_engine() -> None:

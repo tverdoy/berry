@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_actor, require_csrf
+from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
 from app.core.errors import ConflictError, NotFoundError
 from app.events.publisher import publish
@@ -35,7 +36,11 @@ from app.identity.workspaces import (
     require_member,
 )
 
-router = APIRouter(prefix="/workspaces/{workspace_id}", tags=["members"])
+router = APIRouter(
+    route_class=TransactionalRoute,
+    prefix="/workspaces/{workspace_id}",
+    tags=["members"],
+)
 
 
 class MemberResponse(BaseModel):

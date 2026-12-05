@@ -15,13 +15,18 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_actor, get_actor_short_lived
+from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session, get_session_factory, session_scope
 from app.events.models import Event
 from app.events.reader import DEFAULT_LIMIT, EventScope, read_entity_history, read_range
 from app.identity.models import Membership
 from app.identity.policy import Action, ActorContext, authorize
 
-router = APIRouter(prefix="/events", tags=["events"])
+router = APIRouter(
+    route_class=TransactionalRoute,
+    prefix="/events",
+    tags=["events"],
+)
 
 SSE_POLL_INTERVAL = 1.0
 SSE_KEEPALIVE_SECONDS = 15
