@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 
+import app.agent  # noqa: F401 - регистрация типов событий провайдеров и agent runtime
 import pytest
 from app.events.registry import (
     EventValidationError,
@@ -87,4 +88,77 @@ def test_unknown_schema_version_is_rejected(event_types: None) -> None:
             payload={"entity_id": "task-1", "title": "Задача"},
             schema_version=2,
             workspace_id=uuid.uuid4(),
+        )
+
+
+def test_provider_event_is_audit_and_normalized() -> None:
+    definition, payload = validate_event(
+        event_type="provider.created",
+        payload={
+            "entity_id": str(uuid.uuid4()),
+            "name": "OpenAI",
+            "type": "openai_compatible",
+            "base_url": "https://api.openai.com/v1",
+            "enabled": True,
+        },
+        workspace_id=uuid.uuid4(),
+    )
+
+    assert definition.retention_class == "audit"
+    assert definition.workspace_scope == "required"
+    assert payload["entity_type"] == "provider"
+
+
+def test_provider_event_rejects_incomplete_payload() -> None:
+    with pytest.raises(EventValidationError) as exc_info:
+        validate_event(
+            event_type="provider.created",
+            payload={"entity_id": str(uuid.uuid4()), "name": "OpenAI"},
+            workspace_id=uuid.uuid4(),
+        )
+
+    assert exc_info.value.details["errors"]
+
+
+def test_provider_event_drops_the_key_from_payload() -> None:
+    _, payload = validate_event(
+        event_type="provider.updated",
+        payload={
+            "entity_id": str(uuid.uuid4()),
+            "name": "OpenAI",
+            "type": "openai_compatible",
+            "base_url": "https://api.openai.com/v1",
+            "enabled": True,
+            "api_key": "sk-live-secret-value",
+        },
+        workspace_id=uuid.uuid4(),
+    )
+
+    assert "api_key" not in payload
+    assert "sk-live-secret-value" not in str(payload)
+
+
+def test_assignment_event_keeps_previous_and_new_chain() -> None:
+    _, payload = validate_event(
+        event_type="model.assignment_updated",
+        payload={
+            "entity_id": str(uuid.uuid4()),
+            "scope": "project",
+            "project_id": str(uuid.uuid4()),
+            "previous_model_ids": [str(uuid.uuid4())],
+            "new_model_ids": [str(uuid.uuid4()), str(uuid.uuid4())],
+        },
+        workspace_id=uuid.uuid4(),
+    )
+
+    assert len(payload["previous_model_ids"]) == 1
+    assert len(payload["new_model_ids"]) == 2
+
+
+def test_provider_event_requires_workspace() -> None:
+    with pytest.raises(EventValidationError, match="обязателен workspace_id"):
+        validate_event(
+            event_type="provider.deleted",
+            payload={"entity_id": str(uuid.uuid4()), "name": "OpenAI"},
+            workspace_id=None,
         )

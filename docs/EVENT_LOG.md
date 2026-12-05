@@ -107,6 +107,24 @@ async with session_scope() as session:
 Таблица соответствует реестру `app/identity/events.py`; расхождение ловит тест
 `tests/unit/test_event_log_doc.py`.
 
+### Актуальные типы Phase 2
+
+| Тип | Класс хранения | Workspace | Описание |
+|---|---|---|---|
+| `provider.created` | `audit` | required | Создание провайдера моделей |
+| `provider.updated` | `audit` | required | Изменение провайдера моделей |
+| `provider.deleted` | `audit` | required | Удаление провайдера моделей |
+| `provider.model_created` | `audit` | required | Добавление модели провайдера |
+| `provider.model_updated` | `audit` | required | Изменение модели провайдера |
+| `provider.model_deleted` | `audit` | required | Удаление модели провайдера |
+| `model.assignment_updated` | `audit` | required | Изменение назначения моделей |
+
+Таблица соответствует реестру `app/agent/events.py`; вместе с типами Phase 1 её проверяет
+тот же тест `tests/unit/test_event_log_doc.py`.
+
+События провайдеров и назначений не содержат значение ключа: в журнал попадают только
+идентификаторы, названия, адрес, флаги и перечень изменённых полей.
+
 ## Чтение и подписка
 
 - `read_range(session, scope=..., types=..., since=..., until=..., after_seq=..., limit=...)` —

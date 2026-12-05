@@ -46,10 +46,12 @@ def test_production_rejects_default_database_credentials() -> None:
 
 
 def test_production_requires_master_key() -> None:
+    # Явный None перекрывает BERRY_MASTER_KEY из окружения тестов.
     settings = Settings(
         environment="production",
         session_cookie_secure=True,
         database_url=CUSTOM_DATABASE_URL,
+        master_key=None,
     )
 
     with pytest.raises(ConfigurationError, match="BERRY_MASTER_KEY"):

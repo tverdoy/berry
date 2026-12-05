@@ -8,6 +8,7 @@ import subprocess
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
+import app.agent  # регистрация типов событий agent runtime и провайдеров
 import app.identity  # noqa: F401 - регистрация реальных типов событий identity
 import pytest
 import pytest_asyncio
@@ -35,6 +36,8 @@ os.environ["BERRY_DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["BERRY_ENVIRONMENT"] = "test"
 os.environ.setdefault("BERRY_LOG_LEVEL", "WARNING")
 os.environ.setdefault("BERRY_OTEL_ENABLED", "false")
+# Мастер-ключ шифрования секретов: без него сервисы провайдеров не работают.
+os.environ.setdefault("BERRY_MASTER_KEY", bytes(range(32)).hex())
 
 # Логирование настраивается до первого использования логгеров: иначе записи уйдут
 # в конфигурацию structlog по умолчанию, без контекста и редакции секретов.
@@ -43,7 +46,8 @@ configure_logging()
 TRUNCATE_TABLES = (
     "events, projection_checkpoints, projection_snapshots, workspace_activity, jobs, "
     "users, workspaces, memberships, projects, project_members, sessions, invites, "
-    "personal_access_tokens, login_attempts"
+    "personal_access_tokens, login_attempts, model_assignment_targets, model_assignments, "
+    "provider_models, model_providers"
 )
 
 
