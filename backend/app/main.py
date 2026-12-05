@@ -17,6 +17,7 @@ from app.api import health
 from app.api.middleware import RequestContextMiddleware
 from app.api.routes import (
     activity,
+    agent_sessions,
     auth,
     diagnostics,
     events,
@@ -136,6 +137,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(providers.router, prefix="/api")
     app.include_router(providers.assignments_router, prefix="/api")
     app.include_router(providers.project_assignments_router, prefix="/api")
+    app.include_router(agent_sessions.router, prefix="/api")
     app.include_router(tokens.router, prefix="/api")
     app.include_router(events.router, prefix="/api")
     app.include_router(diagnostics.router, prefix="/api")

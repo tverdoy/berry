@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from enum import StrEnum
 
+from app.core.errors import ConflictError
+
 
 class ProviderErrorCode(StrEnum):
     """Код причины отказа: одинаков для адаптеров, проверки подключения и хода."""
@@ -35,6 +37,30 @@ class ProviderError(Exception):
         self.message = message or code.value
         self.status_code = status_code
         super().__init__(self.message)
+
+
+class TurnActiveError(ConflictError):
+    """В сессии уже есть ход в состоянии queued или running (D3)."""
+
+    code = "turn_active"
+
+
+class SessionArchivedError(ConflictError):
+    """Сессия архивирована: новые сообщения в неё не принимаются."""
+
+    code = "session_archived"
+
+
+class ModelNotConfiguredError(ConflictError):
+    """Для проекта и workspace не назначена ни одна включённая модель (D6)."""
+
+    code = "model_not_configured"
+
+
+class StreamCursorExpiredError(ConflictError):
+    """События потока до курсора клиента уже удалены по сроку хранения (D2)."""
+
+    code = "stream_cursor_expired"
 
 
 def error_code_for_status(status_code: int) -> ProviderErrorCode:
