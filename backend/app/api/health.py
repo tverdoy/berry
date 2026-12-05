@@ -8,10 +8,14 @@ from fastapi import APIRouter, Depends, Response
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
 from app.core.migrations import get_current_revision, get_expected_head
 
-router = APIRouter(tags=["health"])
+router = APIRouter(
+    route_class=TransactionalRoute,
+    tags=["health"],
+)
 
 
 @router.get("/health/live")

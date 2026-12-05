@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_actor, require_csrf
+from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
 from app.core.errors import ValidationError
 from app.events.publisher import publish
@@ -22,7 +23,11 @@ from app.identity.workspaces import (
     update_project,
 )
 
-router = APIRouter(prefix="/workspaces/{workspace_id}/projects", tags=["projects"])
+router = APIRouter(
+    route_class=TransactionalRoute,
+    prefix="/workspaces/{workspace_id}/projects",
+    tags=["projects"],
+)
 
 VISIBILITIES = ("workspace", "restricted")
 

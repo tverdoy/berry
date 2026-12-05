@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_actor, require_csrf
+from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
 from app.core.errors import PermissionDeniedError
 from app.events.publisher import publish
@@ -17,7 +18,11 @@ from app.identity.events import GLOBAL_TOKEN_ISSUED, GLOBAL_TOKEN_REVOKED
 from app.identity.policy import ActorContext
 from app.identity.tokens import issue_token, list_tokens, revoke_token
 
-router = APIRouter(prefix="/tokens", tags=["tokens"])
+router = APIRouter(
+    route_class=TransactionalRoute,
+    prefix="/tokens",
+    tags=["tokens"],
+)
 
 
 class TokenRequest(BaseModel):

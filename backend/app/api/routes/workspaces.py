@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_actor, require_csrf
+from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
 from app.core.errors import NotFoundError
 from app.events.publisher import publish
@@ -23,7 +24,11 @@ from app.identity.workspaces import (
     update_workspace,
 )
 
-router = APIRouter(prefix="/workspaces", tags=["workspaces"])
+router = APIRouter(
+    route_class=TransactionalRoute,
+    prefix="/workspaces",
+    tags=["workspaces"],
+)
 
 
 class WorkspaceRequest(BaseModel):

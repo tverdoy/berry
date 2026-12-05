@@ -25,6 +25,7 @@ from app.api.routes import (
     tokens,
     workspaces,
 )
+from app.api.transactions import TransactionalRoute
 from app.core.config import Settings, get_settings, validate_settings
 from app.core.context import get_correlation_id
 from app.core.db import dispose_engine
@@ -83,6 +84,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Трассировка и метрики включаются явно, поведение не зависит от версии OTel.
         telemetry={"tracing": False, "metrics": False, "logs": False},
     )
+    # Маршруты коммитят транзакцию запроса до отправки ответа: teardown зависимости выполняется
+    # уже после ответа, и клиент, читающий результат сразу после записи, успевал получить 401
+    # или 404 (решение D18 в design.md). Роутеры задают тот же класс у себя: include_router
+    # сохраняет класс маршрута исходного роутера.
+    app.router.route_class = TransactionalRoute
     app.add_middleware(RequestContextMiddleware)
     app.add_middleware(
         CORSMiddleware,

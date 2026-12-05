@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_actor
+from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
 from app.core.errors import PermissionDeniedError
 from app.core.logging import log_records
@@ -18,7 +19,11 @@ from app.identity.models import Membership
 from app.identity.policy import ActorContext
 from app.observability.diagnostics import span_records, trace_ids_for
 
-router = APIRouter(prefix="/diagnostics", tags=["observability"])
+router = APIRouter(
+    route_class=TransactionalRoute,
+    prefix="/diagnostics",
+    tags=["observability"],
+)
 
 
 class DiagnosticsResponse(BaseModel):

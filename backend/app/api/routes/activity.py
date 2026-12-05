@@ -11,11 +11,16 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_actor
+from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
 from app.events.projections import projection_freshness, workspace_activity_projection
 from app.identity.policy import Action, ActorContext, authorize
 
-router = APIRouter(prefix="/workspaces/{workspace_id}", tags=["activity"])
+router = APIRouter(
+    route_class=TransactionalRoute,
+    prefix="/workspaces/{workspace_id}",
+    tags=["activity"],
+)
 
 
 class ActivityItem(BaseModel):
