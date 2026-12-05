@@ -8,17 +8,23 @@ Change `office-foundation` архивирован: `openspec/changes/archive/202
 (9, 10 и 7 требований); архив и главные спеки смержены в `trunk` (PR #3, merge `ce9341b`),
 `openspec validate --specs --strict` проходит.
 
-Идёт реализация Phase 2 — change `openspec/changes/office-agent-runtime/` в ветке
-`feat/office-agent-runtime` (PR #4). Закрыты все разделы 1–9 (задачи 1.1–9.5). Осталось:
-зелёный CI, ревью человека, мердж в `trunk` и архивация change.
+Phase 2 (agent runtime) закрыта: PR #4 и PR #6 смержены в `trunk` (merges `0a0cf3a` и `6a782a5`),
+CI зелёный. Change `office-agent-runtime` архивирован:
+`openspec/changes/archive/2026-12-05-office-agent-runtime/`; дельта-спеки сведены в главные спеки
+`openspec/specs/{agent-runtime,agent-chat,model-providers}/spec.md`, `identity-access` дополнен
+требованиями Phase 2, `openspec validate --specs --strict` проходит (6 спек).
+
+Дальше — Phase 3 (tools & sandbox): создать change по `docs/ROADMAP.md`.
 
 ## Текущий фокус
 
 Раздел 9 закрыт: сквозной сценарий покрыт e2e по шагам (включая fallback-цепочку), сценарий
 из `docs/AGENT_RUNTIME.md` воспроизведён на чистой установке, чеклист безопасности пополнен
 пунктами 26–37, документация и рабочая память синхронизированы. Раздел 10 закрыт: рантайм
-показывает модель, которая ответила, а не только настроенную (решение D15). Дальше — PR #4,
-зелёный CI, ревью человека и мердж в `trunk`.
+показывает модель, которая ответила, а не только настроенную (решение D15).
+
+Phase 3 — tools & sandbox: tool registry с правами и approval, песочница (контейнер на task-run и
+git worktree), MCP-клиент, саб-агенты, интеграция с git и доставка через PR.
 
 ## Что уже сделано в Phase 1
 
