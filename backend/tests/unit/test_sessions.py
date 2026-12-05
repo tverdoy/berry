@@ -44,9 +44,7 @@ async def _events(db_session: AsyncSession, event_type: str) -> list[Event]:
 
 async def _message_count(db_session: AsyncSession, session_id: uuid.UUID) -> int:
     result = await db_session.execute(
-        select(func.count())
-        .select_from(AgentMessage)
-        .where(AgentMessage.session_id == session_id)
+        select(func.count()).select_from(AgentMessage).where(AgentMessage.session_id == session_id)
     )
     return int(result.scalar_one())
 

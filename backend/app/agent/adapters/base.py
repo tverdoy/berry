@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, NoReturn, Protocol
 
 import httpx
+
 from app.agent.errors import ProviderError, ProviderErrorCode, error_code_for_status
 from app.agent.sse import iter_sse_frames
 from app.agent.urls import validate_provider_base_url
@@ -199,12 +200,14 @@ class BaseAdapter:
 
 
 def _code_for_failure(status_code: int, body: str) -> ProviderErrorCode:
-    if status_code == 400 and _mentions_context_limit(body):
+    if status_code == 400 and mentions_context_limit(body):
         return ProviderErrorCode.CONTEXT_TOO_LARGE
     return error_code_for_status(status_code)
 
 
-def _mentions_context_limit(body: str) -> bool:
+def mentions_context_limit(body: str) -> bool:
+    """Текст ответа упоминает переполнение окна контекста."""
+
     lowered = body.lower()
     return any(marker in lowered for marker in _CONTEXT_TOO_LARGE_MARKERS)
 
@@ -254,6 +257,6 @@ def code_for_error_payload(error: Any) -> ProviderErrorCode:
 
     if isinstance(error, dict):
         text = str(error.get("message") or error.get("type") or error.get("code") or "")
-        if _mentions_context_limit(text):
+        if mentions_context_limit(text):
             return ProviderErrorCode.CONTEXT_TOO_LARGE
     return ProviderErrorCode.PROTOCOL

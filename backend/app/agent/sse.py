@@ -82,8 +82,12 @@ async def iter_sse_frames(chunks: AsyncIterable[bytes]) -> AsyncIterator[SSEFram
         frame = state.feed(line)
         if frame is not None:
             yield frame
-    # Поток без завершающей пустой строки: отдаём последний накопленный кадр.
-    tail = state.feed("")
+    # Поток без завершающей пустой строки: последняя строка и накопленный кадр ещё в буфере.
+    if buffer:
+        frame = state.feed(buffer)
+        if frame is not None:
+            yield frame
+    tail = state.flush()
     if tail is not None:
         yield tail
 
