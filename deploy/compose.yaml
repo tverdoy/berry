@@ -12,8 +12,9 @@ x-app-env: &app-env
   BERRY_DATABASE_URL: postgresql+asyncpg://berry:berry@postgres:5432/berry
   BERRY_SESSION_COOKIE_SECURE: "false"
   BERRY_OTEL_ENABLED: "true"
-  # Ключ шифрования секретов провайдеров берётся из .env в корне репозитория:
-  # без него API не создаёт провайдеров и не отправляет сообщения.
+  # Ключ шифрования секретов провайдеров: make передаёт корневой .env через --env-file,
+  # прямой вызов docker compose читает deploy/.env. Без ключа API не создаёт провайдеров
+  # и не отправляет сообщения.
   BERRY_MASTER_KEY: ${BERRY_MASTER_KEY:-}
   # Фиктивный провайдер e2e работает во внутренней сети compose: HTTP и приватный адрес.
   BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS: "true"
