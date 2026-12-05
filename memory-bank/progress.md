@@ -55,6 +55,10 @@
 - Адаптеры отправляют заголовок `x-opencode-session` со стабильным идентификатором сессии
   агента (решение D5): шлюзы вроде OpenCode Go отклоняют запрос без него. Проверено реальным
   ходом через провайдера `OpenCode Go`.
+- Change `office-agent-runtime` архивирован в `openspec/changes/archive/2026-12-05-office-agent-runtime/`;
+  дельта-спеки синхронизированы в главные спеки
+  `openspec/specs/{agent-runtime,agent-chat,model-providers}/spec.md`, `identity-access` дополнен
+  требованиями Phase 2, `openspec validate --specs --strict` проходит (6 спек).
 - Раздел 10 закрыт: модель, которая ответила, читается из ответа провайдера (решение D15) и
   хранится рядом с настроенной — в ходе (`agent_turns.served_model`), в расходе
   (`agent_usage.served_model_identifier`) и в API; чат показывает обслужившую модель, а при
@@ -62,14 +66,14 @@
 
 ## В работе
 
-- Phase 2: PR #4 в `trunk`, зелёный CI и ревью человека; после подтверждения — архивация change.
+- Phase 3 (tools & sandbox): создание change по `docs/ROADMAP.md`.
 
 ## Дальше
 
-1. Закрыть Phase 2: зелёный CI, ревью человека, мердж в `trunk`.
-2. Архивировать `office-agent-runtime` после подтверждения человека.
-3. Создать change для Phase 3 (tools & sandbox) на основе `docs/ROADMAP.md`.
-4. Держать `AGENTS.md` и `memory-bank/` в синхроте с реальным состоянием репо.
+1. Создать change для Phase 3 (tools & sandbox) на основе `docs/ROADMAP.md`.
+2. Реализовать его по разделам: tool registry с правами и approval, песочница, MCP-клиент,
+   саб-агенты, интеграция с git и доставка через PR.
+3. Держать `AGENTS.md` и `memory-bank/` в синхроте с реальным состоянием репо.
 
 ## Известные ограничения
 
