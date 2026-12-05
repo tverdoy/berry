@@ -1,6 +1,6 @@
 # Architecture
 
-Карта архитектуры office. Детальные решения и альтернативы — в `openspec/changes/office-foundation/design.md`, требования — в `openspec/specs/` после архивации change.
+Карта архитектуры office. Детальные решения и альтернативы — в `openspec/changes/archive/2026-12-05-office-foundation/design.md`, требования — в `openspec/specs/`.
 
 ## Слои
 

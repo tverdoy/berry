@@ -6,7 +6,7 @@ berry — командный сервер-оркестратор ИИ-агент
 
 - Каркас Phase 1 в работе: `backend/` (FastAPI, `app/core`, `app/api`, `app/observability`, `app/worker`, миграции Alembic, `tests/`), `frontend/` (Vite, React, `src/app`, `src/design`), `deploy/` (Docker Compose).
 - Ещё нет: `app/events`, `app/identity`, `app/domain`, `docs/DEVELOPMENT.md`, `docs/OPERATIONS.md`, `docs/EVENT_LOG.md`, `docs/ACCESS.md`.
-- Актуальный change: `openspec/changes/office-foundation/` (Phase 0-1). План фаз: `docs/ROADMAP.md`. Архитектура: `docs/ARCHITECTURE.md`. Рабочая память: `memory-bank/`.
+- Change Phase 0-1 архивирован: `openspec/changes/archive/2026-12-05-office-foundation/`; требования — в `openspec/specs/`. План фаз: `docs/ROADMAP.md`. Архитектура: `docs/ARCHITECTURE.md`. Рабочая память: `memory-bank/`.
 
 ## Команды
 
@@ -31,9 +31,9 @@ Frontend (из `frontend/`):
 OpenSpec (из корня):
 
 - Состояние проекта: `openspec list --json`
-- Статус change: `openspec status --change office-foundation --json`
-- Валидация: `openspec validate office-foundation --strict`
-- Инструкции по реализации: `openspec instructions apply --change office-foundation --json`
+- Статус change: `openspec status --change <change> --json`
+- Валидация: `openspec validate --specs --strict` (спеки), `openspec validate <change> --strict` (change)
+- Инструкции по реализации: `openspec instructions apply --change <change> --json`
 
 ## Структура репозитория
 

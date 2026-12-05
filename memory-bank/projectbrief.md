@@ -32,4 +32,4 @@ berry — командный сервер-оркестратор ИИ-агент
 - Агенты проекта: коммит, пуш в свою ветку и PR — без подтверждения; мердж в `trunk` — человеком.
 - Приглашения в Phase 1 выдаются ссылкой, без email.
 
-Источники: `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`, `openspec/changes/office-foundation/`.
+Источники: `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`, `openspec/changes/archive/2026-12-05-office-foundation/`.
