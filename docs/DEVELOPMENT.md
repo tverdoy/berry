@@ -130,6 +130,7 @@ Makefile             команды разработки
 | `BERRY_OTEL_ENABLED` | `true` | трассировка OpenTelemetry |
 | `BERRY_OTEL_EXPORTER_OTLP_ENDPOINT` | — | куда отправлять спаны |
 | `BERRY_WORKER_ID` | `worker-1` | идентификатор воркера |
+| `BERRY_WORKER_POLL_INTERVAL_SECONDS` | `0.5` | интервал опроса очереди воркером |
 | `BERRY_EVENT_RETENTION_DAYS` | `90` | срок хранения событий |
 | `BERRY_AUDIT_RETENTION_DAYS` | `365` | срок хранения событий аудита |
 | `BERRY_MASTER_KEY` | — | мастер-ключ шифрования ключей провайдеров (32 байта в hex или base64); в production обязателен |

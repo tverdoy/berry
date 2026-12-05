@@ -38,10 +38,14 @@ log = get_logger(__name__)
 
 JobHandler = Callable[[AsyncSession, Job], Awaitable[None]]
 
+# Очередь ходов агента: исполняется отдельным циклом с ограниченным пулом задач (D1).
+AGENT_QUEUE = "agent"
+
 # Периодические задачи: тип -> интервал в секундах.
 PERIODIC_JOBS: dict[str, int] = {
     "projection.catch_up": 5,
     "event_log.apply_retention": 3600,
+    "agent.cleanup_stream": 3600,
 }
 
 _handlers: dict[str, JobHandler] = {}
@@ -268,21 +272,45 @@ async def ensure_periodic_jobs(session: AsyncSession) -> None:
             await enqueue(session, type=job_type, max_attempts=1)
 
 
-async def process_next(worker_id: str, *, queues: Sequence[str] = ("default",)) -> bool:
-    """Берёт и выполняет одну задачу. Возвращает False, если очередь пуста."""
+async def claim_next(worker_id: str, *, queues: Sequence[str] = ("default",)) -> uuid.UUID | None:
+    """Берёт следующую задачу в короткой транзакции и возвращает её идентификатор.
+
+    Транзакция взятия закрывается до исполнения: задача может длиться минуты, поэтому
+    соединение пула не удерживается.
+    """
 
     async with session_scope() as session:
         job = await claim(session, worker_id=worker_id, queues=queues)
-        if job is None:
-            return False
-        job_id = job.id
+        return job.id if job is not None else None
+
+
+async def run_claimed_job(job_id: uuid.UUID, worker_id: str) -> None:
+    """Исполняет взятую задачу: своя транзакция, heartbeat, трассировка и учёт."""
 
     await _run_handler(job_id, worker_id)
+
+
+async def process_next(worker_id: str, *, queues: Sequence[str] = ("default",)) -> bool:
+    """Берёт и выполняет одну задачу. Возвращает False, если очередь пуста."""
+
+    job_id = await claim_next(worker_id, queues=queues)
+    if job_id is None:
+        return False
+    await run_claimed_job(job_id, worker_id)
     return True
 
 
+async def _wait_stop(stop: asyncio.Event, wait_seconds: float) -> None:
+    """Ждёт сигнала остановки не дольше таймаута."""
+
+    try:
+        await asyncio.wait_for(stop.wait(), timeout=wait_seconds)
+    except TimeoutError:
+        return
+
+
 async def worker_loop(worker_id: str, stop: asyncio.Event) -> None:
-    """Цикл воркера: берёт задачи, пока не получен сигнал остановки."""
+    """Цикл очереди `default`: задачи выполняются последовательно, пока не получен сигнал."""
 
     settings = get_settings()
     log.info("worker.started", worker_id=worker_id)
@@ -300,8 +328,74 @@ async def worker_loop(worker_id: str, stop: asyncio.Event) -> None:
         except Exception:
             log.exception("worker.periodic_jobs_failed", worker_id=worker_id)
         if not processed:
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=settings.worker_poll_interval_seconds)
-            except TimeoutError:
-                continue
+            await _wait_stop(stop, settings.worker_poll_interval_seconds)
     log.info("worker.stopped", worker_id=worker_id)
+
+
+def _reap(running: set[asyncio.Task[None]]) -> None:
+    """Убирает завершённые задачи пула и достаёт их исключения."""
+
+    for task in [item for item in running if item.done()]:
+        running.discard(task)
+        if task.cancelled():
+            continue
+        error = task.exception()
+        if error is not None:
+            log.error("agent_worker.job_crashed", error=str(error), exc_info=error)
+
+
+async def _wait_slot(running: set[asyncio.Task[None]], *, wait_seconds: float) -> None:
+    """Ждёт освобождения слота пула: завершения хотя бы одного хода."""
+
+    if not running:
+        return
+    await asyncio.wait(running, timeout=wait_seconds, return_when=asyncio.FIRST_COMPLETED)
+    _reap(running)
+
+
+async def _drain(running: set[asyncio.Task[None]], *, wait_seconds: float) -> None:
+    """Дожидается ходов при остановке; по истечении таймаута отменяет оставшиеся."""
+
+    if not running:
+        return
+    log.info("agent_worker.draining", pending=len(running))
+    _, pending = await asyncio.wait(running, timeout=wait_seconds)
+    _reap(running)
+    if not pending:
+        return
+    # Отменённый ход остаётся в состоянии running: его завершит исполнитель, который
+    # возьмёт задачу после потери lease.
+    log.warning("agent_worker.drain_timeout", pending=len(pending))
+    for task in pending:
+        task.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
+    running.difference_update(pending)
+
+
+async def agent_loop(worker_id: str, stop: asyncio.Event) -> None:
+    """Цикл очереди `agent`: ходы исполняются в ограниченном пуле задач (D1).
+
+    Каждый ход — отдельная задача asyncio со своим lease и heartbeat, поэтому долгий вызов
+    модели не блокирует ни другие ходы, ни последовательную очередь `default`.
+    """
+
+    settings = get_settings()
+    limit = settings.agent_max_concurrent_turns
+    running: set[asyncio.Task[None]] = set()
+    log.info("agent_worker.started", worker_id=worker_id, max_concurrent_turns=limit)
+    while not stop.is_set():
+        _reap(running)
+        if len(running) >= limit:
+            await _wait_slot(running, wait_seconds=settings.worker_poll_interval_seconds)
+            continue
+        try:
+            job_id = await claim_next(worker_id, queues=(AGENT_QUEUE,))
+        except Exception:
+            log.exception("agent_worker.claim_failed", worker_id=worker_id)
+            job_id = None
+        if job_id is None:
+            await _wait_stop(stop, settings.worker_poll_interval_seconds)
+            continue
+        running.add(asyncio.create_task(run_claimed_job(job_id, worker_id)))
+    await _drain(running, wait_seconds=settings.agent_turn_timeout_seconds)
+    log.info("agent_worker.stopped", worker_id=worker_id)

@@ -77,7 +77,7 @@ class Settings(BaseSettings):
 
     # Воркер фоновых задач.
     worker_id: str = "worker-1"
-    worker_poll_interval_seconds: float = 1.0
+    worker_poll_interval_seconds: float = 0.5
     worker_lease_seconds: int = 60
     worker_heartbeat_seconds: int = 15
     worker_retry_backoff_seconds: int = 5

@@ -8,9 +8,11 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.models import (
@@ -22,7 +24,10 @@ from app.agent.models import (
     AgentSession,
     AgentStreamEvent,
 )
+from app.core.config import get_settings
 from app.core.errors import NotFoundError, ValidationError
+
+CLEANUP_STREAM_JOB = "agent.cleanup_stream"
 
 STREAM_EVENT_TYPES = (
     STREAM_TURN_STARTED,
@@ -111,3 +116,44 @@ async def collect_turn_text(session: AsyncSession, *, turn_id: uuid.UUID) -> str
         .order_by(AgentStreamEvent.seq)
     )
     return "".join(str(data.get("text") or "") for data in result.scalars().all())
+
+
+async def cursor_expired(
+    session: AsyncSession, *, agent_session: AgentSession, cursor: int
+) -> bool:
+    """Курсор клиента устарел: события после него есть, но часть из них уже удалена (D2).
+
+    Курсор `0` означает чтение с начала потока и не считается устаревшим: новый подписчик
+    должен получить поток, даже если ранние события удалены по сроку хранения.
+    """
+
+    if cursor <= 0 or cursor >= agent_session.last_stream_seq:
+        return False
+    oldest = await oldest_seq(session, session_id=agent_session.id)
+    return oldest is None or cursor < oldest
+
+
+async def purge_expired(
+    session: AsyncSession,
+    *,
+    retention_hours: int | None = None,
+    now: datetime | None = None,
+) -> int:
+    """Удаляет события потока старше срока хранения и возвращает их число.
+
+    `agent_sessions.last_stream_seq` не уменьшается: по нему клиент узнаёт, что его курсор
+    устарел. Сообщения сессии и итог хода не затрагиваются.
+    """
+
+    hours = (
+        retention_hours
+        if retention_hours is not None
+        else get_settings().agent_stream_retention_hours
+    )
+    cutoff = (now or datetime.now(UTC)) - timedelta(hours=hours)
+    result = await session.execute(
+        delete(AgentStreamEvent).where(AgentStreamEvent.created_at < cutoff)
+    )
+    if not isinstance(result, CursorResult):
+        return 0
+    return int(result.rowcount or 0)

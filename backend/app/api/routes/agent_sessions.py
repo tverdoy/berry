@@ -7,16 +7,22 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import time
 import uuid
+from collections.abc import AsyncIterator
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent.errors import StreamCursorExpiredError
 from app.agent.messages import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, list_messages
-from app.agent.models import AgentMessage, AgentSession, AgentTurn
+from app.agent.models import AgentMessage, AgentSession, AgentStreamEvent, AgentTurn
 from app.agent.sessions import (
     MAX_SESSION_PAGE_SIZE,
     archive_session,
@@ -25,18 +31,33 @@ from app.agent.sessions import (
     list_sessions,
     session_totals,
 )
-from app.agent.turns import ACTIVE_STATUSES, get_turn, request_cancel, send_message
-from app.api.deps import get_actor, require_csrf
+from app.agent.stream import cursor_expired, read_events
+from app.agent.turns import (
+    ACTIVE_STATUSES,
+    find_active_turn,
+    get_turn,
+    request_cancel,
+    send_message,
+)
+from app.api.deps import get_actor, get_actor_short_lived, require_csrf
 from app.api.transactions import TransactionalRoute
-from app.core.db import get_db_session
+from app.core.db import get_db_session, get_session_factory, session_scope
 from app.core.errors import NotFoundError
+from app.core.logging import get_logger
 from app.identity.policy import Action, ActorContext, authorize
+
+log = get_logger(__name__)
 
 router = APIRouter(
     route_class=TransactionalRoute,
     prefix="/workspaces/{workspace_id}/projects/{project_id}/agent-sessions",
     tags=["agent-sessions"],
 )
+
+STREAM_BATCH_SIZE = 200
+STREAM_ACTIVE_POLL_SECONDS = 0.2
+STREAM_IDLE_POLL_SECONDS = 1.0
+STREAM_KEEPALIVE_SECONDS = 15
 
 
 class CreateSessionRequest(BaseModel):
@@ -107,6 +128,14 @@ class SessionTotalsResponse(BaseModel):
     costs: dict[str, float]
 
 
+class StreamEventResponse(BaseModel):
+    seq: int
+    turn_id: uuid.UUID
+    type: str
+    data: dict[str, object]
+    created_at: datetime
+
+
 def _session_response(agent_session: AgentSession) -> SessionResponse:
     return SessionResponse(
         id=agent_session.id,
@@ -132,6 +161,16 @@ def _turn_response(turn: AgentTurn) -> TurnResponse:
         started_at=turn.started_at,
         finished_at=turn.finished_at,
         created_at=turn.created_at,
+    )
+
+
+def _stream_event_response(event: AgentStreamEvent) -> StreamEventResponse:
+    return StreamEventResponse(
+        seq=event.seq,
+        turn_id=event.turn_id,
+        type=event.type,
+        data=dict(event.data),
+        created_at=event.created_at,
     )
 
 
@@ -343,3 +382,96 @@ async def cancel_turn_endpoint(
         raise NotFoundError("Ход не найден")
     await request_cancel(session, turn=turn)
     return _turn_response(turn)
+
+
+def _stream_cursor(request: Request, after_seq: int | None) -> int:
+    """Курсор потока: заголовок `Last-Event-ID` приоритетнее параметра `after_seq`."""
+
+    header = request.headers.get("last-event-id")
+    if header and header.isdigit():
+        return int(header)
+    return after_seq or 0
+
+
+@router.get("/{session_id}/stream")
+async def stream_session_events(
+    request: Request,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    session_id: uuid.UUID,
+    after_seq: int | None = Query(default=None, ge=0),
+    actor: ActorContext = Depends(get_actor_short_lived),
+) -> StreamingResponse:
+    """События потока сессии с продолжением от последнего полученного `seq` (D2).
+
+    Право проверяется один раз, дальше поток читает события короткими сессиями: открытая
+    подписка не удерживает соединение пула. Истёкший курсор отвечает 409 до начала потока,
+    чтобы клиент перечитал историю сессии.
+    """
+
+    factory = get_session_factory()
+    cursor = _stream_cursor(request, after_seq)
+    async with session_scope() as scope_session:
+        await authorize(
+            scope_session,
+            actor,
+            Action.AGENT_SESSION_READ,
+            workspace_id=workspace_id,
+            project_id=project_id,
+        )
+        agent_session = await get_session(
+            scope_session,
+            workspace_id=workspace_id,
+            session_id=session_id,
+            project_id=project_id,
+        )
+        if await cursor_expired(scope_session, agent_session=agent_session, cursor=cursor):
+            raise StreamCursorExpiredError(
+                "События потока до курсора уже удалены: перечитайте историю сессии"
+            )
+
+    async def generator() -> AsyncIterator[str]:
+        position = cursor
+        last_sent = time.monotonic()
+        while not await request.is_disconnected():
+            async with factory() as stream_session:
+                events = await read_events(
+                    stream_session,
+                    session_id=session_id,
+                    after_seq=position,
+                    limit=STREAM_BATCH_SIZE,
+                )
+                current = await stream_session.get(AgentSession, session_id)
+                expired = current is not None and await cursor_expired(
+                    stream_session, agent_session=current, cursor=position
+                )
+                active = await find_active_turn(stream_session, session_id=session_id) is not None
+            if expired:
+                # События после курсора удалены по сроку хранения: клиент переподключится
+                # с тем же курсором и получит 409, после чего перечитает историю.
+                log.info(
+                    "agent.stream_cursor_expired",
+                    session_id=str(session_id),
+                    cursor=position,
+                )
+                return
+            for event in events:
+                position = event.seq
+                data = json.dumps(
+                    _stream_event_response(event).model_dump(mode="json"),
+                    ensure_ascii=False,
+                )
+                yield f"id: {event.seq}\nevent: {event.type}\ndata: {data}\n\n"
+            if events:
+                last_sent = time.monotonic()
+                continue
+            if time.monotonic() - last_sent >= STREAM_KEEPALIVE_SECONDS:
+                last_sent = time.monotonic()
+                yield ": keep-alive\n\n"
+            await asyncio.sleep(STREAM_ACTIVE_POLL_SECONDS if active else STREAM_IDLE_POLL_SECONDS)
+
+    return StreamingResponse(
+        generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

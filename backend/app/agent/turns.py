@@ -39,9 +39,8 @@ from app.agent.models import (
 )
 from app.core.errors import ConflictError, NotFoundError
 from app.events.publisher import publish
-from app.worker.queue import enqueue
+from app.worker.queue import AGENT_QUEUE, enqueue
 
-AGENT_QUEUE = "agent"
 RUN_TURN_JOB = "agent.run_turn"
 ACTIVE_STATUSES = (TURN_QUEUED, TURN_RUNNING)
 FINAL_STATUSES = (TURN_SUCCEEDED, TURN_FAILED, TURN_CANCELLED)

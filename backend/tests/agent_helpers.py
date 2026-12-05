@@ -177,16 +177,13 @@ class TurnSetup:
     model_ids: list[uuid.UUID]
 
 
-async def prepare_turn(
+async def _create_chain(
     db_session: AsyncSession,
     *,
     workspace_id: uuid.UUID,
-    project_id: uuid.UUID,
     models: Sequence[ModelSpec],
-    content: str = "Привет",
-    history: Sequence[tuple[str, str]] = (),
-) -> TurnSetup:
-    """Создаёт провайдеров, модели, назначение, сессию, историю и ход в очереди."""
+) -> list[uuid.UUID]:
+    """Создаёт провайдеров, модели и назначение цепочки на workspace."""
 
     model_ids: list[uuid.UUID] = []
     for index, spec in enumerate(models):
@@ -214,6 +211,20 @@ async def prepare_turn(
         )
         model_ids.append(model.id)
     await replace_chain(db_session, workspace_id=workspace_id, project_id=None, model_ids=model_ids)
+    return model_ids
+
+
+async def _add_turn(
+    db_session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    model_ids: list[uuid.UUID],
+    content: str,
+    history: Sequence[tuple[str, str]],
+) -> TurnSetup:
+    """Создаёт сессию с историей и ход в очереди `agent`."""
+
     agent_session = await create_session(
         db_session, workspace_id=workspace_id, project_id=project_id, created_by=None
     )
@@ -221,7 +232,6 @@ async def prepare_turn(
         await add_message(db_session, agent_session=agent_session, role=role, content=text)
     result = await send_message(db_session, agent_session=agent_session, content=content)
     turn = result.turn
-    await db_session.commit()
     if turn.job_id is None:
         raise AssertionError("Ход создан без задачи в очереди")
     return TurnSetup(
@@ -230,6 +240,58 @@ async def prepare_turn(
         job_id=turn.job_id,
         model_ids=model_ids,
     )
+
+
+async def prepare_turn(
+    db_session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    models: Sequence[ModelSpec],
+    content: str = "Привет",
+    history: Sequence[tuple[str, str]] = (),
+) -> TurnSetup:
+    """Создаёт провайдеров, модели, назначение, сессию, историю и ход в очереди."""
+
+    model_ids = await _create_chain(db_session, workspace_id=workspace_id, models=models)
+    setup = await _add_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        model_ids=model_ids,
+        content=content,
+        history=history,
+    )
+    await db_session.commit()
+    return setup
+
+
+async def prepare_turns(
+    db_session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    models: Sequence[ModelSpec],
+    count: int,
+    content: str = "Привет",
+    history: Sequence[tuple[str, str]] = (),
+) -> list[TurnSetup]:
+    """Готовит несколько ходов: у каждого своя сессия на общей цепочке моделей."""
+
+    model_ids = await _create_chain(db_session, workspace_id=workspace_id, models=models)
+    setups = [
+        await _add_turn(
+            db_session,
+            workspace_id=workspace_id,
+            project_id=project_id,
+            model_ids=model_ids,
+            content=f"{content} {index}",
+            history=history,
+        )
+        for index in range(count)
+    ]
+    await db_session.commit()
+    return setups
 
 
 async def read_turn(db_session: AsyncSession, turn_id: uuid.UUID) -> AgentTurn:
