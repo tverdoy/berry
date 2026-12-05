@@ -3,7 +3,7 @@
 ## Сделано
 
 - План по фазам и архитектура: `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`, `design.md` (17 решений).
-- OpenSpec change `office-foundation`: proposal, три capability spec, design, 38 задач; `openspec validate --strict` проходит.
+- OpenSpec change `office-foundation`: proposal, три capability spec, design, 41 задача; `openspec validate --strict` проходит.
 - Phase 1 реализована: `app/core`, `app/api`, `app/events`, `app/identity`, `app/observability`, `app/worker`, четыре миграции, 176 unit и integration тестов, 14 e2e на Playwright.
 - Frontend: вход, приглашения, workspaces, projects, участники, сессии, personal access tokens; дизайн-токены и каркас под Phase 2 и Phase 4.
 - Документация: `docs/DEVELOPMENT.md`, `docs/OPERATIONS.md`, `docs/EVENT_LOG.md`, `docs/ACCESS.md`, `docs/SECURITY.md`.
@@ -27,19 +27,20 @@
     «Воспроизводимость состояния» и «Отставание проекции»;
   - ожидание блокировки журнала при публикации аудита ограничено `lock_timeout = 2s`;
   - автоматический скан-тест проверяет, что все изменяющие маршруты требуют CSRF-токен.
-- Phase 1 смержена в `trunk` (PR #1); на первом же прогоне CI оказался красным, исправление — в ветке `fix/office-foundation-ci-transaction`:
+- Phase 1 смержена в `trunk` (PR #1); на первом же прогоне CI оказался красным, исправление — в PR #2 (ветка `fix/office-foundation-ci-transaction`):
   - в workflow задан `BERRY_TEST_DATABASE_URL`: фикстура миграций брала локальный дефолт (порт 5433) и в CI не находила Postgres;
   - транзакция запроса коммитится до отправки ответа (`TransactionalRoute`, решение D18): teardown зависимости выполнялся уже после ответа, и клиент, читающий результат сразу после записи, получал 401 или 404;
   - регрессионные тесты проверяют, что сессия входа и выпущенное приглашение видны другим соединениям в момент отправки ответа, а скан-тест — что все маршруты используют `TransactionalRoute`.
+- Change `office-foundation` архивирован в `openspec/changes/archive/2026-12-05-office-foundation/`; дельта-спеки синхронизированы в главные спеки `openspec/specs/{event-log,identity-access,observability}/spec.md` (9, 10 и 7 требований), `openspec validate --specs --strict` проходит.
 
 ## В работе
 
-- PR с исправлением CI и границы транзакции, зелёный CI, затем архивирование change.
+- PR с архивом `office-foundation` и главными спеками (ветка `chore/archive-office-foundation`); мердж в `trunk` — человеком.
 
 ## Дальше
 
-1. Закрыть `office-foundation`: зелёный CI в PR, ревью человека, мердж, архив.
-2. Создать change для Phase 2 (agent runtime).
+1. Смержить PR с архивом `office-foundation` и главными спеками.
+2. Phase 2 (agent runtime) по change `office-agent-runtime`.
 3. Держать `AGENTS.md` и `memory-bank/` в синхроте с реальным состоянием репо.
 
 ## Известные ограничения

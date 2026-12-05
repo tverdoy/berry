@@ -1,6 +1,6 @@
 # System Patterns
 
-Подробности и альтернативы — в `openspec/changes/office-foundation/design.md` (D1-D17).
+Подробности и альтернативы — в `openspec/changes/archive/2026-12-05-office-foundation/design.md` (D1-D17).
 
 ## Слои
 
