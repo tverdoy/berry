@@ -120,6 +120,10 @@ Makefile             команды разработки
 Все переменные читаются с префиксом `BERRY_`. Шаблон — `deploy/.env.example`;
 скопируйте его в `.env` в корне репозитория и при необходимости измените.
 
+Команды `make` передают корневой `.env` в Compose (`--env-file`): сам Compose читает `.env`
+из каталога compose-файла. При прямом вызове `docker compose -f deploy/compose.yaml ...`
+переменные берутся из `deploy/.env` или из окружения shell.
+
 | Переменная | Значение по умолчанию | Назначение |
 |---|---|---|
 | `BERRY_ENVIRONMENT` | `development` | `development`, `test`, `production` |
@@ -179,7 +183,7 @@ make e2e                 # браузерные тесты: сначала оч�
 Первый запуск e2e требует браузер: `cd frontend && pnpm exec playwright install chromium`.
 
 Сценарии чата агента и провайдеров работают на фиктивном провайдере из compose. Перед
-прогоном нужны сервис `fake-provider` и `BERRY_MASTER_KEY` в `.env`: без мастер-ключа API
+прогоном нужны сервис `fake-provider` и `BERRY_MASTER_KEY` в корневом `.env`: без мастер-ключа API
 не создаёт провайдеров и не отправляет сообщения. Адрес фиктивного провайдера для
 сценариев задаёт `BERRY_E2E_FAKE_PROVIDER_URL` (по умолчанию `http://fake-provider:8001/v1` —
 адрес внутри сети compose).

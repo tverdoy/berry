@@ -51,7 +51,7 @@ cd frontend && pnpm test:e2e e2e/auth.spec.ts
 ## Сценарии агента
 
 Сценарии провайдеров и чата работают на фиктивном провайдере: нужен сервис
-`fake-provider` из `deploy/compose.yaml` и `BERRY_MASTER_KEY` в `.env` — без мастер-ключа
+`fake-provider` из `deploy/compose.yaml` и `BERRY_MASTER_KEY` в корневом `.env` — без мастер-ключа
 API не создаёт провайдеров. Фиктивный провайдер отвечает детерминированным текстом и
 управляемыми отказами (см. раздел «Фиктивный провайдер и eval-набор» в `docs/DEVELOPMENT.md`).
 

@@ -1,6 +1,7 @@
 # Architecture
 
-Карта архитектуры office. Детальные решения и альтернативы — в `openspec/changes/office-foundation/design.md`, требования — в `openspec/specs/` после архивации change.
+Карта архитектуры office. Детальные решения и альтернативы — в `design.md` change `office-foundation`
+и `office-agent-runtime`, требования — в `openspec/specs/` после архивации change.
 
 ## Слои
 
@@ -60,6 +61,7 @@
 - **Surface-протокол.** Ассистент эмитит intent открытия поверхности с deep-link; правая панель — роутер поверхностей.
 - **Provider registry.** Пользователь настраивает провайдера (тип, base URL, ключ, модели с capability-флагами); модель назначается на уровне workspace, project и роли с fallback-цепочкой.
 - **Streaming.** SSE с resume по идентификатору события.
+- **Agent runtime.** Ход исполняется в воркере: сообщение, ход и задача очереди создаются в одной транзакции, ответ API не ждёт вызова модели. События потока хранятся в отдельной append-only таблице с курсором для resume; доменные события идут в event log.
 
 ## Сквозные правила
 
@@ -80,19 +82,21 @@ backend/
     domain/     сущности и правила
     events/     публикация и чтение event log, проекции
     identity/   auth, сессии, RBAC
-    agent/      agent loop, адаптеры моделей        (Phase 2)
+    agent/      agent loop, адаптеры моделей, реестр провайдеров
     tools/      tool registry, sandbox, MCP         (Phase 3)
     office/     board, роли, handoff                (Phase 4)
     workflow/   движок workflow                     (Phase 5)
     coo/        метрики и IMP                       (Phase 7)
     worker/     фоновые задачи
   migrations/
+  scripts/     фиктивный провайдер и вспомогательные скрипты
+  evals/       eval-набор рантайма агента
 frontend/
   src/
     app/        каркас и роутинг
     design/     дизайн-токены и компоненты
-    assistant/  левая панель                        (Phase 4)
-    surfaces/   поверхности правой панели           (Phase 4, 6)
+    assistant/  чат агента: страница проекта в Phase 2, левая панель в Phase 4
+    surfaces/   поверхности: провайдеры моделей (Phase 2), остальные — Phase 4, 6
 deploy/
   compose.yaml
 docs/
