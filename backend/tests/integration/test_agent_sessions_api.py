@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import uuid
+from decimal import Decimal
 from typing import Any
 
+from app.agent.models import AgentUsage
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.helpers import ClientFactory, Member, Team, create_team, csrf_headers, read_events
@@ -332,3 +335,45 @@ async def test_turn_of_another_session_is_not_found(client_factory: ClientFactor
     )
 
     assert response.status_code == 404
+
+
+async def test_usage_of_session_is_readable_by_all_roles(
+    client_factory: ClientFactory, db_session: AsyncSession
+) -> None:
+    team = await create_team(client_factory, roles=("member", "viewer"))
+    member = team.by_role("member")
+    viewer = team.by_role("viewer")
+    project_id = await _create_project(team)
+    agent_session = await _create_session(member, team, project_id)
+    db_session.add(
+        AgentUsage(
+            session_id=uuid.UUID(agent_session["id"]),
+            turn_id=None,
+            model_id=None,
+            provider_type="openai_compatible",
+            model_identifier="gpt-4o-mini",
+            input_tokens=1000,
+            output_tokens=200,
+            cached_tokens=100,
+            cost=Decimal("0.005730"),
+            currency="USD",
+            purpose="turn",
+        )
+    )
+    await db_session.commit()
+
+    base = f"{_sessions_url(team, project_id)}/{agent_session['id']}"
+    response = await member.client.get(f"{base}/usage")
+    viewer_response = await viewer.client.get(f"{base}/usage")
+
+    assert response.status_code == 200, response.text
+    rows = response.json()
+    assert len(rows) == 1
+    assert rows[0]["model_identifier"] == "gpt-4o-mini"
+    assert rows[0]["input_tokens"] == 1000
+    assert rows[0]["output_tokens"] == 200
+    assert rows[0]["cached_tokens"] == 100
+    assert rows[0]["cost"] == "0.005730"
+    assert rows[0]["currency"] == "USD"
+    assert rows[0]["purpose"] == "turn"
+    assert viewer_response.status_code == 200

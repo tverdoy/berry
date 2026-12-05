@@ -22,7 +22,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.errors import StreamCursorExpiredError
 from app.agent.messages import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, list_messages
-from app.agent.models import AgentMessage, AgentSession, AgentStreamEvent, AgentTurn
+from app.agent.models import (
+    AgentMessage,
+    AgentSession,
+    AgentStreamEvent,
+    AgentTurn,
+    AgentUsage,
+)
 from app.agent.sessions import (
     MAX_SESSION_PAGE_SIZE,
     archive_session,
@@ -39,6 +45,7 @@ from app.agent.turns import (
     request_cancel,
     send_message,
 )
+from app.agent.usage import list_usage
 from app.api.deps import get_actor, get_actor_short_lived, require_csrf
 from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session, get_session_factory, session_scope
@@ -128,6 +135,22 @@ class SessionTotalsResponse(BaseModel):
     costs: dict[str, float]
 
 
+class UsageResponse(BaseModel):
+    id: uuid.UUID
+    turn_id: uuid.UUID | None
+    model_id: uuid.UUID | None
+    provider_type: str
+    model_identifier: str
+    input_tokens: int
+    output_tokens: int
+    cached_tokens: int
+    # Стоимость — точная десятичная строка: float потерял бы разряды цены.
+    cost: str | None
+    currency: str | None
+    purpose: str
+    created_at: datetime
+
+
 class StreamEventResponse(BaseModel):
     seq: int
     turn_id: uuid.UUID
@@ -185,6 +208,23 @@ def _message_response(message: AgentMessage) -> MessageResponse:
         covers_through_seq=message.covers_through_seq,
         turn_id=message.turn_id,
         created_at=message.created_at,
+    )
+
+
+def _usage_response(row: AgentUsage) -> UsageResponse:
+    return UsageResponse(
+        id=row.id,
+        turn_id=row.turn_id,
+        model_id=row.model_id,
+        provider_type=row.provider_type,
+        model_identifier=row.model_identifier,
+        input_tokens=row.input_tokens,
+        output_tokens=row.output_tokens,
+        cached_tokens=row.cached_tokens,
+        cost=None if row.cost is None else str(row.cost),
+        currency=row.currency,
+        purpose=row.purpose,
+        created_at=row.created_at,
     )
 
 
@@ -359,6 +399,26 @@ async def session_totals_endpoint(
         cached_tokens=totals.cached_tokens,
         costs={currency: float(amount) for currency, amount in totals.costs.items()},
     )
+
+
+@router.get("/{session_id}/usage", response_model=list[UsageResponse])
+async def list_usage_endpoint(
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    session_id: uuid.UUID,
+    actor: ActorContext = Depends(get_actor),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[UsageResponse]:
+    """Токены и стоимость по вызовам моделей сессии: клиент показывает их у ответа."""
+
+    await authorize(
+        session, actor, Action.AGENT_SESSION_READ, workspace_id=workspace_id, project_id=project_id
+    )
+    agent_session = await get_session(
+        session, workspace_id=workspace_id, session_id=session_id, project_id=project_id
+    )
+    rows = await list_usage(session, agent_session=agent_session)
+    return [_usage_response(row) for row in rows]
 
 
 @router.post("/{session_id}/turns/{turn_id}/cancel", response_model=TurnResponse)

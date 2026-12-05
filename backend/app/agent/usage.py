@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.adapters import Usage
@@ -61,6 +62,17 @@ def calculate_cost(model: ProviderModel, usage: Usage) -> Cost | None:
         amount=total.quantize(COST_QUANTUM, rounding=ROUND_HALF_UP),
         currency=model.currency,
     )
+
+
+async def list_usage(session: AsyncSession, *, agent_session: AgentSession) -> list[AgentUsage]:
+    """Вызовы моделей сессии в порядке записи: токены и стоимость каждого ответа."""
+
+    result = await session.execute(
+        select(AgentUsage)
+        .where(AgentUsage.session_id == agent_session.id)
+        .order_by(AgentUsage.created_at, AgentUsage.id)
+    )
+    return list(result.scalars().all())
 
 
 async def record_usage(

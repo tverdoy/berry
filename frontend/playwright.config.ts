@@ -35,7 +35,17 @@ export default defineConfig({
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  projects: [
+    // Сценарий bootstrap требует пустой установки, поэтому вход идёт первым:
+    // остальные спеки создают владельца через API, если установка пуста.
+    { name: 'auth', testMatch: /auth\.spec\.ts/, use: { ...devices['Desktop Chrome'] } },
+    {
+      name: 'chromium',
+      testIgnore: /auth\.spec\.ts/,
+      dependencies: ['auth'],
+      use: { ...devices['Desktop Chrome'] },
+    },
+  ],
   webServer: {
     command: 'pnpm dev',
     url: baseURL,

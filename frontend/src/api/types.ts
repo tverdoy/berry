@@ -133,3 +133,155 @@ export const INVITE_STATUS_LABELS: Record<InviteStatus, string> = {
   revoked: 'отозвано',
   expired: 'просрочено',
 };
+
+/** Agent runtime: сессии, сообщения, ходы, события потока и расход. */
+export type AgentSessionStatus = 'active' | 'archived';
+export type AgentMessageRole = 'user' | 'assistant' | 'summary';
+export type AgentTurnStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+export type AgentStreamEventType =
+  'turn_started' | 'delta' | 'turn_completed' | 'turn_failed' | 'turn_cancelled';
+export type AgentUsagePurpose = 'turn' | 'compaction';
+
+export interface AgentSession {
+  id: string;
+  workspace_id: string;
+  project_id: string;
+  title: string;
+  status: AgentSessionStatus;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Попытка вызова модели в цепочке fallback: состав полей задаёт рантайм. */
+export interface AgentTurnAttempt {
+  model_id?: string;
+  provider_type?: string;
+  model_identifier?: string;
+  result?: string;
+  error_code?: string | null;
+  [key: string]: unknown;
+}
+
+export interface AgentTurn {
+  id: string;
+  session_id: string;
+  status: AgentTurnStatus;
+  model_id: string | null;
+  attempts: AgentTurnAttempt[];
+  error_code: string | null;
+  cancel_requested: boolean;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+}
+
+export interface AgentSessionDetail extends AgentSession {
+  active_turn: AgentTurn | null;
+}
+
+export interface AgentMessage {
+  id: string;
+  session_id: string;
+  role: AgentMessageRole;
+  content: string;
+  seq: number;
+  client_message_id: string | null;
+  covers_through_seq: number | null;
+  turn_id: string | null;
+  created_at: string;
+}
+
+export interface AgentMessagePage {
+  messages: AgentMessage[];
+  has_more: boolean;
+  next_before_seq: number | null;
+}
+
+export interface SendMessageResponse {
+  message: AgentMessage;
+  turn: AgentTurn;
+  created: boolean;
+}
+
+export interface AgentSessionTotals {
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  costs: Record<string, number>;
+}
+
+/** Расход одного вызова модели: токены и стоимость (стоимость — точная строка). */
+export interface AgentUsage {
+  id: string;
+  turn_id: string | null;
+  model_id: string | null;
+  provider_type: string;
+  model_identifier: string;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  cost: string | null;
+  currency: string | null;
+  purpose: AgentUsagePurpose;
+  created_at: string;
+}
+
+export interface AgentStreamEvent {
+  seq: number;
+  turn_id: string;
+  type: AgentStreamEventType;
+  data: Record<string, unknown>;
+  created_at: string;
+}
+
+/** Провайдеры моделей, их модели и назначения цепочек. */
+export type ProviderType = 'openai_compatible' | 'anthropic';
+
+export const PROVIDER_TYPES: readonly ProviderType[] = ['openai_compatible', 'anthropic'] as const;
+
+export interface ModelProvider {
+  id: string;
+  workspace_id: string;
+  name: string;
+  type: ProviderType;
+  base_url: string;
+  key_mask: string;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProviderModel {
+  id: string;
+  provider_id: string;
+  model_id: string;
+  display_name: string;
+  supports_streaming: boolean;
+  supports_tools: boolean;
+  supports_images: boolean;
+  supports_prompt_caching: boolean;
+  context_window: number;
+  max_output_tokens: number;
+  input_price_per_million: number | null;
+  output_price_per_million: number | null;
+  cached_price_per_million: number | null;
+  currency: string;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export type AssignmentScope = 'workspace' | 'project';
+
+export interface ModelAssignment {
+  scope: AssignmentScope;
+  project_id: string | null;
+  model_ids: string[];
+  effective_model_ids: string[];
+}
+
+export interface ConnectionCheck {
+  ok: boolean;
+  error: string | null;
+}

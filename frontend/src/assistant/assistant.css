@@ -1,0 +1,282 @@
+/*
+ * Чат агента: список сессий, переписка, живой вывод и поле ввода.
+ * Все значения берутся из токенов дизайн-системы (frontend/src/design/tokens.css).
+ */
+
+.assistant-page {
+  max-width: var(--content-max-width);
+}
+
+.assistant {
+  display: grid;
+  grid-template-columns: minmax(13rem, 17rem) minmax(0, 1fr);
+  gap: var(--space-5);
+  align-items: start;
+}
+
+/* Список сессий проекта. */
+
+.assistant-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  background: var(--color-surface);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+}
+
+.assistant-sessions__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.assistant-sessions__title {
+  font-size: var(--font-size-md);
+}
+
+.assistant-sessions__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 18rem;
+  overflow-y: auto;
+}
+
+.assistant-sessions__item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text);
+  font-size: var(--font-size-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.assistant-sessions__item:hover {
+  background: var(--color-surface-sunken);
+}
+
+.assistant-sessions__item--active {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.assistant-sessions__name {
+  font-weight: var(--font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.assistant-sessions__date,
+.assistant-sessions__empty {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+/* Переписка. */
+
+.assistant-chat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.assistant-chat__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.assistant-chat__heading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.assistant-chat__title {
+  font-size: var(--font-size-lg);
+  overflow-wrap: anywhere;
+}
+
+.assistant-chat__status {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.assistant-chat__readonly {
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-left-width: var(--border-width-accent);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.assistant-totals {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.assistant-totals__label {
+  color: var(--color-text);
+  font-weight: var(--font-weight-medium);
+}
+
+.assistant-thread {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  height: 60vh;
+  min-height: 20rem;
+  padding: var(--space-4);
+  overflow-y: auto;
+  background: var(--color-surface);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+}
+
+.assistant-thread__notice,
+.assistant-thread__empty {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+  text-align: center;
+}
+
+.assistant-thread__compaction {
+  padding: var(--space-2) var(--space-3);
+  border-top: var(--border-width) dashed var(--color-border-strong);
+  border-bottom: var(--border-width) dashed var(--color-border-strong);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  text-align: center;
+}
+
+.assistant-message {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-width: 46rem;
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+}
+
+.assistant-message--user {
+  align-self: flex-end;
+  background: var(--color-accent-soft);
+  border-color: transparent;
+}
+
+.assistant-message--assistant {
+  align-self: flex-start;
+  background: var(--color-surface);
+}
+
+.assistant-message--streaming {
+  border-color: var(--color-accent);
+}
+
+.assistant-message__meta {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.assistant-message__role {
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+}
+
+.assistant-message__time {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.assistant-message__text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-normal);
+}
+
+.assistant-message__usage {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.assistant-message__status {
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+}
+
+.assistant-message__status--failed {
+  color: var(--color-danger);
+}
+
+.assistant-message__status--cancelled {
+  color: var(--color-warning);
+}
+
+/* Поле ввода. */
+
+.assistant-composer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  background: var(--color-surface);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+}
+
+.assistant-composer__input {
+  min-height: calc(var(--control-height) * 2);
+  resize: vertical;
+}
+
+.assistant-composer__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.assistant-composer__hint {
+  margin-right: auto;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+@media (max-width: 60rem) {
+  .assistant {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .assistant-thread {
+    height: 50vh;
+  }
+}

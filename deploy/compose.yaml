@@ -12,6 +12,11 @@ x-app-env: &app-env
   BERRY_DATABASE_URL: postgresql+asyncpg://berry:berry@postgres:5432/berry
   BERRY_SESSION_COOKIE_SECURE: "false"
   BERRY_OTEL_ENABLED: "true"
+  # Ключ шифрования секретов провайдеров берётся из .env в корне репозитория:
+  # без него API не создаёт провайдеров и не отправляет сообщения.
+  BERRY_MASTER_KEY: ${BERRY_MASTER_KEY:-}
+  # Фиктивный провайдер e2e работает во внутренней сети compose: HTTP и приватный адрес.
+  BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS: "true"
 
 services:
   postgres:
@@ -82,6 +87,17 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    restart: unless-stopped
+
+  # Фиктивный OpenAI-совместимый провайдер: e2e и ручная проверка без внешних ключей.
+  fake-provider:
+    <<: *app-image
+    command: ["python", "-m", "scripts.fake_provider", "--host", "0.0.0.0", "--port", "8001"]
+    environment:
+      <<: *app-env
+      BERRY_OTEL_SERVICE_NAME: berry-fake-provider
+    ports:
+      - "8001:8001"
     restart: unless-stopped
 
 volumes:

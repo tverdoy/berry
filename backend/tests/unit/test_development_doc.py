@@ -13,6 +13,7 @@ DOC = Path(__file__).resolve().parents[3] / "docs" / "DEVELOPMENT.md"
 EXTERNAL_VARIABLES = frozenset(
     {
         "BERRY_TEST_DATABASE_URL",
+        "BERRY_E2E_FAKE_PROVIDER_URL",
         "BERRY_EVAL_BASE_URL",
         "BERRY_EVAL_API_KEY",
         "BERRY_EVAL_MODEL",

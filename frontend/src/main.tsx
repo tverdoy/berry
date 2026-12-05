@@ -8,6 +8,8 @@ import './design/components.css';
 import './app/layout/app-layout.css';
 import './features/auth/auth.css';
 import './features/workspace.css';
+import './assistant/assistant.css';
+import './surfaces/model-providers/model-providers.css';
 
 const container = document.getElementById('root');
 if (!container) {

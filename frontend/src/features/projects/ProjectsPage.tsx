@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { apiFieldError, errorMessage } from '../../api/client';
 import type { Project, ProjectVisibility } from '../../api/types';
 import { canManageProjects } from '../../app/permissions';
@@ -18,6 +19,7 @@ const VISIBILITY_OPTIONS = [
 /** Проекты workspace: список и создание по правам owner и admin. */
 export function ProjectsPage() {
   const workspaceId = useWorkspaceId();
+  const navigate = useNavigate();
   const role = useWorkspaceRole(workspaceId);
   const canManage = canManageProjects(role);
 
@@ -162,6 +164,15 @@ export function ProjectsPage() {
             <td className="bd-mono">{formatDateTime(project.created_at)}</td>
             <td>
               <div className="bd-table__actions">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() =>
+                    navigate(`/workspaces/${workspaceId}/projects/${project.id}/assistant`)
+                  }
+                >
+                  Чат агента
+                </Button>
                 {canManage ? (
                   editingId === project.id ? (
                     <>
