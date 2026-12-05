@@ -3,7 +3,7 @@
 ## Сделано
 
 - План по фазам и архитектура: `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`, `design.md` (17 решений).
-- OpenSpec change `office-foundation`: proposal, три capability spec, design, 38 задач; `openspec validate --strict` проходит.
+- OpenSpec change `office-foundation`: proposal, три capability spec, design, 41 задача; `openspec validate --strict` проходит.
 - Phase 1 реализована: `app/core`, `app/api`, `app/events`, `app/identity`, `app/observability`, `app/worker`, четыре миграции, 176 unit и integration тестов, 14 e2e на Playwright.
 - Frontend: вход, приглашения, workspaces, projects, участники, сессии, personal access tokens; дизайн-токены и каркас под Phase 2 и Phase 4.
 - Документация: `docs/DEVELOPMENT.md`, `docs/OPERATIONS.md`, `docs/EVENT_LOG.md`, `docs/ACCESS.md`, `docs/SECURITY.md`.
@@ -27,11 +27,11 @@
     «Воспроизводимость состояния» и «Отставание проекции»;
   - ожидание блокировки журнала при публикации аудита ограничено `lock_timeout = 2s`;
   - автоматический скан-тест проверяет, что все изменяющие маршруты требуют CSRF-токен.
-- Phase 1 смержена в `trunk` (PR #1); на первом же прогоне CI оказался красным, исправление — в ветке `fix/office-foundation-ci-transaction`:
+- Phase 1 смержена в `trunk` (PR #1); на первом же прогоне CI оказался красным, исправление — в PR #2 (ветка `fix/office-foundation-ci-transaction`):
   - в workflow задан `BERRY_TEST_DATABASE_URL`: фикстура миграций брала локальный дефолт (порт 5433) и в CI не находила Postgres;
   - транзакция запроса коммитится до отправки ответа (`TransactionalRoute`, решение D18): teardown зависимости выполнялся уже после ответа, и клиент, читающий результат сразу после записи, получал 401 или 404;
   - регрессионные тесты проверяют, что сессия входа и выпущенное приглашение видны другим соединениям в момент отправки ответа, а скан-тест — что все маршруты используют `TransactionalRoute`.
-
+- Change `office-foundation` архивирован в `openspec/changes/archive/2026-12-05-office-foundation/`; дельта-спеки синхронизированы в главные спеки `openspec/specs/{event-log,identity-access,observability}/spec.md` (9, 10 и 7 требований), `openspec validate --specs --strict` проходит. Архив и главные спеки смержены в `trunk` (PR #3, merge `ce9341b`).
 
 ## Phase 2 — agent runtime (change `office-agent-runtime`, ветка `feat/office-agent-runtime`)
 
@@ -52,14 +52,18 @@
   модели и назначения, порядок проектов Playwright через `dependencies`.
 - `make` передаёт корневой `.env` в Compose через `--env-file`: Compose читает `.env` из
   каталога compose-файла, и без этого `make up` оставлял API без мастер-ключа.
+- Адаптеры отправляют заголовок `x-opencode-session` со стабильным идентификатором сессии
+  агента (решение D5): шлюзы вроде OpenCode Go отклоняют запрос без него. Проверено реальным
+  ходом через провайдера `OpenCode Go`.
+
 ## В работе
 
-- Phase 2: PR в `trunk`, зелёный CI и ревью человека; после подтверждения — архивация change.
+- Phase 2: PR #4 в `trunk`, зелёный CI и ревью человека; после подтверждения — архивация change.
 
 ## Дальше
 
 1. Закрыть Phase 2: зелёный CI, ревью человека, мердж в `trunk`.
-2. Архивировать `office-foundation` и `office-agent-runtime` после подтверждения человека.
+2. Архивировать `office-agent-runtime` после подтверждения человека.
 3. Создать change для Phase 3 (tools & sandbox) на основе `docs/ROADMAP.md`.
 4. Держать `AGENTS.md` и `memory-bank/` в синхроте с реальным состоянием репо.
 

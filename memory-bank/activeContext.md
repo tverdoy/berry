@@ -2,19 +2,33 @@
 
 ## Где мы сейчас
 
-Phase 1 (foundation) смержена в `trunk`; change `office-foundation` ещё не архивирован — это
-пункт workflow follow-up в `tasks.md` Phase 2.
+Phase 1 (foundation) закрыта: PR #1 и PR #2 смержены в `trunk` (merge `5e9df36`), CI зелёный.
+Change `office-foundation` архивирован: `openspec/changes/archive/2026-12-05-office-foundation/`, его
+дельта-спеки сведены в главные спеки `openspec/specs/{event-log,identity-access,observability}/spec.md`
+(9, 10 и 7 требований); архив и главные спеки смержены в `trunk` (PR #3, merge `ce9341b`),
+`openspec validate --specs --strict` проходит.
 
 Идёт реализация Phase 2 — change `openspec/changes/office-agent-runtime/` в ветке
-`feat/office-agent-runtime` (39 задач). Закрыты все разделы 1–9 (задачи 1.1–9.4). Осталось:
+`feat/office-agent-runtime` (PR #4). Закрыты все разделы 1–9 (задачи 1.1–9.5). Осталось:
 зелёный CI, ревью человека, мердж в `trunk` и архивация change.
 
 ## Текущий фокус
 
 Раздел 9 закрыт: сквозной сценарий покрыт e2e по шагам (включая fallback-цепочку), сценарий
 из `docs/AGENT_RUNTIME.md` воспроизведён на чистой установке, чеклист безопасности пополнен
-пунктами 26–37, документация и рабочая память синхронизированы. Дальше — PR, зелёный CI и
-ревью человека.
+пунктами 26–37, документация и рабочая память синхронизированы. Дальше — PR #4, зелёный CI,
+ревью человека и мердж в `trunk`.
+
+## Что уже сделано в Phase 1
+
+- План по восьми фазам и архитектура из 17 решений: `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`, `design.md`.
+- Три capability ядра в главных спеках `openspec/specs/`: `identity-access`, `event-log`, `observability`; 41 задача Phase 1 выполнена.
+- Backend: `app/core`, `app/api`, `app/events`, `app/identity`, `app/observability`, `app/worker`, четыре миграции Alembic.
+- Frontend: вход, приглашения, workspaces, projects, участники, сессии, токены; дизайн-токены и каркас приложения.
+- HTTP-чтение журнала: `GET /api/events/entities/{entity_type}/{entity_id}` (история сущности) и
+  `GET /api/workspaces/{id}/activity` (проекция с пометкой `consistency: eventual` при отставании).
+- Документация: `docs/DEVELOPMENT.md`, `docs/OPERATIONS.md`, `docs/EVENT_LOG.md`, `docs/ACCESS.md`, `docs/SECURITY.md`.
+- CI: `.github/workflows/ci.yml` (линт, типы, миграции + `alembic check`, тесты на Postgres-сервисе, e2e).
 
 ## Что уже сделано в Phase 2
 
@@ -59,6 +73,9 @@ Phase 1 (foundation) смержена в `trunk`; change `office-foundation` е�
   требует пустой установки, а остальные спеки создают владельца через API.
 - `make` передаёт корневой `.env` в Compose через `--env-file`: сам Compose читает `.env` из
   каталога compose-файла, и без этого `make up` оставлял API без мастер-ключа.
+- Адаптеры отправляют заголовок `x-opencode-session` со стабильным идентификатором сессии
+  агента: шлюзы, которые маршрутизируют диалог по сессии (OpenCode Go), отклоняют запрос без
+  него (400 `MissingSessionID`). Заголовок уходит и при сжатии истории (решение D5).
 
 ## Открытые вопросы
 

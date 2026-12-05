@@ -1,7 +1,8 @@
 # Architecture
 
-Карта архитектуры office. Детальные решения и альтернативы — в `design.md` change `office-foundation`
-и `office-agent-runtime`, требования — в `openspec/specs/` после архивации change.
+Карта архитектуры office. Детальные решения и альтернативы — в
+`openspec/changes/archive/2026-12-05-office-foundation/design.md` и
+`openspec/changes/office-agent-runtime/design.md`, требования — в `openspec/specs/`.
 
 ## Слои
 
