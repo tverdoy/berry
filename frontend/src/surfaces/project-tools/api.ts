@@ -8,6 +8,7 @@ import type {
   PullRequestList,
   ToolCatalogResponse,
   ToolMode,
+  ToolPolicyResponse,
 } from '../../api/types';
 
 /**
@@ -59,8 +60,8 @@ export function updateToolMode(
   projectId: string,
   toolName: string,
   mode: ToolMode,
-): Promise<ToolCatalogResponse> {
-  return apiRequest<ToolCatalogResponse>(
+): Promise<ToolPolicyResponse> {
+  return apiRequest<ToolPolicyResponse>(
     projectPath(workspaceId, projectId) + '/tools/' + encodeURIComponent(toolName),
     { method: 'PUT', body: { mode } },
   );

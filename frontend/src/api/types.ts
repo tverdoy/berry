@@ -343,6 +343,12 @@ export interface ToolCatalogResponse {
   tools: ToolCatalogEntry[];
 }
 
+/** Ответ смены режима тулза: имя тулза и сохранённый режим. */
+export interface ToolPolicyResponse {
+  name: string;
+  mode: ToolMode;
+}
+
 /** Статус вызова тулза. */
 export type ToolCallStatus =
   'pending_approval' | 'running' | 'succeeded' | 'failed' | 'denied' | 'cancelled';

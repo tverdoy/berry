@@ -80,6 +80,19 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  # Каталог песочниц демон создаёт от root, а воркер и код агента пишут в него от uid
+  # BERRY_SANDBOX_UID: владельца задаёт отдельный шаг до старта воркера (D5).
+  sandbox-init:
+    image: alpine:3.20
+    user: "0:0"
+    command:
+      - sh
+      - -c
+      - chown -R ${BERRY_SANDBOX_UID:-10001}:${BERRY_SANDBOX_GID:-10001} /sandbox
+    volumes:
+      - ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}:/sandbox
+    restart: "no"
+
   worker:
     <<: *app-image
     command: ["python", "-m", "app.worker"]
@@ -98,6 +111,9 @@ services:
       # создаёт воркер, а пишет в неё процесс песочницы (D5).
       BERRY_SANDBOX_UID: ${BERRY_SANDBOX_UID:-10001}
       BERRY_SANDBOX_GID: ${BERRY_SANDBOX_GID:-10001}
+    # Группа сокета Docker: воркер не root и запускает контейнеры через демон (D5).
+    group_add:
+      - ${BERRY_DOCKER_GID:-0}
     volumes:
       # Доступ к демону Docker: контейнер песочницы запускает воркер (D5).
       - /var/run/docker.sock:/var/run/docker.sock
@@ -107,6 +123,8 @@ services:
       postgres:
         condition: service_healthy
       migrate:
+        condition: service_completed_successfully
+      sandbox-init:
         condition: service_completed_successfully
     restart: unless-stopped
 
