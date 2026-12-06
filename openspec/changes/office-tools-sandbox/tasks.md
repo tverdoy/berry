@@ -65,7 +65,7 @@
 ## 8. Сквозные проверки
 
 - [x] 8.1 Собрать исполнитель хода в `backend/app/tools/wiring.py` (реализации встроенных тулзов, сервисы песочницы, git, MCP и саб-агентов, реестр по политике проекта) и подключить его к `execute_turn`; проверить integration-тестом сквозной ход с файловым тулзом, командой, git-тулзом и саб-агентом на фиктивном драйвере
-- [ ] 8.2 Прогнать весь набор проверок (`make lint`, `make test`, `make eval`, `alembic check`, `openspec validate office-tools-sandbox --strict`, `openspec validate --specs --strict`) и устранить расхождения
+- [x] 8.2 Прогнать весь набор проверок (`make lint`, `make test`, `make eval`, `alembic check`, `openspec validate office-tools-sandbox --strict`, `openspec validate --specs --strict`) и устранить расхождения
 - [x] 8.3 Провести ревью безопасности Phase 3 (граница песочницы, метки уборки, секреты и редакция результатов, git-метаданные, обязательный approval для `shell_exec` и MCP, файл секретов stdio-сервера, права), пополнить чеклист `docs/SECURITY.md` со ссылками на тесты и проверить `tests/unit/test_security_doc.py`
 - [ ] 8.4 Описать Phase 3 в `docs/TOOLS.md`, `docs/AGENT_RUNTIME.md` и `docs/ARCHITECTURE.md`, синхронизировать `memory-bank/activeContext.md` и `memory-bank/progress.md`; проверить, что сценарий из `docs/TOOLS.md` воспроизводится на чистой установке
 - [ ] 8.5 Прогнать e2e-сценарий Phase 3 (фиктивный провайдер, локальный репозиторий, фиктивный git-хост, образ `alpine:3.20`) и проверить, что он проходит
