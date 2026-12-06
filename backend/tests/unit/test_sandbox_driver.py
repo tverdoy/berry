@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from app.core.config import Settings
 from app.tools.contracts import (
     ExecResult,
     SandboxProcess,
@@ -111,7 +112,7 @@ class FakeClock:
         return value
 
 
-def _spec(root: Path, run_id: uuid.UUID) -> SandboxSpec:
+def _spec(root: Path, run_id: uuid.UUID, *, mcp_uid: int | None = None) -> SandboxSpec:
     """Спецификация песочницы для проверки состава аргументов."""
 
     workspace = root / "runs" / str(run_id) / "workspace"
@@ -127,6 +128,7 @@ def _spec(root: Path, run_id: uuid.UUID) -> SandboxSpec:
         pids_limit=128,
         user="1000:1000",
         run_id=run_id,
+        mcp_uid=mcp_uid,
     )
 
 
@@ -167,6 +169,63 @@ async def test_start_contains_isolation_flags_and_labels(tmp_path: Path) -> None
     assert f"{spec.workspace_path}:/workspace" in args
     assert f"{spec.mirror_path}:{spec.mirror_path}:ro" in args
     assert args[-4:] == ["alpine:3.20", "sh", "-c", "while true; do sleep 3600; done"]
+
+
+async def test_start_sets_run_dir_owner_for_mcp_uid(tmp_path: Path) -> None:
+    """Tmpfs каталога секретов принадлежит uid MCP-сервера и закрыт от остальных (D8)."""
+
+    runner = FakeRunner()
+    driver = _driver(runner)
+    spec = _spec(tmp_path, uuid.uuid4(), mcp_uid=65534)
+
+    await driver.start(spec)
+
+    args = runner.calls[0]
+    assert args.count("--tmpfs") == 2
+    assert "/run/berry:uid=65534,gid=65534,mode=0700" in args
+
+
+async def test_start_without_mcp_uid_uses_plain_run_dir(tmp_path: Path) -> None:
+    """Без заданного uid каталог секретов остаётся обычным tmpfs."""
+
+    runner = FakeRunner()
+    driver = _driver(runner)
+
+    await driver.start(_spec(tmp_path, uuid.uuid4()))
+
+    args = runner.calls[0]
+    assert "/run/berry" in args
+    assert not any(argument.startswith("/run/berry:") for argument in args)
+
+
+async def test_no_docker_call_uses_privileged(tmp_path: Path) -> None:
+    """Расширенных прав нет ни у одного вызова docker (D5, D8)."""
+
+    runner = FakeRunner()
+    driver = _driver(runner)
+    name = await driver.start(_spec(tmp_path, uuid.uuid4(), mcp_uid=65534))
+
+    await driver.exec(name, "echo привет", timeout_seconds=10.0, user="0:0")
+    await driver.spawn_process(name, "server", user="65534:65534")
+    await driver.stop(name)
+
+    assert runner.calls
+    for args in [*runner.calls, *runner.spawned]:
+        assert "--privileged" not in args
+
+
+async def test_exec_as_root_keeps_user_without_privileged(tmp_path: Path) -> None:
+    """Служебная команда от root выполняется без расширенных прав."""
+
+    runner = FakeRunner()
+    driver = _driver(runner)
+    name = await driver.start(_spec(tmp_path, uuid.uuid4()))
+
+    await driver.exec(name, "id", timeout_seconds=10.0, user="0:0")
+
+    args = runner.calls[-1]
+    assert args[args.index("--user") + 1] == "0:0"
+    assert "--privileged" not in args
 
 
 async def test_start_without_mirror_has_no_readonly_mount(tmp_path: Path) -> None:
@@ -511,8 +570,8 @@ def _no_session() -> AsyncSession:
 class ManagerWithoutDb(SandboxManagerImpl):
     """Менеджер песочницы без БД: контейнер и состояние заданы тестом."""
 
-    def __init__(self, driver: FakeChannelDriver) -> None:
-        super().__init__(session_factory=_no_session, driver=driver)
+    def __init__(self, driver: FakeChannelDriver, settings: Settings | None = None) -> None:
+        super().__init__(session_factory=_no_session, driver=driver, settings=settings)
 
     async def ensure(self, ctx: ToolRunContext) -> SandboxRunInfo:
         self._state = SandboxState(
@@ -524,6 +583,25 @@ class ManagerWithoutDb(SandboxManagerImpl):
             container_name="berry-sandbox-test",
         )
         return self._info(self._state)
+
+
+class ManagerStartingContainer(ManagerWithoutDb):
+    """Менеджер песочницы: контейнер запускается, запись состояния не нужна."""
+
+    async def ensure(self, ctx: ToolRunContext) -> SandboxRunInfo:
+        state = SandboxState(
+            id=uuid.uuid4(),
+            session_id=ctx.session_id,
+            turn_id=ctx.turn_id,
+            workspace_id=ctx.workspace_id,
+            workspace_path=Path("/workspace"),
+        )
+        await self._start_container(state)
+        self._state = state
+        return self._info(state)
+
+    async def _start_record(self, state: SandboxState) -> None:
+        return None
 
 
 def _ctx() -> ToolRunContext:
@@ -552,6 +630,18 @@ async def test_spawn_process_returns_process_with_streams(tmp_path: Path) -> Non
     assert args[-3:] == ["sh", "-c", "python -m server"]
     assert process is runner.process
     assert await driver.process_for(name) is process
+
+
+async def test_manager_spec_carries_mcp_uid(tmp_path: Path) -> None:
+    """Владелец tmpfs каталога секретов берётся из настроек (D8)."""
+
+    driver = FakeChannelDriver(FakeProcess())
+    settings = Settings(sandbox_root=str(tmp_path), sandbox_mcp_uid=65534)
+    manager = ManagerStartingContainer(driver, settings)
+
+    await manager.ensure(_ctx())
+
+    assert driver.started[0].mcp_uid == 65534
 
 
 async def test_open_channel_spawns_process_and_forwards_lines() -> None:

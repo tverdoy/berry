@@ -127,19 +127,18 @@ class LocalChannel:
 class FakeSandbox:
     """Подменённый менеджер песочницы: команды выполняются локально.
 
-    Путь ``/run/berry`` внутри песочницы отображается в тестовый каталог. Владелец
-    файла в песочнице задаётся правами контейнера: локально смена владельца
-    недоступна, поэтому команда ``chown`` фиксируется, а ``stat`` отвечает
-    зафиксированным uid. uid кода агента и uid MCP-сервера различаются, как в
-    настоящей песочнице.
+    Путь ``/run/berry`` внутри песочницы отображается в тестовый каталог. Файл
+    секретов в песочнице создаёт uid MCP-сервера, поэтому локально он принадлежит
+    пользователю теста, а ``stat`` отвечает зафиксированным uid. uid кода агента
+    и uid MCP-сервера различаются, как в настоящей песочнице.
     """
 
-    def __init__(self, root: Path, *, agent_uid: int = 1000) -> None:
+    def __init__(self, root: Path, *, agent_uid: int = 1000, mcp_uid: int = 65534) -> None:
         self._root = root
         self._agent_uid = agent_uid
+        self._mcp_uid = mcp_uid
         self.exec_calls: list[ExecCall] = []
         self.channel_calls: list[tuple[str, str | None]] = []
-        self._owners: dict[str, int] = {}
         self._processes: list[asyncio.subprocess.Process] = []
 
     async def ensure(self, ctx: ToolRunContext) -> SandboxRunInfo:
@@ -199,18 +198,14 @@ class FakeSandbox:
         self._processes.clear()
 
     def _prepare(self, command: str) -> str:
-        """Отображает путь песочницы и фиксирует владельца файла."""
+        """Отображает путь песочницы и отвечает за uid владельца файла."""
 
         prepared = command.replace("/run/berry", str(self._root))
-        match = re.search(r"chown (\d+):(\d+) (\S+)", prepared)
-        if match is not None:
-            # Владелец файла в песочнице задаётся правами контейнера: локально chown
-            # недоступен, поэтому команда фиксируется без смены владельца.
-            self._owners[match.group(3)] = int(match.group(1))
-            return ":"
         match = re.search(r"stat -c %u (\S+)", prepared)
         if match is not None:
-            return f"echo {self._owners.get(match.group(1), self._agent_uid)}"
+            # Файл секретов в песочнице создаёт uid MCP-сервера: локально владелец
+            # другой, поэтому `stat` отвечает зафиксированным uid.
+            return f"echo {self._mcp_uid}"
         return prepared
 
 
@@ -458,15 +453,15 @@ async def test_stdio_secrets_are_passed_through_file_not_arguments(
     secret_calls = [call for call in fake_sandbox.exec_calls if "cat >" in call.command]
     assert len(secret_calls) == 1
     secret_call = secret_calls[0]
-    # Файл секретов создаёт воркер от root, владельцем файла становится uid сервера.
-    assert secret_call.user == "0:0"
+    # Файл секретов создаёт воркер от uid MCP-сервера: права root не нужны.
+    assert secret_call.user == "65534:65534"
+    assert "umask 077" in secret_call.command
     assert secret_call.stdin is not None
     assert b"env-s3cret" in secret_call.stdin
     assert "env-s3cret" not in secret_call.command
-    chown_calls = [call for call in fake_sandbox.exec_calls if call.command.startswith("chown ")]
-    assert chown_calls
-    assert all(call.user == "0:0" for call in chown_calls)
-    assert all("65534:65534" in call.command for call in chown_calls)
+    # Каталог и файл создаёт тот же uid, смены владельца нет.
+    assert not any("chown" in call.command for call in fake_sandbox.exec_calls)
+    assert all(call.user == "65534:65534" for call in fake_sandbox.exec_calls)
     assert all("env-s3cret" not in call.command for call in fake_sandbox.exec_calls)
     # Процесс сервера запускается от uid MCP-сервера, а секретов в команде нет.
     assert len(fake_sandbox.channel_calls) == 1

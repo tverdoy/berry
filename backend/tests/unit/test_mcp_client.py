@@ -17,6 +17,7 @@ import httpx
 import pytest
 from app.api.routes.mcp_servers import McpServerCreateRequest
 from app.core.config import get_settings
+from app.core.crypto import encrypt_secret
 from app.core.errors import ValidationError
 from app.tools.contracts import (
     ExecResult,
@@ -41,6 +42,7 @@ from app.tools.mcp.service import (
     MCP_STDIO_REQUIRES_TURN,
     McpToolService,
     SandboxStdioChannel,
+    env_aad,
     validate_env_names,
 )
 from app.tools.models import McpServer
@@ -347,6 +349,19 @@ def test_truncate_text_keeps_limit_in_bytes() -> None:
     assert truncate_text("короткий", 100) == "короткий"
 
 
+class StubChannel:
+    """Канал подменённого менеджера: обмен с процессом не нужен."""
+
+    async def write_line(self, line: str) -> None:
+        return None
+
+    async def read_line(self) -> str:
+        return ""
+
+    async def aclose(self) -> None:
+        return None
+
+
 class StubSandbox:
     """Песочница подменена: uid кода агента и вызовы менеджера заданы тестом."""
 
@@ -373,13 +388,17 @@ class StubSandbox:
         stdin: bytes | None = None,
     ) -> ExecResult:
         self.exec_calls.append((command, user))
+        if "stat -c %u" in command:
+            # Файл секретов в песочнице создаёт uid MCP-сервера.
+            uid = get_settings().sandbox_mcp_uid
+            return ExecResult(exit_code=0, stdout=f"{uid}\n")
         return ExecResult(exit_code=0, stdout="")
 
     async def open_channel(
         self, ctx: ToolRunContext, command: str, *, user: str | None = None
     ) -> SandboxChannel:
         self.channel_calls.append((command, user))
-        raise AssertionError("канал не должен открываться")
+        return StubChannel()
 
     async def spawn(
         self, ctx: ToolRunContext, command: str, *, user: str | None = None
@@ -446,6 +465,31 @@ async def test_stdio_channel_refuses_when_agent_uid_is_unknown() -> None:
 
     assert error.value.code == MCP_UNAVAILABLE
     assert sandbox.exec_calls == []
+
+
+async def test_stdio_channel_prepares_secrets_as_server_uid() -> None:
+    """Каталог и файл секретов создаёт воркер от uid MCP-сервера (D8)."""
+
+    sandbox = StubSandbox(agent_uid=1000)
+    server = _stdio_server()
+    server.encrypted_env = encrypt_secret(
+        json.dumps({"TOKEN": "s3cret-value"}), aad=env_aad(server.id)
+    )
+    channel = SandboxStdioChannel(sandbox=sandbox, ctx=_tool_ctx(), server=server)
+
+    await channel.open()
+
+    # Права root не нужны: файлы принадлежат uid MCP-сервера.
+    assert sandbox.exec_calls
+    assert all(user == "65534:65534" for _, user in sandbox.exec_calls)
+    assert not any("chown" in command for command, _ in sandbox.exec_calls)
+    secret_call = next(call for call in sandbox.exec_calls if "cat >" in call[0])
+    assert "umask 077" in secret_call[0]
+    # Процесс сервера запускается от того же uid, секретов в команде нет.
+    assert len(sandbox.channel_calls) == 1
+    command, user = sandbox.channel_calls[0]
+    assert user == "65534:65534"
+    assert "s3cret-value" not in command
 
 
 async def test_check_server_for_stdio_without_turn_reports_code() -> None:

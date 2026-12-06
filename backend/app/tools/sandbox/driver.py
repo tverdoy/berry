@@ -43,8 +43,8 @@ DAEMON_TIMEOUT_SECONDS = 60.0
 # Предел длины строки в потоках процесса: ответ MCP-сервера может быть больше
 # стандартных 64 КиБ, а обмен построчный.
 PROCESS_LINE_LIMIT_BYTES = 1024 * 1024
-# Пользователь, от которого воркер выполняет служебные команды песочницы: root.
-ROOT_USER = "0:0"
+# Каталог служебных файлов песочницы: tmpfs с секретами stdio-серверов MCP (D8).
+RUN_DIR = "/run/berry"
 # Команда, удерживающая контейнер живым: образ может не содержать `tail`.
 KEEPALIVE_COMMAND = ("sh", "-c", "while true; do sleep 3600; done")
 
@@ -222,6 +222,19 @@ def container_identity(run_id: uuid.UUID | None) -> tuple[str, str]:
     return f"{CONTAINER_PREFIX}-{identifier}", identifier
 
 
+def run_dir_tmpfs(mcp_uid: int | None) -> str:
+    """Опции tmpfs каталога служебных файлов песочницы (D8).
+
+    Каталог принадлежит uid MCP-сервера и закрыт от остальных (режим 700): файл
+    секретов недоступен коду агента, даже если он исполняется от uid 0 без прав.
+    Без заданного uid каталог остаётся обычным tmpfs.
+    """
+
+    if mcp_uid is None:
+        return RUN_DIR
+    return f"{RUN_DIR}:uid={mcp_uid},gid={mcp_uid},mode=0700"
+
+
 def truncate_output(data: bytes, limit: int) -> tuple[str, bool]:
     """Обрезает поток до лимита байт и сообщает, был ли вывод обрезан."""
 
@@ -338,7 +351,7 @@ class DockerSandboxDriver:
             "--tmpfs",
             "/tmp",  # noqa: S108 - tmpfs контейнера, а не каталог на хосте
             "--tmpfs",
-            "/run/berry",
+            run_dir_tmpfs(spec.mcp_uid),
             "-e",
             "GIT_OPTIONAL_LOCKS=0",
             "--label",
@@ -373,15 +386,11 @@ class DockerSandboxDriver:
     ) -> ExecResult:
         """Выполняет команду в контейнере с таймаутом и обрезкой вывода."""
 
+        # Расширенных прав нет ни у одной команды: контейнер запущен с
+        # `--cap-drop ALL`, а файлы секретов принадлежат uid MCP-сервера (D5, D8).
         args = [self._docker, "exec", "-i"]
         if user:
             args += ["--user", user]
-        if user == ROOT_USER:
-            # Контейнер песочницы запущен с `--cap-drop ALL`: сменить владельца
-            # файла секретов на uid MCP-сервера без расширенных прав нельзя.
-            # Расширенные права получает только исполнитель от root, команды
-            # кода агента выполняются без них (D8).
-            args += ["--privileged"]
         args += [
             container_name,
             "timeout",

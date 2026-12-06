@@ -58,7 +58,6 @@ from app.tools.mcp.client import (
     StdioMcpTransport,
 )
 from app.tools.models import McpServer
-from app.tools.sandbox.driver import ROOT_USER
 
 log = get_logger(__name__)
 
@@ -544,9 +543,10 @@ class SandboxStdioChannel:
 
     Обмен идёт через потоки процесса: запрос пишется в stdin, ответ читается из
     stdout, промежуточных файлов в контейнере нет. Секреты лежат в файле
-    `/run/berry/<server_id>/env`: каталог и файл создаёт воркер от root, владелец
-    файла — `BERRY_SANDBOX_MCP_UID`, режим 600. Значения секретов в аргументы
-    `docker exec` не попадают.
+    `/run/berry/<server_id>/env`: каталог и файл создаёт воркер от uid
+    `BERRY_SANDBOX_MCP_UID` (родительский tmpfs принадлежит этому же uid), режим
+    файла — 600. Расширенных прав не требуется, значения секретов в аргументы
+    `docker exec` не попадают (D8).
     """
 
     def __init__(self, *, sandbox: SandboxManager, ctx: ToolRunContext, server: McpServer) -> None:
@@ -555,6 +555,7 @@ class SandboxStdioChannel:
         self._ctx = ctx
         self._server = server
         self._uid = settings.sandbox_mcp_uid
+        self._server_user = f"{self._uid}:{self._uid}"
         self._timeout = float(server.timeout_seconds)
         self._dir = f"{MCP_RUN_DIR}/{server.id}"
         self._env_file = f"{self._dir}/env"
@@ -615,21 +616,21 @@ class SandboxStdioChannel:
             )
 
     async def _prepare_dir(self) -> None:
-        """Каталог файлов сервера: его создаёт воркер от root.
+        """Каталог файлов сервера: его создаёт воркер от uid MCP-сервера.
 
-        Владелец каталога — uid MCP-сервера: код агента с другим uid каталог не
-        откроет, а сервер прочитает свой файл секретов.
+        Родительский tmpfs `/run/berry` принадлежит этому же uid, поэтому каталог
+        создаётся без прав root: код агента с другим uid каталог не откроет, а
+        сервер прочитает свой файл секретов (D8).
         """
 
-        await self._exec(f"mkdir -p {self._dir}", user=ROOT_USER)
-        await self._exec(f"chown {self._uid}:{self._uid} {self._dir}", user=ROOT_USER)
-        await self._exec(f"chmod 700 {self._dir}", user=ROOT_USER)
+        await self._exec(f"mkdir -p {self._dir}", user=self._server_user)
+        await self._exec(f"chmod 700 {self._dir}", user=self._server_user)
 
     async def _write_secrets(self) -> None:
         """Создаёт файл секретов: значения приходят из stdin, а не из аргументов.
 
-        Файл создаёт воркер от root, владельцем файла становится uid MCP-сервера,
-        режим — 600: код агента с другим uid файл не прочитает (D8).
+        Файл создаёт воркер от uid MCP-сервера, режим — 600 (`umask 077`): код
+        агента с другим uid файл не прочитает, расширенных прав не нужно (D8).
         """
 
         env = server_env(self._server)
@@ -637,10 +638,11 @@ class SandboxStdioChannel:
         payload = "".join(f"{name}={_shell_quote(value)}\n" for name, value in env.items()).encode(
             "utf-8"
         )
-        await self._exec(f"umask 077; cat > {self._env_file}", user=ROOT_USER, stdin=payload)
-        await self._exec(f"chown {self._uid}:{self._uid} {self._env_file}", user=ROOT_USER)
-        await self._exec(f"chmod 600 {self._env_file}", user=ROOT_USER)
-        result = await self._exec(f"stat -c %u {self._env_file}", user=ROOT_USER)
+        await self._exec(
+            f"umask 077; cat > {self._env_file}", user=self._server_user, stdin=payload
+        )
+        await self._exec(f"chmod 600 {self._env_file}", user=self._server_user)
+        result = await self._exec(f"stat -c %u {self._env_file}", user=self._server_user)
         owner = _parse_uid(result.stdout)
         if owner != self._uid:
             raise McpClientError(

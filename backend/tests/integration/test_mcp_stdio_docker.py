@@ -10,8 +10,10 @@ POSIX-скрипт: в alpine нет Python, а построчный JSON-RPC о
 
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
+import time
 import uuid
 from pathlib import Path
 
@@ -52,6 +54,37 @@ done
 """
 
 SECRET = "env-s3cret-docker"
+
+# Команда поиска процессов stdio-сервера: имя скрипта в шаблоне поиска не совпадает
+# с самой командой, поэтому поиск не находит себя.
+SERVER_PIDS_COMMAND = (
+    "for p in /proc/[0-9]*; do "
+    "if tr '\\0' ' ' < $p/cmdline 2>/dev/null | grep -q 'server[.]sh'; "
+    "then echo ${p#/proc/}; fi; done"
+)
+
+
+def _process_alive(pid: int) -> bool:
+    """Жив ли процесс на хосте: остановленная песочница не оставляет процессов."""
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+async def _wait_process_exit(pid: int, *, timeout_seconds: float = 15.0) -> bool:
+    """Ждёт, пока процесс на хосте завершится."""
+
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        if not _process_alive(pid):
+            return True
+        await asyncio.sleep(0.2)
+    return not _process_alive(pid)
 
 
 def _docker_binary() -> str | None:
@@ -111,6 +144,27 @@ async def _turn_context(
     )
 
 
+async def _server_pids(manager: SandboxManagerImpl, ctx: ToolRunContext) -> list[str]:
+    """Процессы stdio-сервера в контейнере: их видит только root."""
+
+    result = await manager.exec(ctx, SERVER_PIDS_COMMAND, user="0:0")
+    assert result.exit_code == 0
+    return [line.strip() for line in result.stdout.splitlines() if line.strip().isdigit()]
+
+
+async def _wait_server_exit(
+    manager: SandboxManagerImpl, ctx: ToolRunContext, *, timeout_seconds: float = 15.0
+) -> bool:
+    """Ждёт, пока процессы stdio-сервера в контейнере исчезнут."""
+
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        if not await _server_pids(manager, ctx):
+            return True
+        await asyncio.sleep(0.2)
+    return not await _server_pids(manager, ctx)
+
+
 async def test_stdio_server_works_and_secrets_are_isolated(
     docker_driver: DockerSandboxDriver,
     sandbox_settings: Settings,
@@ -138,6 +192,9 @@ async def test_stdio_server_works_and_secrets_are_isolated(
         services=ToolServices(sandbox=manager),
     )
     info = await manager.ensure(ctx)
+    container_name = info.container_name
+    assert container_name is not None
+    exec_pid: int | None = None
     try:
         assert info.sandbox_uid == AGENT_UID
         script = Path(info.workspace_path) / "server.sh"
@@ -161,9 +218,20 @@ async def test_stdio_server_works_and_secrets_are_isolated(
             assert result.content == "docker-ok"
             assert result.is_error is False
 
+            # Процесс сервера запущен на хосте как `docker exec`: его pid нужен
+            # для проверки уборки за собой.
+            process = await docker_driver.process_for(container_name)
+            assert process is not None
+            exec_pid = process.pid
+
             # Файл секретов принадлежит uid MCP-сервера и закрыт от остальных.
+            # Каталог `/run/berry` принадлежит этому же uid и закрыт от посторонних,
+            # поэтому владельца файла проверяет сам uid MCP-сервера: у root
+            # контейнера нет прав обхода.
             stat = await manager.exec(
-                ctx, f"stat -c '%u %a' /run/berry/{server.id}/env", user="0:0"
+                ctx,
+                f"stat -c '%u %a' /run/berry/{server.id}/env",
+                user=f"{MCP_UID}:{MCP_UID}",
             )
             assert stat.exit_code == 0
             assert stat.stdout.strip() == f"{MCP_UID} 600"
@@ -177,17 +245,7 @@ async def test_stdio_server_works_and_secrets_are_isolated(
 
             # Код агента не читает окружение процесса сервера. Процесс сервера
             # принадлежит uid MCP-сервера, поэтому его видно только от root.
-            pids = await manager.exec(
-                ctx,
-                "for p in /proc/[0-9]*; do "
-                "if tr '\\0' ' ' < $p/cmdline 2>/dev/null | grep -q 'server[.]sh'; "
-                "then echo ${p#/proc/}; fi; done",
-                user="0:0",
-            )
-            assert pids.exit_code == 0
-            server_pids = [
-                line.strip() for line in pids.stdout.splitlines() if line.strip().isdigit()
-            ]
+            server_pids = await _server_pids(manager, ctx)
             assert server_pids
             read_env = await manager.exec(
                 ctx, f"cat /proc/{server_pids[0]}/environ", user=f"{AGENT_UID}:{AGENT_UID}"
@@ -196,5 +254,13 @@ async def test_stdio_server_works_and_secrets_are_isolated(
             assert SECRET not in read_env.stdout
         finally:
             await service.aclose()
+            # Процесс сервера убран вместе с каналом.
+            assert await _wait_server_exit(manager, ctx) is True
+            if exec_pid is not None:
+                assert await _wait_process_exit(exec_pid) is True
     finally:
         await manager.stop("тест завершён")
+
+    # Песочница убрана за собой: контейнер удалён.
+    assert await docker_driver.is_running(container_name) is False
+    assert container_name not in await docker_driver.list_sandbox_containers()

@@ -349,6 +349,7 @@ class SandboxManagerImpl:
             timeout_seconds=float(self._settings.sandbox_exec_timeout_seconds),
             network="none",
             run_id=state.id,
+            mcp_uid=self._settings.sandbox_mcp_uid,
         )
         container = await self._driver.start(spec)
         state.container_name = container
