@@ -7,7 +7,7 @@
 ## ADDED Requirements
 
 ### Requirement: Настройки репозитория проекта
-System SHALL хранить для проекта адрес репозитория, ветку по умолчанию и токен; токен MUST шифроваться at rest, а ответы API MUST содержать только маску. Изменение настроек MUST требовать право `repository.manage` и MUST публиковать события аудита `repository.configured`, `repository.updated`, `repository.removed`.
+System SHALL хранить для проекта адрес репозитория, ветку по умолчанию и токен; токен MUST шифроваться at rest, а ответы API MUST содержать только маску; адрес со встроенными креденшелами MUST отклоняться с 400. Изменение настроек MUST требовать право `repository.manage` и MUST публиковать события аудита `repository.configured`, `repository.updated`, `repository.removed`.
 
 #### Scenario: Настройка репозитория
 - **WHEN** участник с правом `repository.manage` задаёт адрес, ветку и токен
@@ -24,6 +24,10 @@ System SHALL хранить для проекта адрес репозитор�
 #### Scenario: Удаление настроек
 - **WHEN** участник с правом `repository.manage` удаляет настройки репозитория
 - **THEN** настройки удаляются, публикуется событие аудита `repository.removed`, а git-тулзы отвечают `repository_not_configured`
+
+#### Scenario: Креденшелы в адресе
+- **WHEN** участник задаёт адрес репозитория со встроенными креденшелами вида `https://user:token@host/repo.git`
+- **THEN** система отвечает 400 и настройки не сохраняются
 
 #### Scenario: Локальный репозиторий
 - **WHEN** адрес репозитория указывает на локальный путь или `file://`
@@ -91,6 +95,13 @@ System SHALL открывать pull request через провайдера git
 #### Scenario: Список PR
 - **WHEN** участник запрашивает список PR проекта
 - **THEN** ответ содержит номер, адрес, заголовок, ветки, статус и время создания каждого PR
+
+### Requirement: Коды ошибок git
+System MUST возвращать модели результат с ошибкой и фиксированным кодом: `repository_not_configured`, `git_metadata_tampered`, `push_rejected`, `provider_error`; код MUST сохраняться в записи вызова.
+
+#### Scenario: Код ошибки git
+- **WHEN** вызов git-тулза завершается ошибкой
+- **THEN** результат содержит код ошибки, а запись вызова сохраняет его
 
 ### Requirement: Наблюдаемость git
 System MUST экспортировать метрику `git_pull_requests_total{result}`; значения токенов MUST NOT попадать в метрики, логи, спаны и события.

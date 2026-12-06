@@ -7,7 +7,7 @@
 ## ADDED Requirements
 
 ### Requirement: Запрос approval на вызов тулза
-System SHALL создавать запрос `tool_approvals` со статусом `pending` и сроком ожидания `BERRY_AGENT_APPROVAL_TIMEOUT_SECONDS` перед исполнением тулза в режиме `approval_required`; запрос MUST публиковать событие аудита `tool.approval_requested` и событие потока `approval_requested`, а тулз MUST NOT исполняться до решения.
+System SHALL создавать запрос `tool_approvals` со статусом `pending` и сроком ожидания `BERRY_AGENT_APPROVAL_TIMEOUT_SECONDS` перед исполнением тулза в режиме `approval_required`; запрос MUST публиковать событие аудита `tool.approval_requested` и событие потока `approval_requested`, а тулз MUST NOT исполняться до решения. Тулзы `shell_exec`, `git_push`, `git_open_pr` и тулзы MCP-серверов MUST запрашивать approval независимо от политики проекта.
 
 #### Scenario: Запрос создан
 - **WHEN** модель вызывает тулз в режиме `approval_required`
@@ -16,6 +16,10 @@ System SHALL создавать запрос `tool_approvals` со статус�
 #### Scenario: Ожидание решения
 - **WHEN** запрос ожидает решения
 - **THEN** ход опрашивает решение раз в `BERRY_AGENT_APPROVAL_POLL_SECONDS` и проверяет отмену хода
+
+#### Scenario: Обязательный тулз
+- **WHEN** модель вызывает `shell_exec`, `git_push`, `git_open_pr` или тулз MCP-сервера при любой политике проекта
+- **THEN** создаётся запрос approval, а тулз не исполняется до решения
 
 ### Requirement: Решение по запросу approval
 System SHALL принимать решение по запросу от участников с правом `approval.decide`: подтверждение MUST запускать тулз, отклонение MUST возвращать модели результат с ошибкой `approval_denied` и комментарием человека, а ход MUST продолжаться. Повторное решение MUST отвечать 409.
@@ -28,6 +32,10 @@ System SHALL принимать решение по запросу от учас
 - **WHEN** участник с правом `approval.decide` отклоняет запрос с комментарием
 - **THEN** запрос переходит в `denied`, публикуются события аудита `tool.approval_denied` и потока `approval_resolved`, модель получает результат с ошибкой `approval_denied`, а ход продолжается
 
+#### Scenario: Тулз не исполняется без решения
+- **WHEN** запрос ожидает решения или отклонён
+- **THEN** тулз не исполняется, а запись вызова не переходит в `succeeded`
+
 #### Scenario: Повторное решение
 - **WHEN** по запросу уже принято решение
 - **THEN** система отвечает 409 и решение не меняется
@@ -37,11 +45,15 @@ System SHALL принимать решение по запросу от учас
 - **THEN** система отвечает 403
 
 ### Requirement: Срок ожидания и отмена хода
-System MUST переводить запрос в `expired` по истечении срока и завершать ход отказом с кодом причины `approval_timeout`; отмена хода MUST переводить запрос в `cancelled`. Оба перехода MUST публиковать события аудита `tool.approval_expired` и `tool.approval_cancelled`.
+System MUST ограничивать срок запроса минимумом из `created_at + BERRY_AGENT_APPROVAL_TIMEOUT_SECONDS` и дедлайна хода; истечение срока MUST переводить запрос в `expired` и завершать ход отказом с кодом причины `approval_timeout`. Отмена хода и любое другое завершение хода с ожидающим запросом MUST переводить запрос в `cancelled`. Переходы MUST публиковать события аудита `tool.approval_expired` и `tool.approval_cancelled`.
 
 #### Scenario: Истечение срока
-- **WHEN** срок ожидания запроса истёк
+- **WHEN** срок ожидания запроса истёк, в том числе по дедлайну хода
 - **THEN** запрос переходит в `expired`, публикуется событие аудита, а ход переходит в failed с кодом причины `approval_timeout`
+
+#### Scenario: Завершение хода с ожидающим запросом
+- **WHEN** ход завершается отказом или потерей исполнителя при ожидающем запросе
+- **THEN** запрос переходит в `cancelled` и публикуется событие аудита `tool.approval_cancelled`
 
 #### Scenario: Отмена хода
 - **WHEN** ход отменён во время ожидания approval

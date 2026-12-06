@@ -48,23 +48,25 @@ Phase 2 в `trunk`: change `office-agent-runtime` заархивирован, е
 
 Контекст следующего вызова модели собирается слиянием по `seq`: сообщение ассистента с текстом, затем его вызовы тулзов (`ToolCallBlock`), затем сообщение роли `tool` с `ToolResultBlock` по всем вызовам группы. Граница сжатия истории (`covers_through_seq`) и оценка размера контекста учитывают вызовы и результаты; в summary они попадают как текст.
 
+Результат тулза перед записью и попаданием в контекст проходит редакцию секретов и обрезается до `BERRY_TOOL_RESULT_MAX_BYTES`. Вызов, оставшийся в статусе `pending_approval` или `running` при завершении хода (отказ, отмена, таймаут, потеря исполнителя), переводится в `cancelled` с событием `tool.call_completed`.
+
 Почему не JSONB-блоки в `agent_messages`: вызов тулза — самостоятельная сущность со статусом, approval и песочницей; по нему нужны выборки, события и отмена.
 
 ### D3. Каталог тулзов и политика проекта
 
-Встроенный тулз описывается в коде: имя, описание, JSON Schema параметров, режим по умолчанию, признак обязательного approval (`approval_mandatory`) и признак потребности в песочнице. Режимы: `disabled` (модели не предлагается), `allowed`, `approval_required`. `project_tool_policies` хранит переопределения проекта; отсутствие строки — режим по умолчанию из каталога. Для тулзов с `approval_mandatory` режим `allowed` отклоняется: публикация ветки и открытие PR всегда требуют человека. Изменение политики — owner и admin, событие `tool.policy_updated` (аудит).
+Встроенный тулз описывается в коде: имя, описание, JSON Schema параметров, режим по умолчанию, признак обязательного approval (`approval_mandatory`) и признак потребности в песочнице. Режимы: `disabled` (модели не предлагается), `allowed`, `approval_required`. `project_tool_policies` хранит переопределения проекта; отсутствие строки — режим по умолчанию из каталога. Для тулзов с `approval_mandatory` режим `allowed` отклоняется: исполнение команд (`shell_exec`), публикация ветки (`git_push`), открытие PR (`git_open_pr`) и тулзы всех MCP-серверов всегда требуют человека. Изменение политики — owner и admin, событие `tool.policy_updated` (аудит).
 
 | Тулз | Режим по умолчанию | Где исполняется | Назначение |
 |---|---|---|---|
 | `fs_read`, `fs_list`, `fs_search` | `allowed` | хост, рабочая копия | чтение файла, каталога, поиск по регулярному выражению |
 | `fs_write` | `allowed` | хост, рабочая копия | создание и перезапись файла |
-| `shell_exec` | `approval_required` | контейнер | команда в рабочем каталоге песочницы |
+| `shell_exec` | `approval_required`, обязательный | контейнер | команда в рабочем каталоге песочницы |
 | `git_status`, `git_diff`, `git_log` | `allowed` | хост, рабочая копия | состояние, diff, журнал коммитов |
 | `git_commit` | `allowed` | хост, рабочая копия | коммит всех изменений ветки песочницы |
 | `git_push` | `approval_required`, обязательный | хост, зеркало | публикация ветки в удалённый репозиторий |
 | `git_open_pr` | `approval_required`, обязательный | хост и API провайдера | публикация ветки и открытие PR |
 | `subagent_spawn` | `allowed` | рантайм | порождение саб-агента |
-| `mcp__<сервер>__<тулз>` | по серверу (по умолчанию `approval_required`) | HTTP или контейнер | тулз MCP-сервера проекта |
+| `mcp__<сервер>__<тулз>` | `approval_required`, обязательный | HTTP или контейнер | тулз MCP-сервера проекта |
 
 Тулз, которого нет в реестре хода, и тулз в режиме `disabled` не исполняются: модель получает результат с ошибкой (`tool_not_found`, `tool_disabled`), ход продолжается. Аргументы, не проходящие схему параметров тулза, дают ошибку `invalid_arguments`. Модели без флага `supports_tools` тулзы не предлагаются: её реестр хода пуст. Требование главной спеки `agent-runtime` «Протокол вызова тулзов без тулзов» этим change переименовывается в «Протокол вызова тулзов» и меняется: при непустом реестре модель получает описания доступных тулзов, а вызов неизвестного тулза возвращает модели ошибку; при пустом реестре поведение Phase 2 сохраняется. Флаг вызова тулзов дополняет требование «Capability-флаги модели» главной спеки `model-providers`.
 
@@ -72,7 +74,7 @@ Phase 2 в `trunk`: change `office-agent-runtime` заархивирован, е
 
 ### D4. Approval внутри хода
 
-Перед исполнением тулза в режиме `approval_required` исполнитель создаёт `tool_approvals` (`pending`, срок `BERRY_AGENT_APPROVAL_TIMEOUT_SECONDS`, по умолчанию 600 с), публикует событие аудита `tool.approval_requested` и событие потока `approval_requested`, затем опрашивает решение раз в `BERRY_AGENT_APPROVAL_POLL_SECONDS` (1 с), проверяя отмену хода. Решение принимают owner и admin через API: подтверждение запускает тулз, отклонение возвращает модели результат с ошибкой `approval_denied` и комментарием человека, ход продолжается. Повторное решение — 409. Истечение срока переводит запрос в `expired` и завершает ход отказом `approval_timeout`; отмена хода переводит запрос в `cancelled`.
+Перед исполнением тулза в режиме `approval_required` исполнитель создаёт `tool_approvals` (`pending`, срок `BERRY_AGENT_APPROVAL_TIMEOUT_SECONDS`, по умолчанию 600 с), публикует событие аудита `tool.approval_requested` и событие потока `approval_requested`, затем опрашивает решение раз в `BERRY_AGENT_APPROVAL_POLL_SECONDS` (1 с), проверяя отмену хода. Решение принимают owner и admin через API: подтверждение запускает тулз, отклонение возвращает модели результат с ошибкой `approval_denied` и комментарием человека, ход продолжается. Повторное решение — 409. Срок запроса равен минимуму из `created_at + BERRY_AGENT_APPROVAL_TIMEOUT_SECONDS` и дедлайна хода, поэтому код `approval_timeout` достижим всегда: истечение срока переводит запрос в `expired` и завершает ход отказом `approval_timeout`. Отмена хода и любое другое завершение хода с ожидающим запросом (отказ, потеря исполнителя) переводят запрос в `cancelled` с событием `tool.approval_cancelled`.
 
 Аргументы и комментарий хранятся в таблицах состояния; в события event log попадают идентификаторы, имя тулза, статус, срок и кто решил — без аргументов и результатов (D10 Phase 2).
 
@@ -82,7 +84,7 @@ Phase 2 в `trunk`: change `office-agent-runtime` заархивирован, е
 
 Песочница создаётся лениво при первом вызове тулза, которому нужна рабочая копия или контейнер, и останавливается при завершении хода в любом исходе (успех, отказ, отмена, таймаут). Саб-агенты используют песочницу родительского хода. Запись `sandbox_runs` хранит статус (`creating`, `running`, `stopping`, `stopped`, `failed`), образ, имя контейнера, рабочую копию, ветку и базовый коммит; события: `sandbox.run_started`, `sandbox.run_stopped`, `sandbox.run_failed`.
 
-Контейнер запускается через CLI `docker`: `--network none`, `--cap-drop ALL`, `--security-opt no-new-privileges`, `--memory`, `--cpus`, `--pids-limit`, `--user` владельца каталога песочниц, `--tmpfs` для `/tmp` и `/run/berry`, `-e GIT_OPTIONAL_LOCKS=0`, рабочая копия монтируется в `/workspace` (rw), зеркало репозитория — по тому же абсолютному пути (ro). Команда агента исполняется как `docker exec -i … timeout -k 5 <секунды> sh -c <команда>`; вывод (stdout и stderr) обрезается до `BERRY_SANDBOX_OUTPUT_MAX_BYTES`, ненулевой код возвращается модели как результат с ошибкой.
+Контейнер запускается через CLI `docker`: `--network none`, `--cap-drop ALL`, `--security-opt no-new-privileges`, `--memory`, `--cpus`, `--pids-limit`, `--user` владельца каталога песочниц, `--tmpfs` для `/tmp` и `/run/berry`, `-e GIT_OPTIONAL_LOCKS=0`, метками `--label berry.sandbox=true` и `--label berry.run_id=<run_id>` (по ним работает уборка, D17), рабочая копия монтируется в `/workspace` (rw), зеркало репозитория — по тому же абсолютному пути (ro). Команда агента исполняется как `docker exec -i … timeout -k 5 <секунды> sh -c <команда>`; вывод (stdout и stderr) обрезается до `BERRY_SANDBOX_OUTPUT_MAX_BYTES` и проходит редакцию секретов, ненулевой код возвращается модели как результат с ошибкой.
 
 Файловые тулзы исполняются на хосте в рабочей копии: путь приводится к реальному и проверяется на вхождение в корень (символические ссылки за пределы и `..` отклоняются), чтение ограничено 200 КБ, запись — 1 МБ, нерегулярные файлы не читаются.
 
@@ -94,7 +96,7 @@ Phase 2 в `trunk`: change `office-agent-runtime` заархивирован, е
 
 Контейнер видит зеркало только на чтение, поэтому код агента не может менять git-метаданные, конфигурацию и хуки. Все операции записи в git выполняет хост: `git_commit` (проверка, что `<workdir>/.git` — обычный файл с ожидаемым содержимым, восстановление при подмене, затем `add -A` и `commit` с автором из настроек), `git_push` и `git_open_pr` — из зеркала. Публикация разрешена, только если базовый коммит — предок вершины ветки.
 
-Токен репозитория передаётся git через переменные окружения процесса (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0=http.extraHeader`, `GIT_CONFIG_VALUE_0=Authorization: Basic …`), а не через аргументы; вывод git проходит редакцию секретов. Локальные репозитории (путь или `file://`) допускаются только при `BERRY_GIT_ALLOW_LOCAL_REPOS=true`; в production настройка запрещена.
+Токен репозитория передаётся git через переменные окружения процесса (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0=http.extraHeader`, `GIT_CONFIG_VALUE_0=Authorization: Basic …`), а не через аргументы; вывод git проходит редакцию секретов. Адрес репозитория со встроенными креденшелами (`https://user:token@host/...`) отклоняется при настройке с 400: токен хранится отдельно и передаётся только через заголовок. Локальные репозитории (путь или `file://`) допускаются только при `BERRY_GIT_ALLOW_LOCAL_REPOS=true`; в production настройка запрещена.
 
 Почему не git в контейнере: токен не должен попадать в песочницу, а конфигурация и хуки репозитория, которыми управляет агент, не должны исполняться на хосте (обход песочницы через `core.hooksPath`, `core.fsmonitor`, `http.sslVerify`).
 
@@ -106,11 +108,11 @@ Phase 2 в `trunk`: change `office-agent-runtime` заархивирован, е
 
 ### D8. MCP: HTTP и stdio, собственный клиент
 
-`mcp_servers` хранит сервер проекта: название, транспорт (`http` или `stdio`), адрес или команда с аргументами, зашифрованные заголовки или переменные окружения (имена — открыто), включённость, признак обязательного approval и таймаут. Клиент — собственный JSON-RPC 2.0 поверх `httpx` (HTTP: `initialize`, `notifications/initialized`, `tools/list`, `tools/call`, заголовок `Mcp-Session-Id`, ответ `application/json` или `text/event-stream`) и поверх потоков процесса (stdio: сообщения построчно).
+`mcp_servers` хранит сервер проекта: название, транспорт (`http` или `stdio`), адрес или команда с аргументами, зашифрованные заголовки или переменные окружения (имена — открыто), включённость и таймаут; тулзы всех MCP-серверов требуют approval, признак `requires_approval` всегда `true`, а API отклоняет `false` с 400. Клиент — собственный JSON-RPC 2.0 поверх `httpx` (HTTP: `initialize`, `notifications/initialized`, `tools/list`, `tools/call`, заголовок `Mcp-Session-Id`, ответ `application/json` или `text/event-stream`) и поверх потоков процесса (stdio: сообщения построчно).
 
 Тулзы сервера предлагаются модели с префиксом `mcp__<сервер>__<тулз>` (имена приводятся к `[A-Za-z0-9_-]`, длина до 64 символов, коллизии получают суффикс). Список тулзов запрашивается в начале хода; недоступный сервер пропускается, ход продолжается. Адрес HTTP-сервера проверяется теми же правилами SSRF, что и адрес провайдера (D9 Phase 2). Результат приводится к тексту и обрезается до `BERRY_MCP_RESULT_MAX_BYTES`.
 
-Команда stdio-сервера исполняется в песочнице: секреты передаются процессу через файл в `/run/berry` (режим 600) из stdin, процесс запускается от uid `BERRY_SANDBOX_MCP_UID` (по умолчанию 65534), отличного от uid кода агента, поэтому `/proc/<pid>/environ` и файл секретов агенту недоступны. В аргументах `docker exec` секретов нет.
+Команда stdio-сервера исполняется в песочнице: секреты передаются процессу через файл в `/run/berry` (режим 600) из stdin. Файл создаёт воркер, владелец файла — `BERRY_SANDBOX_MCP_UID` (по умолчанию 65534), процесс запускается от того же uid; менеджер песочницы MUST отказать в запуске stdio-сервера, если этот uid совпадает с uid кода агента (uid владельца каталога песочниц), поэтому `/proc/<pid>/environ` и файл секретов агенту недоступны. В аргументах `docker exec` секретов нет.
 
 ### D9. Саб-агенты: дочерние сессии
 
@@ -126,7 +128,7 @@ Payload — идентификаторы, имена, статусы, длите
 
 ### D11. События потока сессии
 
-Новые типы `agent_stream_events`: `tool_call_started`, `tool_call_completed`, `approval_requested`, `approval_resolved`, `subagent_started`, `subagent_completed`. Данные — идентификаторы, имя тулза, статус, длительность, длина результата; без аргументов, результатов и текста. Событие `turn_completed` дополняется числом вызовов тулзов и итераций. Курсор, срок хранения и очистка не меняются.
+Новые типы `agent_stream_events`: `tool_call_started`, `tool_call_completed`, `approval_requested`, `approval_resolved`, `subagent_started`, `subagent_completed`. Данные — идентификаторы, имя тулза, статус, длительность, длина результата; без аргументов, результатов и текста. Имена полей фиксированы: `tool_call_started` / `tool_call_completed` — `tool_call_id`, `turn_id`, `name`, `kind`, `status`, `iteration`, `duration_ms`, `result_length`, `error_code`; `approval_requested` / `approval_resolved` — `approval_id`, `tool_call_id`, `turn_id`, `tool_name`, `status`, `expires_at`, `decided_at`, `decided_by`, `comment` (комментарий решения — только в событии потока, не в event log); `subagent_started` / `subagent_completed` — `subagent_session_id`, `tool_call_id`, `turn_id`, `name`, `status`, `iterations`, `result_length`, `duration_ms`. Событие `turn_completed` дополняется числом вызовов тулзов и итераций. Курсор, срок хранения и очистка не меняются.
 
 ### D12. Наблюдаемость
 
@@ -143,7 +145,7 @@ Payload — идентификаторы, имена, статусы, длите
 - `GET /tools` — каталог с эффективным режимом: `{tools: [{name, description, kind, default_mode, mode, approval_mandatory, requires_sandbox}]}`; `PUT /tools/{tool_name}` — `{mode}` (400 для неизвестного тулза и для `allowed` при `approval_mandatory`).
 - `GET /approvals?status=pending&limit=50` — `{approvals: [{id, session_id, turn_id, tool_call_id, tool_name, arguments, status, requested_at, expires_at, decided_at, decided_by, comment}]}`; `POST /approvals/{id}/approve` и `POST /approvals/{id}/deny` — `{comment}` (409 при повторном решении).
 - `GET /repository` — `{configured, provider, url, default_branch, token_mask, updated_at}`; `PUT /repository` — `{url, default_branch, token}`; `DELETE /repository` — 204.
-- `GET /mcp-servers` — `{servers: [{id, name, transport, url, command, args, header_names, env_names, enabled, requires_approval, timeout_seconds, created_at, updated_at}]}`; `POST /mcp-servers`; `PATCH /mcp-servers/{id}` (секреты передаются объектом `headers` или `env` и заменяют набор целиком); `DELETE /mcp-servers/{id}` — 204; `POST /mcp-servers/{id}/check` — `{ok, tools: [{name, description}], error_code, message}`.
+- `GET /mcp-servers` — `{servers: [{id, name, transport, url, command, args, header_names, env_names, enabled, requires_approval, timeout_seconds, created_at, updated_at}]}`; `POST /mcp-servers`; `PATCH /mcp-servers/{id}` (объект `headers` или `env` заменяет набор секретов целиком, отсутствие объекта оставляет набор без изменений); `DELETE /mcp-servers/{id}` — 204; `POST /mcp-servers/{id}/check` — `{ok, tools: [{name, description}], error_code, message}`.
 - `GET /agent-sessions/{session_id}/tool-calls?limit=200` — `{tool_calls: [{id, turn_id, seq, iteration, name, kind, arguments, status, result, result_length, is_error, error_code, approval: {id, status, decided_by, decided_at, comment} | null, sandbox_run_id, subagent_session_id, mcp_server_id, started_at, finished_at, created_at}]}`; `GET /agent-sessions/{session_id}/sandbox` — последняя песочница сессии или `null`; `GET /pull-requests?limit=50` — `{pull_requests: [{id, session_id, turn_id, provider, repository, number, url, title, head_branch, base_branch, status, created_at}]}`.
 
 Список сессий проекта возвращает только сессии `kind = 'main'`. Значения секретов (токен репозитория, заголовки и переменные MCP) API не возвращает ни одной роли — только маску или имена.
@@ -158,12 +160,12 @@ Payload — идентификаторы, имена, статусы, длите
 
 - `backend/scripts/fake_provider.py` получает сценарий вызовов тулзов: блоки `<tool>имя {json}</tool>` в последнем сообщении пользователя исполняются по порядку (следующий вызов — по числу уже полученных результатов), после последнего возвращается текст.
 - `backend/scripts/fake_git_host.py` — минимальный API в формате GitHub (`GET /repos/{owner}/{repo}`, `POST /repos/{owner}/{repo}/pulls`, проверка `Authorization`).
-- Eval-набор дополняется сценариями вызова тулза и approval на фиктивном провайдере с фиктивным драйвером песочницы.
-- e2e: администратор настраивает локальный репозиторий и фиктивный git-хост, агент пишет файл, выполняет команду, коммитит и открывает PR; человек подтверждает approval; member не может подтвердить. В CI песочница работает на образе `alpine:3.20`.
+- Eval-набор дополняется сценариями вызова тулза, approval и вызова тулза фиктивного MCP-сервера на фиктивном провайдере с фиктивным драйвером песочницы.
+- e2e: администратор настраивает локальный репозиторий и фиктивный git-хост, агент пишет файл, выполняет команду, вызывает тулз фиктивного MCP-сервера, коммитит и открывает PR; человек подтверждает approval; member не может подтвердить. В CI песочница работает на образе `alpine:3.20`.
 
 ### D17. Уборка и восстановление
 
-Ход по-прежнему исполняется с `max_attempts = 1`: после потери lease он переходит в `failed` с `worker_interrupted`. Песочница, оставшаяся после падения воркера, убирается периодической задачей `sandbox.cleanup` (раз в час): контейнеры с меткой `berry.sandbox=true` и рабочие копии записей, чей ход завершён или старше `BERRY_SANDBOX_ORPHAN_HOURS` (6 ч), удаляются, запись переходит в `stopped` с кодом `orphaned`. Ветка песочницы остаётся в зеркале: коммиты не теряются и могут быть опубликованы позже.
+Ход по-прежнему исполняется с `max_attempts = 1`: после потери lease он переходит в `failed` с `worker_interrupted`. Песочница, оставшаяся после падения воркера, убирается периодической задачей `sandbox.cleanup` (раз в час): контейнеры с меткой `berry.sandbox=true` и рабочие копии записей, чей ход завершён или старше `BERRY_SANDBOX_ORPHAN_HOURS` (6 ч), удаляются, запись переходит в `stopped` с кодом `orphaned`. Ветка песочницы остаётся в зеркале: коммиты не теряются и могут быть опубликованы позже. Вызовы тулзов и запросы approval, оставшиеся открытыми после потери воркера, переводятся в `cancelled`.
 
 ### D18. Образ песочницы
 
@@ -208,8 +210,8 @@ backend/app/api/routes/       tools.py, approvals.py, repositories.py, mcp_serve
 - Доступ воркера к сокету Docker равносилен root на хосте -> воркер не исполняет код агента; код агента идёт в контейнере без сети и привилегий; риск зафиксирован в `docs/SECURITY.md`, альтернатива (rootless Docker, отдельный хост песочниц) — вне scope.
 - Уязвимость контейнерного рантайма -> `--cap-drop ALL`, `no-new-privileges`, лимиты ресурсов, отсутствие сети, секреты и git-метаданные вне записи.
 - Исчерпание ресурсов агентом -> лимиты памяти, CPU, процессов, таймауты команд и хода, обрезка вывода и результатов тулзов, лимит итераций.
-- Ожидание approval блокирует слот пула ходов -> срок ожидания ограничен, пул настраивается; выделенный пул для ожидающих ходов — возможное улучшение.
-- Шум approval при частых вызовах `shell_exec` и MCP -> администратор может перевести тулз в `allowed` для проекта; публикация и PR остаются обязательными.
+- Ожидание approval блокирует слот пула ходов -> срок ожидания ограничен и не превышает дедлайн хода, размер пула настраивается; выделенный пул для ожидающих ходов вынесен в Phase 8 (ROADMAP).
+- Шум approval при частых вызовах `shell_exec` и MCP -> режим обязателен и не отключается; шум снижается узкими тулзами (`fs_*`, `git_status`), лимитом итераций и сроком ожидания.
 - Недоступный MCP-сервер или Docker -> его тулзы не предлагаются, ход продолжается; ошибка песочницы возвращается модели как результат с ошибкой.
 - Большие результаты тулзов раздувают контекст -> обрезка результата и оценка контекста с вызовами тулзов, сжатие истории сохраняет порядок.
 - Таблицы вызовов и approval растут без удержания -> срок хранения пересматривается в Phase 8.
@@ -227,3 +229,16 @@ backend/app/api/routes/       tools.py, approvals.py, repositories.py, mcp_serve
 - Срок хранения `agent_tool_calls` и `tool_approvals` (Phase 8).
 - Синхронизация статуса PR и поддержка git-провайдеров кроме GitHub (Phase 6).
 - Образы песочницы под стек проекта и образ тестировщика для ролей (Phase 4-5).
+
+## Изменения после ревью
+
+Независимое ревью артефактов change выявило расхождения; решения зафиксированы в D2–D5, D8, D11, D14, D16, D17:
+
+- Обязательный approval: `shell_exec` и тулзы всех MCP-серверов всегда требуют человека (решение владельца продукта); `allowed` для них отклоняется.
+- Срок approval ограничен дедлайном хода, поэтому `approval_timeout` достижим; ожидающий запрос при любом другом завершении хода переводится в `cancelled`.
+- Контейнер песочницы получает метки `berry.sandbox=true` и `berry.run_id`, по которым работает уборка.
+- Результаты тулзов проходят редакцию секретов; адрес репозитория со встроенными креденшелами отклоняется.
+- Файл секретов stdio-сервера принадлежит `BERRY_SANDBOX_MCP_UID`; совпадение этого uid с uid кода агента запрещает запуск.
+- Открытые вызовы и запросы approval при завершении хода переводятся в `cancelled`.
+- Области personal access token: добавлена `repositories:read`, соответствие «действие → область» зафиксировано в `docs/ACCESS.md`.
+- Дельта `agent-runtime` дополнена MODIFIED-блоками для сообщений сессии, отмены хода, fallback-цепочки, модели и попыток хода, событий потока и ограничений времени.

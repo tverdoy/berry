@@ -37,7 +37,7 @@ System MUST разрешать чтение настроек репозитор�
 - **THEN** ответ содержит маску токена и имена секретов без их значений
 
 ### Requirement: Области personal access token для тулзов
-System MUST требовать область personal access token для каждого действия над тулзами, approval, репозиторием проекта и MCP-серверами: `tools:read`, `tools:write`, `approvals:read`, `approvals:write`, `repositories:write`, `mcp:read`, `mcp:write`; запрос без нужной области MUST отклоняться с событием отказа в доступе.
+System MUST требовать область personal access token для каждого действия над тулзами, approval, репозиторием проекта и MCP-серверами: `tools:read`, `tools:write`, `approvals:read`, `approvals:write`, `repositories:read`, `repositories:write`, `mcp:read`, `mcp:write`; запрос без нужной области MUST отклоняться с событием отказа в доступе.
 
 #### Scenario: Токен без области решения
 - **WHEN** запрос с personal access token без области `approvals:write` подтверждает запрос approval
@@ -46,3 +46,7 @@ System MUST требовать область personal access token для ка�
 #### Scenario: Токен с областью чтения
 - **WHEN** запрос с personal access token с областью `mcp:read` читает список MCP-серверов проекта
 - **THEN** запрос выполняется
+
+#### Scenario: Токен читает настройки репозитория
+- **WHEN** запрос с personal access token с областью `repositories:read` читает настройки репозитория проекта
+- **THEN** запрос выполняется, а ответ содержит только маску токена
