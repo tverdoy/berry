@@ -109,17 +109,23 @@
   сценарий из `docs/TOOLS.md` воспроизведён.
 - Форма репозитория на поверхности тулзов не показывается до ответа сервера и не теряет ввод
   при перезагрузке настроек; покрыто двумя e2e-тестами в `frontend/e2e/tools.spec.ts`.
+- PR #8 смержен в `trunk`. Change `office-tools-sandbox` архивирован в
+  `openspec/changes/archive/2026-12-06-office-tools-sandbox/`; дельта-спеки синхронизированы в
+  главные: созданы `openspec/specs/{tool-registry,tool-approvals,sandbox,git-delivery,mcp,subagents}/spec.md`,
+  дополнены `agent-runtime`, `agent-chat`, `model-providers` и `identity-access`;
+  `openspec validate --specs --strict` проходит (12 спек). Ветка `chore/archive-office-tools-sandbox`.
 
 ## В работе
 
-- Phase 3 (tools & sandbox): ревью человека, зелёный CI и архивация change.
+- Phase 4 (office core): change по `docs/ROADMAP.md` — board и задачи, роли, handoff, вопросы,
+  апрувы, артефакты, уведомления, split-screen оболочка и surface-протокол.
+- Мердж ветки `chore/archive-office-tools-sandbox` в `trunk`.
 
 ## Дальше
 
-1. Ревью человека по Phase 3 и зелёный CI.
-2. Архивировать change `office-tools-sandbox`.
-3. Создать change для Phase 4 (office core) по `docs/ROADMAP.md`.
-4. Держать `AGENTS.md` и `memory-bank/` в синхроте с реальным состоянием репо.
+1. Смержить ветку `chore/archive-office-tools-sandbox` в `trunk`.
+2. Создать change для Phase 4 (office core) по `docs/ROADMAP.md`.
+3. Держать `AGENTS.md` и `memory-bank/` в синхроте с реальным состоянием репо.
 
 ## Известные ограничения
 
