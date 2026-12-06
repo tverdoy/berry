@@ -8,12 +8,18 @@
 должно зависеть от порядка сборки модулей. Спека `subagent_spawn` переиспользуется
 из `app.tools.builtin.subagent` — она там и живёт (D9).
 
+Каталог включает тулзы офиса: задачи, handoff, вопросы, приёмку, артефакты и
+поверхности (D7). Они работают с состоянием проекта, а не с рабочей копией, поэтому
+песочница им не нужна, режим по умолчанию — `allowed`, а человек подтверждает
+результат отдельно — решениями офиса.
+
 Во всех схемах параметров `additionalProperties` выключен: лишний аргумент не
 проходит схему и даёт модели ошибку `invalid_arguments` (D3).
 """
 
 from __future__ import annotations
 
+from app.office.contracts import ARTIFACT_KINDS
 from app.tools.builtin.subagent import SUBAGENT_SPEC
 from app.tools.contracts import (
     TOOL_KIND_BUILTIN,
@@ -270,7 +276,245 @@ GIT_OPEN_PR_SPEC = ToolSpec(
     requires_sandbox=True,
 )
 
-# Все встроенные тулзы каталога: файловые, команда, git и порождение саб-агента.
+# Тулзы офиса: задачи, комментарии, handoff, вопросы, приёмка, артефакты и
+# поверхности (D7). Они работают с состоянием проекта, а не с рабочей копией:
+# песочница им не нужна, режим по умолчанию — `allowed`.
+TASK_CREATE_SPEC = ToolSpec(
+    name="task_create",
+    description="Создать задачу проекта.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "title": {
+                "type": "string",
+                "description": "Название задачи; не может быть пустым.",
+            },
+            "description": {
+                "type": "string",
+                "description": "Описание задачи: что нужно сделать.",
+            },
+        },
+        "required": ["title"],
+        "additionalProperties": False,
+    },
+    kind=TOOL_KIND_BUILTIN,
+    default_mode=TOOL_MODE_ALLOWED,
+    approval_mandatory=False,
+    requires_sandbox=False,
+)
+
+TASK_COMMENT_SPEC = ToolSpec(
+    name="task_comment",
+    description="Добавить комментарий к задаче.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "task_id": {
+                "type": "string",
+                "description": (
+                    "Идентификатор задачи; в ходе шага берётся из шага, вне шага"
+                    " аргумент обязателен."
+                ),
+            },
+            "content": {
+                "type": "string",
+                "description": "Текст комментария.",
+            },
+        },
+        "required": ["content"],
+        "additionalProperties": False,
+    },
+    kind=TOOL_KIND_BUILTIN,
+    default_mode=TOOL_MODE_ALLOWED,
+    approval_mandatory=False,
+    requires_sandbox=False,
+)
+
+# Handoff передаёт задачу другой роли: один handoff на шаг, payload проверяется
+# по контракту роли-получателя (D7).
+HANDOFF_SPEC = ToolSpec(
+    name="handoff",
+    description="Передать задачу другой роли офиса.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "to_role": {
+                "type": "string",
+                "description": "Ключ роли-получателя: например, `team_lead`.",
+            },
+            "payload": {
+                "type": "object",
+                "description": ("Данные для роли-получателя; проверяются по контракту роли."),
+            },
+            "summary": {
+                "type": "string",
+                "description": "Краткое описание передачи.",
+            },
+            "task_id": {
+                "type": "string",
+                "description": (
+                    "Идентификатор задачи; в ходе шага берётся из шага, в основной"
+                    " сессии проекта аргумент обязателен."
+                ),
+            },
+        },
+        "required": ["to_role"],
+        "additionalProperties": False,
+    },
+    kind=TOOL_KIND_BUILTIN,
+    default_mode=TOOL_MODE_ALLOWED,
+    approval_mandatory=False,
+    requires_sandbox=False,
+)
+
+# Вопрос и приёмка ждут человека внутри хода: ход не продолжается до ответа
+# (D5, D7).
+ASK_HUMAN_SPEC = ToolSpec(
+    name="ask_human",
+    description="Задать вопрос человеку и дождаться ответа.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "question": {
+                "type": "string",
+                "description": "Текст вопроса; не может быть пустым.",
+            },
+            "context": {
+                "type": "string",
+                "description": "Контекст вопроса: что сделано и что нужно решить.",
+            },
+        },
+        "required": ["question"],
+        "additionalProperties": False,
+    },
+    kind=TOOL_KIND_BUILTIN,
+    default_mode=TOOL_MODE_ALLOWED,
+    approval_mandatory=False,
+    requires_sandbox=False,
+)
+
+REQUEST_ACCEPTANCE_SPEC = ToolSpec(
+    name="request_acceptance",
+    description="Запросить у человека приёмку результата задачи.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "summary": {
+                "type": "string",
+                "description": "Описание результата, который предлагается принять.",
+            },
+        },
+        "required": ["summary"],
+        "additionalProperties": False,
+    },
+    kind=TOOL_KIND_BUILTIN,
+    default_mode=TOOL_MODE_ALLOWED,
+    approval_mandatory=False,
+    requires_sandbox=False,
+)
+
+ARTIFACT_CREATE_SPEC = ToolSpec(
+    name="artifact_create",
+    description="Создать артефакт задачи: спецификацию, отчёт, diff или ссылку.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "kind": {
+                "type": "string",
+                "enum": list(ARTIFACT_KINDS),
+                "description": "Вид артефакта.",
+            },
+            "title": {
+                "type": "string",
+                "description": "Название артефакта.",
+            },
+            "content": {
+                "type": "string",
+                "description": "Содержимое артефакта.",
+            },
+            "url": {
+                "type": "string",
+                "description": "Адрес артефакта.",
+            },
+            "metadata": {
+                "type": "object",
+                "description": "Метаданные артефакта.",
+            },
+            "task_id": {
+                "type": "string",
+                "description": (
+                    "Идентификатор задачи; в ходе шага берётся из шага, вне шага"
+                    " аргумент обязателен."
+                ),
+            },
+        },
+        "required": ["kind", "title"],
+        "additionalProperties": False,
+    },
+    kind=TOOL_KIND_BUILTIN,
+    default_mode=TOOL_MODE_ALLOWED,
+    approval_mandatory=False,
+    requires_sandbox=False,
+)
+
+ARTIFACT_LIST_SPEC = ToolSpec(
+    name="artifact_list",
+    description="Перечислить артефакты задачи.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "task_id": {
+                "type": "string",
+                "description": (
+                    "Идентификатор задачи; в ходе шага берётся из шага, вне шага"
+                    " аргумент обязателен."
+                ),
+            },
+        },
+        "additionalProperties": False,
+    },
+    kind=TOOL_KIND_BUILTIN,
+    default_mode=TOOL_MODE_ALLOWED,
+    approval_mandatory=False,
+    requires_sandbox=False,
+)
+
+# Поверхность открывается без перезагрузки страницы: событие потока несёт
+# deep-link. Неизвестная поверхность — ошибка `invalid_surface`, поэтому вид
+# поверхности не ограничен перечислением в схеме (D14).
+OPEN_SURFACE_SPEC = ToolSpec(
+    name="open_surface",
+    description="Открыть поверхность проекта в правой панели.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "surface": {
+                "type": "string",
+                "description": "Вид поверхности: `task`, `board` или `tools`.",
+            },
+            "params": {
+                "type": "object",
+                "description": "Параметры поверхности.",
+                "properties": {
+                    "task_id": {
+                        "type": "string",
+                        "description": "Идентификатор задачи для поверхности `task`.",
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+        "required": ["surface"],
+        "additionalProperties": False,
+    },
+    kind=TOOL_KIND_BUILTIN,
+    default_mode=TOOL_MODE_ALLOWED,
+    approval_mandatory=False,
+    requires_sandbox=False,
+)
+
+# Все встроенные тулзы каталога: файловые, команда, git, порождение саб-агента
+# и тулзы офиса.
 # Тулзы MCP-серверов в каталоге нет: их описания приходят от серверов (D8).
 BUILTIN_SPECS: tuple[ToolSpec, ...] = (
     FS_READ_SPEC,
@@ -285,4 +529,12 @@ BUILTIN_SPECS: tuple[ToolSpec, ...] = (
     GIT_PUSH_SPEC,
     GIT_OPEN_PR_SPEC,
     SUBAGENT_SPEC,
+    TASK_CREATE_SPEC,
+    TASK_COMMENT_SPEC,
+    HANDOFF_SPEC,
+    ASK_HUMAN_SPEC,
+    REQUEST_ACCEPTANCE_SPEC,
+    ARTIFACT_CREATE_SPEC,
+    ARTIFACT_LIST_SPEC,
+    OPEN_SURFACE_SPEC,
 )

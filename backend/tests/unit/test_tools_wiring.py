@@ -5,19 +5,28 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from app.office.roles import OFFICE_TOOL_NAMES
 from app.tools.catalog import BUILTIN_SPECS
 from app.tools.contracts import ToolBinding, ToolRunContext, ToolServices, ToolSpec
 from app.tools.wiring import _TurnMcp, _TurnSandbox, builtin_tools
 
 
 def test_builtin_tools_cover_catalog() -> None:
-    """У каждого тулза каталога есть реализация с той же спецификацией (D3)."""
+    """У каждого тулза каталога есть реализация с той же спецификацией (D3).
+
+    Тулзы офиса добавлены в каталог задачей 2.3 change `office-core`, а их реализации
+    подключаются задачами 3.4, 5.2, 6.1, 7.1 и 8.3. До тех пор у них нет исполнителя,
+    поэтому без реализации допускаются только тулзы офиса; после задачи 8.3 проверка
+    возвращается к полному равенству состава.
+    """
 
     tools = builtin_tools()
+    catalog = {spec.name: spec for spec in BUILTIN_SPECS}
 
-    assert set(tools) == {spec.name for spec in BUILTIN_SPECS}
-    for spec in BUILTIN_SPECS:
-        assert tools[spec.name].spec is spec
+    assert set(tools) - OFFICE_TOOL_NAMES == set(catalog) - OFFICE_TOOL_NAMES
+    assert set(catalog) - set(tools) <= OFFICE_TOOL_NAMES
+    for name, tool in tools.items():
+        assert tool.spec is catalog[name]
 
 
 class _RecordingSandbox:
