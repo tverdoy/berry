@@ -1,0 +1,36 @@
+/*
+ * Оболочка проекта: две панели — ассистент слева, поверхность справа (D14).
+ * Значения берутся из токенов дизайн-системы (frontend/src/design/tokens.css).
+ */
+
+.office-layout {
+  display: grid;
+  grid-template-columns: minmax(18rem, 24rem) minmax(0, 1fr);
+  gap: var(--space-5);
+  align-items: start;
+  padding: var(--space-5);
+}
+
+.office-layout__assistant,
+.office-layout__surface {
+  min-width: 0;
+}
+
+/* Панель ассистента: страница чата без отступов и ширины обычной страницы. */
+.office-layout__assistant .page {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  gap: var(--space-4);
+}
+
+/* В узкой панели список сессий идёт над перепиской. */
+.office-layout__assistant .assistant {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (max-width: 64rem) {
+  .office-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

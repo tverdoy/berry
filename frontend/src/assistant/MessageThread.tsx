@@ -2,9 +2,13 @@ import { Fragment, useLayoutEffect, useRef } from 'react';
 
 import type { AgentMessage, AgentUsage } from '../api/types';
 import { formatCost, formatDateTime, formatTokens } from '../app/format';
+import { AcceptanceCard } from './AcceptanceCard';
 import { ApprovalCard } from './ApprovalCard';
+import { QuestionCard } from './QuestionCard';
 import { SubagentBlock } from './SubagentBlock';
+import { SurfaceLinkCard } from './SurfaceLinkCard';
 import { ToolCallBlock } from './ToolCallBlock';
+import type { AcceptanceView, QuestionView, SurfaceLinkView } from './office-views';
 import type { TurnOutcome } from './use-agent-chat';
 import type { ApprovalView, SubagentView, ToolCallView } from './views';
 
@@ -21,8 +25,24 @@ export interface MessageThreadProps {
   approvals: ApprovalView[];
   /** Саб-агенты: блоки порождения и итога. */
   subagents: SubagentView[];
+  /** Ожидающие вопросы проекта: карточки с ответом (D5). */
+  questions: QuestionView[];
+  /** Ожидающие приёмки задач проекта: карточки с решением (D6). */
+  acceptances: AcceptanceView[];
+  /** Ссылки на поверхности из событий потока `surface_open` (D14). */
+  surfaceLinks: SurfaceLinkView[];
   /** Право решения по подтверждению: owner и admin. */
   canDecide: boolean;
+  /** Право ответа на вопрос роли (D12). */
+  canAnswerQuestions: boolean;
+  /** Ответы, отправленные вручную: ждём события потока. */
+  submittedAnswers: Set<string>;
+  /** Вопрос, на который сейчас отправляется ответ. */
+  busyQuestionId: string | null;
+  /** Решения по приёмке, отправленные вручную. */
+  submittedAcceptances: Map<string, 'approve' | 'deny'>;
+  /** Приёмка, по которой сейчас отправляется решение. */
+  busyAcceptanceId: string | null;
   /** Решения, отправленные вручную: ждём события потока. */
   submittedDecisions: Map<string, 'approve' | 'deny'>;
   /** Решение, которое сейчас отправляется. */
@@ -31,6 +51,14 @@ export interface MessageThreadProps {
   loadingHistory: boolean;
   onLoadOlder: () => void;
   onDecide: (approvalId: string, decision: 'approve' | 'deny', comment: string) => Promise<void>;
+  /** Ответ на вопрос роли. */
+  onAnswer: (questionId: string, answer: string) => Promise<void>;
+  /** Решение по приёмке задачи. */
+  onDecideAcceptance: (
+    approvalId: string,
+    decision: 'approve' | 'deny',
+    comment: string,
+  ) => Promise<void>;
   onExpandToolCall: (id: string) => void;
 }
 
@@ -49,7 +77,10 @@ type ThreadItem =
   | { kind: 'message'; key: string; seq: number; message: AgentMessage }
   | { kind: 'tool'; key: string; seq: number; call: ToolCallView }
   | { kind: 'approval'; key: string; seq: number; approval: ApprovalView }
-  | { kind: 'subagent'; key: string; seq: number; subagent: SubagentView };
+  | { kind: 'subagent'; key: string; seq: number; subagent: SubagentView }
+  | { kind: 'question'; key: string; seq: number; question: QuestionView }
+  | { kind: 'acceptance'; key: string; seq: number; acceptance: AcceptanceView }
+  | { kind: 'surface'; key: string; seq: number; link: SurfaceLinkView };
 
 /** Переписка сессии: сообщения по порядку добавления, отметки сжатия и живой вывод. */
 export function MessageThread({
@@ -61,13 +92,23 @@ export function MessageThread({
   toolCalls,
   approvals,
   subagents,
+  questions,
+  acceptances,
+  surfaceLinks,
   canDecide,
+  canAnswerQuestions,
   submittedDecisions,
   busyDecisionId,
+  submittedAnswers,
+  busyQuestionId,
+  submittedAcceptances,
+  busyAcceptanceId,
   hasMoreHistory,
   loadingHistory,
   onLoadOlder,
   onDecide,
+  onAnswer,
+  onDecideAcceptance,
   onExpandToolCall,
 }: MessageThreadProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -91,7 +132,7 @@ export function MessageThread({
     if (atBottomRef.current) {
       element.scrollTop = element.scrollHeight;
     }
-  }, [messages, toolCalls, approvals, subagents]);
+  }, [messages, toolCalls, approvals, subagents, questions, acceptances, surfaceLinks]);
 
   const handleScroll = () => {
     const element = scrollRef.current;
@@ -107,7 +148,15 @@ export function MessageThread({
   };
 
   const isEmpty = ready && messages.length === 0 && !streaming && toolCalls.length === 0;
-  const timeline = buildTimeline(messages, toolCalls, approvals, subagents);
+  const timeline = buildTimeline(
+    messages,
+    toolCalls,
+    approvals,
+    subagents,
+    questions,
+    acceptances,
+    surfaceLinks,
+  );
 
   return (
     <div
@@ -155,6 +204,37 @@ export function MessageThread({
         }
         if (item.kind === 'subagent') {
           return <SubagentBlock key={item.key} subagent={item.subagent} />;
+        }
+        if (item.kind === 'question') {
+          return (
+            <QuestionCard
+              key={item.key}
+              question={item.question}
+              canAnswer={canAnswerQuestions}
+              submitted={
+                item.question.status === 'pending' && submittedAnswers.has(item.question.id)
+              }
+              busy={busyQuestionId === item.question.id}
+              onAnswer={onAnswer}
+            />
+          );
+        }
+        if (item.kind === 'acceptance') {
+          return (
+            <AcceptanceCard
+              key={item.key}
+              acceptance={item.acceptance}
+              canDecide={canDecide}
+              submitted={
+                item.acceptance.status === 'pending' && submittedAcceptances.has(item.acceptance.id)
+              }
+              busy={busyAcceptanceId === item.acceptance.id}
+              onDecide={onDecideAcceptance}
+            />
+          );
+        }
+        if (item.kind === 'surface') {
+          return <SurfaceLinkCard key={item.key} link={item.link} />;
         }
 
         const message = item.message;
@@ -230,6 +310,9 @@ function buildTimeline(
   toolCalls: ToolCallView[],
   approvals: ApprovalView[],
   subagents: SubagentView[],
+  questions: QuestionView[],
+  acceptances: AcceptanceView[],
+  surfaceLinks: SurfaceLinkView[],
 ): ThreadItem[] {
   const items: ThreadItem[] = [];
   const linkedApprovals = new Set<string>();
@@ -296,7 +379,45 @@ function buildTimeline(
     }
   }
 
-  return items.sort((left, right) => left.seq - right.seq);
+  // Ожидающие вопросы и приёмки проекта ждут человека: они идут после переписки.
+  for (const question of questions) {
+    items.push({
+      kind: 'question',
+      key: 'question-' + question.id,
+      seq: Number.MAX_SAFE_INTEGER,
+      question,
+    });
+  }
+
+  for (const acceptance of acceptances) {
+    items.push({
+      kind: 'acceptance',
+      key: 'acceptance-' + acceptance.id,
+      seq: Number.MAX_SAFE_INTEGER,
+      acceptance,
+    });
+  }
+
+  // Ссылки на поверхности приходят событиями потока: порядок — по времени события.
+  for (const link of surfaceLinks) {
+    items.push({
+      kind: 'surface',
+      key: 'surface-' + link.key,
+      seq: Number.MAX_SAFE_INTEGER,
+      link,
+    });
+  }
+
+  // Стабильный порядок карточек без номера: вопросы, приёмки, ссылки.
+  return items
+    .map((item, index) => ({ item, index }))
+    .sort((left, right) => {
+      if (left.item.seq !== right.item.seq) {
+        return left.item.seq - right.item.seq;
+      }
+      return left.index - right.index;
+    })
+    .map(({ item }) => item);
 }
 
 /** Итог успешного хода: число вызовов тулзов и итераций из события потока. */

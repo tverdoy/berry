@@ -5,6 +5,7 @@ import { errorMessage } from '../api/client';
 import type { AgentSession, AgentSessionTotals, SandboxRun } from '../api/types';
 import { formatCost, formatDateTime, formatTokens } from '../app/format';
 import {
+  canAnswerQuestions,
   canDecideApprovals,
   canReadAgentSessions,
   canWriteAgentSessions,
@@ -35,6 +36,8 @@ export function AssistantPage() {
   const canWrite = canWriteAgentSessions(role);
   // Решение по подтверждению доступно owner и admin (D13).
   const canDecide = canDecideApprovals(role);
+  // Ответ на вопрос роли: owner, admin и member (D12).
+  const canAnswer = canAnswerQuestions(role);
 
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -48,7 +51,11 @@ export function AssistantPage() {
       return;
     }
     try {
-      const items = await fetchSessions(workspaceId, projectId);
+      let items = await fetchSessions(workspaceId, projectId);
+      if (items.length === 0 && canWrite) {
+        // Основной сессии проекта ещё нет: панель создаёт её сама (D14).
+        items = [await createSession(workspaceId, projectId)];
+      }
       setSessions(items);
       setSessionsError(null);
       setSelectedId((current) => {
@@ -60,7 +67,7 @@ export function AssistantPage() {
     } catch (cause) {
       setSessionsError(errorMessage(cause));
     }
-  }, [workspaceId, projectId]);
+  }, [workspaceId, projectId, canWrite]);
 
   useEffect(() => {
     void loadSessions();
@@ -95,11 +102,11 @@ export function AssistantPage() {
     <div className="page assistant-page">
       <header className="page__header">
         <div className="page__title-row">
-          <h1>Чат агента</h1>
+          <h1>Ассистент проекта</h1>
           {role ? <Badge variant="accent">{role}</Badge> : null}
         </div>
         <p className="page__subtitle">
-          Сессии агента в проекте: переписка, поток ответа, модель, токены и стоимость.
+          Основная сессия проекта: переписка, вопросы, приёмка и ссылки на поверхности.
         </p>
       </header>
 
@@ -189,13 +196,23 @@ export function AssistantPage() {
             toolCalls={chat.toolCalls}
             approvals={chat.approvals}
             subagents={chat.subagents}
+            questions={chat.questions}
+            acceptances={chat.acceptances}
+            surfaceLinks={chat.surfaceLinks}
             canDecide={canDecide}
+            canAnswerQuestions={canAnswer}
             submittedDecisions={chat.submittedDecisions}
             busyDecisionId={chat.busyDecisionId}
+            submittedAnswers={chat.submittedAnswers}
+            busyQuestionId={chat.busyQuestionId}
+            submittedAcceptances={chat.submittedAcceptances}
+            busyAcceptanceId={chat.busyAcceptanceId}
             hasMoreHistory={chat.hasMoreHistory}
             loadingHistory={chat.loadingHistory}
             onLoadOlder={() => void chat.loadOlder()}
             onDecide={chat.decide}
+            onAnswer={chat.answer}
+            onDecideAcceptance={chat.decideAcceptance}
             onExpandToolCall={chat.expandToolCall}
           />
 

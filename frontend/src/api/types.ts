@@ -114,6 +114,14 @@ export const TOKEN_SCOPES = [
   'projects:write',
   'tasks:write',
   'events:read',
+  // Phase 4: задачи, вопросы, роли, артефакты и уведомления офиса (D12).
+  'tasks:read',
+  'questions:read',
+  'questions:write',
+  'roles:read',
+  'artifacts:read',
+  'notifications:read',
+  'notifications:write',
   // Phase 3: тулзы, подтверждения, репозиторий и MCP (D13).
   'tools:read',
   'tools:write',
@@ -159,7 +167,11 @@ export type AgentStreamEventType =
   | 'approval_requested'
   | 'approval_resolved'
   | 'subagent_started'
-  | 'subagent_completed';
+  | 'subagent_completed'
+  // Phase 4: вопрос человеку, ответ на него и открытие поверхности (D5, D14).
+  | 'question_asked'
+  | 'question_answered'
+  | 'surface_open';
 export type AgentUsagePurpose = 'turn' | 'compaction';
 
 export interface AgentSession {
@@ -296,7 +308,8 @@ export interface ProviderModel {
   updated_at: string;
 }
 
-export type AssignmentScope = 'workspace' | 'project';
+/** Область назначения цепочки моделей: workspace, проект или роль проекта (D8). */
+export type AssignmentScope = 'workspace' | 'project' | 'role';
 
 export interface ModelAssignment {
   scope: AssignmentScope;
@@ -525,4 +538,370 @@ export const APPROVAL_STATUS_LABELS: Record<ApprovalStatus, string> = {
   denied: 'отклонён',
   expired: 'истёк',
   cancelled: 'отменён',
+};
+/* Phase 4: офис — задачи, шаги, handoff, вопросы, подтверждения, артефакты, роли,
+   уведомления и поверхности (D13, D14). */
+
+/** Статус задачи на доске. */
+export type TaskStatus =
+  | 'new'
+  | 'in_progress'
+  | 'blocked_on_human'
+  | 'awaiting_acceptance'
+  | 'blocked'
+  | 'done'
+  | 'cancelled';
+
+export const TASK_STATUSES: readonly TaskStatus[] = [
+  'new',
+  'in_progress',
+  'blocked_on_human',
+  'awaiting_acceptance',
+  'blocked',
+  'done',
+  'cancelled',
+] as const;
+
+/** Итоговые статусы задачи: из них переход запрещён. */
+export const TASK_FINAL_STATUSES: readonly TaskStatus[] = ['done', 'cancelled'] as const;
+
+/** Статус шага задачи. */
+export type StepStatus =
+  'queued' | 'running' | 'waiting_human' | 'succeeded' | 'failed' | 'cancelled';
+
+export const STEP_STATUSES: readonly StepStatus[] = [
+  'queued',
+  'running',
+  'waiting_human',
+  'succeeded',
+  'failed',
+  'cancelled',
+] as const;
+
+/** Активный шаг: у задачи не больше одного такого шага (D3). */
+export const STEP_ACTIVE_STATUSES: readonly StepStatus[] = [
+  'queued',
+  'running',
+  'waiting_human',
+] as const;
+
+/** Источник шага: передача от роли или запуск человеком. */
+export type StepSource = 'agent' | 'human';
+
+export interface Task {
+  id: string;
+  workspace_id: string;
+  project_id: string;
+  title: string;
+  description: string;
+  status: TaskStatus;
+  current_role: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Активный шаг задачи в списке доски. */
+export interface ActiveStep {
+  id: string;
+  seq: number;
+  role_key: string;
+  status: StepStatus;
+}
+
+/** Задача в списке доски. */
+export interface TaskSummary {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  current_role: string | null;
+  active_step: ActiveStep | null;
+  updated_at: string;
+}
+
+/** Шаг задачи: роль, сессия, ход, входной payload и итог. */
+export interface TaskStep {
+  id: string;
+  seq: number;
+  role_key: string;
+  status: StepStatus;
+  source: StepSource;
+  from_role: string | null;
+  session_id: string | null;
+  turn_id: string | null;
+  input_payload: Record<string, unknown>;
+  error_code: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+}
+
+/** Передача задачи между ролями. */
+export interface Handoff {
+  from_step_id: string | null;
+  from_role: string;
+  to_step_id: string;
+  to_role: string;
+  created_at: string;
+}
+
+/** Статус вопроса человеку. */
+export type QuestionStatus = 'pending' | 'answered' | 'expired' | 'cancelled';
+
+export const QUESTION_STATUSES: readonly QuestionStatus[] = [
+  'pending',
+  'answered',
+  'expired',
+  'cancelled',
+] as const;
+
+/** Вопрос роли человеку в карточке задачи. */
+export interface Question {
+  id: string;
+  status: QuestionStatus;
+  question: string;
+  context: string | null;
+  answer: string | null;
+  answered_by: string | null;
+  asked_at: string;
+  expires_at: string;
+  answered_at: string | null;
+}
+
+/** Вопрос в списке проекта: с задачей и шагом (D13). */
+export interface ProjectQuestion extends Question {
+  task_id: string;
+  step_id: string | null;
+}
+
+export interface QuestionList {
+  questions: ProjectQuestion[];
+}
+
+/** Вид подтверждения: вызов тулза или приёмка задачи (D6). */
+export type ApprovalKind = 'tool_call' | 'task_acceptance';
+
+export const APPROVAL_KINDS: readonly ApprovalKind[] = ['tool_call', 'task_acceptance'] as const;
+
+/** Подтверждение в карточке задачи. */
+export interface Approval {
+  id: string;
+  kind: ApprovalKind;
+  status: ApprovalStatus;
+  tool_name: string | null;
+  summary: string | null;
+  task_id: string | null;
+  step_id: string | null;
+  requested_at: string;
+  expires_at: string;
+  decided_at: string | null;
+  decided_by: string | null;
+  comment: string | null;
+}
+
+/** Подтверждение в общей очереди: поля вида зависят от kind (D6, D13). */
+export interface ApprovalQueueItem extends Approval {
+  project_id: string;
+  session_id: string;
+  turn_id: string;
+  tool_call_id: string | null;
+  arguments: Record<string, unknown> | string | null;
+}
+
+export interface ApprovalQueue {
+  approvals: ApprovalQueueItem[];
+}
+
+/** Вид артефакта задачи (D9). */
+export type ArtifactKind = 'spec' | 'report' | 'diff' | 'pull_request' | 'link' | 'file';
+
+export const ARTIFACT_KINDS: readonly ArtifactKind[] = [
+  'spec',
+  'report',
+  'diff',
+  'pull_request',
+  'link',
+  'file',
+] as const;
+
+export interface Artifact {
+  id: string;
+  kind: ArtifactKind;
+  title: string;
+  content: string | null;
+  url: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface ArtifactList {
+  artifacts: Artifact[];
+}
+
+export interface TaskComment {
+  id: string;
+  author_id: string | null;
+  content: string;
+  created_at: string;
+}
+
+/** Запись таймлайна карточки: вид записи, идентификатор и время. */
+export interface TimelineEntry {
+  kind: string;
+  id: string;
+  created_at: string;
+}
+
+export interface TaskCard {
+  task: Task;
+  steps: TaskStep[];
+  handoffs: Handoff[];
+  questions: Question[];
+  approvals: Approval[];
+  artifacts: Artifact[];
+  comments: TaskComment[];
+  timeline: TimelineEntry[];
+}
+
+/** Роль каталога офиса с эффективной цепочкой моделей (D2, D8). */
+export interface RoleCatalogItem {
+  role_key: string;
+  name: string;
+  purpose: string;
+  instructions: string;
+  tool_names: string[];
+  allow_mcp: boolean;
+  handoff_targets: string[];
+  can_request_acceptance: boolean;
+  effective_model_ids: string[];
+  effective_scope: string | null;
+}
+
+/** Назначение цепочки моделей на роль проекта. */
+export interface RoleAssignment {
+  scope: AssignmentScope;
+  role_key: string;
+  project_id: string;
+  model_ids: string[];
+  effective_model_ids: string[];
+  effective_scope: string | null;
+}
+
+/** Вид уведомления участнику (D10). */
+export type NotificationKind =
+  'question_asked' | 'acceptance_requested' | 'task_blocked' | 'task_done';
+
+export interface Notification {
+  id: string;
+  kind: NotificationKind;
+  task_id: string | null;
+  created_at: string;
+  read_at: string | null;
+}
+
+export interface NotificationList {
+  notifications: Notification[];
+}
+
+export interface UnreadCount {
+  unread_count: number;
+}
+
+export interface ReadAllResult {
+  marked: number;
+}
+
+/** Поверхности проекта: доска, задача и тулзы (D14). */
+export type SurfaceKind = 'board' | 'task' | 'tools';
+
+export const SURFACE_KINDS: readonly SurfaceKind[] = ['board', 'task', 'tools'] as const;
+
+/** Данные события потока surface_open: поверхность проекта и её адрес (D14). */
+export interface SurfaceOpenData {
+  surface: SurfaceKind;
+  path: string;
+  /** Параметры deep-link: `task_id` для поверхности задачи. */
+  params?: { task_id?: string } | null;
+}
+
+/** Данные события потока question_asked: вопрос человеку и срок ожидания (D5). */
+export interface QuestionAskedData {
+  question_id: string;
+  task_id: string;
+  step_id: string | null;
+  question: string;
+  context: string | null;
+  expires_at: string;
+}
+
+/** Данные события потока question_answered: статус вопроса и ответ (D5). */
+export interface QuestionAnsweredData {
+  question_id: string;
+  task_id: string;
+  status: QuestionStatus;
+  answer: string | null;
+  answered_by: string | null;
+  answered_at: string | null;
+}
+
+/** Данные события потока approval_requested: запрос подтверждения (D6). */
+export interface ApprovalRequestedData {
+  approval_id: string;
+  kind: ApprovalKind;
+  tool_call_id: string | null;
+  turn_id: string;
+  tool_name: string | null;
+  summary: string | null;
+  status: ApprovalStatus;
+  expires_at: string;
+}
+
+/** Данные события потока approval_resolved: решение по подтверждению (D6). */
+export interface ApprovalResolvedData {
+  approval_id: string;
+  kind: ApprovalKind;
+  tool_call_id: string | null;
+  turn_id: string;
+  tool_name: string | null;
+  status: ApprovalStatus;
+  decided_at: string | null;
+  decided_by: string | null;
+  comment: string | null;
+}
+
+/** Человекочитаемые названия статусов задачи. */
+export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
+  new: 'новая',
+  in_progress: 'в работе',
+  blocked_on_human: 'ждёт человека',
+  awaiting_acceptance: 'на приёмке',
+  blocked: 'заблокирована',
+  done: 'готова',
+  cancelled: 'отменена',
+};
+
+/** Человекочитаемые названия статусов шага. */
+export const STEP_STATUS_LABELS: Record<StepStatus, string> = {
+  queued: 'в очереди',
+  running: 'выполняется',
+  waiting_human: 'ждёт человека',
+  succeeded: 'успешно',
+  failed: 'ошибка',
+  cancelled: 'отменён',
+};
+
+/** Человекочитаемые названия статусов вопроса. */
+export const QUESTION_STATUS_LABELS: Record<QuestionStatus, string> = {
+  pending: 'ожидает ответа',
+  answered: 'получен ответ',
+  expired: 'истёк',
+  cancelled: 'отменён',
+};
+
+/** Человекочитаемые названия видов уведомлений. */
+export const NOTIFICATION_KIND_LABELS: Record<NotificationKind, string> = {
+  question_asked: 'вопрос роли',
+  acceptance_requested: 'запрошена приёмка',
+  task_blocked: 'задача заблокирована',
+  task_done: 'задача готова',
 };

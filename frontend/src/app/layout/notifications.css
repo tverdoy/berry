@@ -1,0 +1,117 @@
+/*
+ * Уведомления в шапке: кнопка со счётчиком, выпадающий список и отметка прочитанным (D10).
+ * Значения берутся из токенов дизайн-системы (frontend/src/design/tokens.css).
+ */
+
+.notifications {
+  position: relative;
+}
+
+.notifications__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.notifications__icon {
+  font-size: var(--font-size-sm);
+  line-height: 1;
+}
+
+.notifications__count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.25rem;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+}
+
+.notifications__panel {
+  position: absolute;
+  top: calc(100% + var(--space-2));
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: min(22rem, 80vw);
+  max-height: 24rem;
+  padding: var(--space-3);
+  overflow-y: auto;
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+}
+
+.notifications__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.notifications__title {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.notifications__error {
+  font-size: var(--font-size-sm);
+  color: var(--color-danger);
+}
+
+.notifications__hint {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.notifications__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.notifications__item {
+  margin: 0;
+}
+
+.notifications__item-button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-2);
+  border: var(--border-width) solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font-size: var(--font-size-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.notifications__item-button:hover:not(:disabled) {
+  background: var(--color-surface-sunken);
+}
+
+.notifications__item-button:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.notifications__item-kind {
+  font-weight: var(--font-weight-medium);
+}
+
+.notifications__item-time {
+  margin-left: auto;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+}

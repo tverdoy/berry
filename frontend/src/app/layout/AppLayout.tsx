@@ -4,6 +4,8 @@ import { NavLink, Outlet, useMatch, useNavigate } from 'react-router-dom';
 import { Alert, Badge, Button } from '../../design/components';
 import { canManageMembers, canManageProviders, canManageSessions } from '../permissions';
 import { useSession } from '../session/session-context';
+import { useWorkspaceRole } from '../use-workspace-role';
+import { NotificationsMenu } from './NotificationsMenu';
 
 interface NavItem {
   to: string;
@@ -23,6 +25,12 @@ export function AppLayout() {
   const activeMembership =
     workspaces.find((item) => item.workspace_id === activeWorkspaceId) ?? null;
   const role = activeMembership?.role ?? null;
+
+  // Роль для уведомлений: активный workspace, иначе первый участник workspace.
+  // Уведомления личные и не привязаны к одному workspace, поэтому счётчик виден
+  // и на страницах вне workspace.
+  const activeWorkspaceRole = useWorkspaceRole(activeWorkspaceId ?? undefined);
+  const notificationsRole = activeWorkspaceRole ?? workspaces[0]?.role ?? null;
 
   const navItems = useMemo(() => {
     const items: NavItem[] = [{ to: '/workspaces', label: 'Workspaces', end: true }];
@@ -74,6 +82,7 @@ export function AppLayout() {
           ))}
         </nav>
         <div className="app-header__actions">
+          <NotificationsMenu role={notificationsRole} />
           {workspaces.length > 0 ? (
             <div className="app-workspace-switcher">
               <label className="bd-visually-hidden" htmlFor="workspace-switcher">

@@ -1,19 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { errorMessage } from '../api/client';
+import {
+  answerQuestion as answerQuestionRequest,
+  decideApproval as decideApprovalRequest,
+  listApprovals,
+  listProjectQuestions,
+} from '../api/office';
 import type {
   AgentMessage,
   AgentSessionTotals,
   AgentToolCall,
   AgentTurn,
   AgentUsage,
+  ApprovalQueueItem,
+  ProjectQuestion,
   SandboxRun,
-  ToolApproval,
 } from '../api/types';
 import {
   cancelTurn,
-  decideApproval,
-  fetchApprovals,
   fetchMessages,
   fetchSandbox,
   fetchSession,
@@ -24,8 +29,16 @@ import {
 } from './api';
 import { createStreamClient } from './stream-client';
 import type { AgentStreamFrame, StreamClient, StreamStatus } from './stream-client';
-import { parseApprovalEvent, parseSubagentEvent, parseToolCallEvent } from './stream-events';
-import type { ApprovalEvent, SubagentEvent, ToolCallEvent } from './stream-events';
+import {
+  parseApprovalEvent,
+  parseQuestionEvent,
+  parseSubagentEvent,
+  parseSurfaceOpenEvent,
+  parseToolCallEvent,
+} from './stream-events';
+import type { ApprovalEvent, QuestionEvent, SubagentEvent, ToolCallEvent } from './stream-events';
+import { mergeAcceptanceViews, mergeQuestionViews, toSurfaceLinkView } from './office-views';
+import type { AcceptanceView, QuestionView, SurfaceLinkView } from './office-views';
 import { mergeApprovalViews, mergeSubagentViews, mergeToolCallViews } from './views';
 import type { ApprovalView, SubagentView, ToolCallView } from './views';
 
@@ -69,11 +82,33 @@ export interface AgentChat {
   submittedDecisions: Map<string, 'approve' | 'deny'>;
   /** Решение по подтверждению, которое сейчас отправляется. */
   busyDecisionId: string | null;
+  /** Ожидающие вопросы проекта: карточки с ответом (D5). */
+  questions: QuestionView[];
+  /** Ожидающие приёмки задач проекта: карточки с решением (D6). */
+  acceptances: AcceptanceView[];
+  /** Ссылки на поверхности из событий потока `surface_open` (D14). */
+  surfaceLinks: SurfaceLinkView[];
+  /** Ответы, отправленные вручную: итоговый статус приходит событием потока. */
+  submittedAnswers: Set<string>;
+  /** Вопрос, на который сейчас отправляется ответ. */
+  busyQuestionId: string | null;
+  /** Решения по приёмке, отправленные вручную. */
+  submittedAcceptances: Map<string, 'approve' | 'deny'>;
+  /** Приёмка, по которой сейчас отправляется решение. */
+  busyAcceptanceId: string | null;
   loadOlder: () => Promise<void>;
   send: (content: string) => Promise<void>;
   cancel: () => Promise<void>;
   /** Подтверждение или отклонение вызова с комментарием. */
   decide: (approvalId: string, decision: 'approve' | 'deny', comment: string) => Promise<void>;
+  /** Ответ на вопрос роли (D5). */
+  answer: (questionId: string, answer: string) => Promise<void>;
+  /** Решение по приёмке задачи с комментарием (D6). */
+  decideAcceptance: (
+    approvalId: string,
+    decision: 'approve' | 'deny',
+    comment: string,
+  ) => Promise<void>;
   /** Раскрытие блока вызова: аргументы и результат запрашиваются у API. */
   expandToolCall: (id: string) => void;
 }
@@ -124,6 +159,19 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
     new Map(),
   );
   const [busyDecisionId, setBusyDecisionId] = useState<string | null>(null);
+  // Вопросы и приёмки проекта: списки API и живое состояние из событий потока.
+  const [questionRecords, setQuestionRecords] = useState<Map<string, ProjectQuestion>>(new Map());
+  const [questionEvents, setQuestionEvents] = useState<Map<string, QuestionEvent>>(new Map());
+  const [acceptanceRecords, setAcceptanceRecords] = useState<Map<string, ApprovalQueueItem>>(
+    new Map(),
+  );
+  const [surfaceLinks, setSurfaceLinks] = useState<SurfaceLinkView[]>([]);
+  const [submittedAnswers, setSubmittedAnswers] = useState<Set<string>>(new Set());
+  const [busyQuestionId, setBusyQuestionId] = useState<string | null>(null);
+  const [submittedAcceptances, setSubmittedAcceptances] = useState<Map<string, 'approve' | 'deny'>>(
+    new Map(),
+  );
+  const [busyAcceptanceId, setBusyAcceptanceId] = useState<string | null>(null);
 
   // Ходы, у которых уже есть итоговое сообщение: их события потока не повторяют вывод.
   const completedTurnsRef = useRef<Set<string>>(new Set());
@@ -159,10 +207,14 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
       return;
     }
     try {
-      const page = await fetchApprovals(workspaceId, projectId, { status: 'pending' });
+      const page = await listApprovals({
+        status: 'pending',
+        kind: 'tool_call',
+        project_id: projectId,
+      });
       const next = new Map<string, ApprovalView>();
       for (const item of page.approvals) {
-        // Список запросов проектный: в переписке показываются только запросы этой сессии.
+        // Очередь подтверждений проектная: в переписке только запросы этой сессии.
         if (item.session_id && item.session_id !== sessionId) {
           continue;
         }
@@ -175,7 +227,39 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
     } catch (cause) {
       setToolsError(errorMessage(cause));
     }
-  }, [workspaceId, projectId, sessionId]);
+  }, [projectId, sessionId]);
+
+  /** Ожидающие вопросы проекта: карточки вопроса в переписке (D5). */
+  const loadQuestions = useCallback(async (): Promise<void> => {
+    if (!projectId) {
+      return;
+    }
+    try {
+      const page = await listProjectQuestions(projectId, { status: 'pending' });
+      setQuestionRecords(new Map(page.questions.map((item) => [item.id, item])));
+      setToolsError(null);
+    } catch (cause) {
+      setToolsError(errorMessage(cause));
+    }
+  }, [projectId]);
+
+  /** Ожидающие приёмки задач проекта: карточки приёмки в переписке (D6). */
+  const loadAcceptances = useCallback(async (): Promise<void> => {
+    if (!projectId) {
+      return;
+    }
+    try {
+      const page = await listApprovals({
+        status: 'pending',
+        kind: 'task_acceptance',
+        project_id: projectId,
+      });
+      setAcceptanceRecords(new Map(page.approvals.map((item) => [item.id, item])));
+      setToolsError(null);
+    } catch (cause) {
+      setToolsError(errorMessage(cause));
+    }
+  }, [projectId]);
 
   const loadSandbox = useCallback(async (): Promise<void> => {
     if (!sessionId) {
@@ -269,6 +353,7 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
           });
           if (frame.type === 'approval_requested') {
             void loadApprovals();
+            void loadAcceptances();
           }
         }
         return;
@@ -283,6 +368,32 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
             return next;
           });
           void loadToolCalls();
+        }
+        return;
+      }
+
+      if (frame.type === 'question_asked' || frame.type === 'question_answered') {
+        const event = parseQuestionEvent(frame.data);
+        if (event) {
+          setQuestionEvents((current) => {
+            const next = new Map(current);
+            next.set(event.id, mergeEvent(current.get(event.id), event));
+            return next;
+          });
+          if (frame.type === 'question_asked') {
+            void loadQuestions();
+          }
+        }
+        return;
+      }
+
+      if (frame.type === 'surface_open') {
+        const event = parseSurfaceOpenEvent(frame.data);
+        if (event) {
+          const link = toSurfaceLinkView(String(frame.seq), event);
+          setSurfaceLinks((current) =>
+            current.some((item) => item.key === link.key) ? current : [...current, link],
+          );
         }
         return;
       }
@@ -347,7 +458,15 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
       }
       void loadSession();
     },
-    [loadSession, loadToolCalls, loadApprovals, loadSandbox, refreshActiveTurn],
+    [
+      loadSession,
+      loadToolCalls,
+      loadApprovals,
+      loadQuestions,
+      loadAcceptances,
+      loadSandbox,
+      refreshActiveTurn,
+    ],
   );
 
   const handleCursorExpired = useCallback(async (): Promise<void> => {
@@ -380,6 +499,13 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
     setToolsError(null);
     setSubmittedDecisions(new Map());
     setBusyDecisionId(null);
+    // События потока привязаны к сессии: при её смене они начинаются заново.
+    setQuestionEvents(new Map());
+    setSurfaceLinks([]);
+    setSubmittedAnswers(new Set());
+    setBusyQuestionId(null);
+    setSubmittedAcceptances(new Map());
+    setBusyAcceptanceId(null);
     completedTurnsRef.current = new Set();
     setLoaded(false);
     if (!sessionId) {
@@ -490,7 +616,7 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
     async (approvalId: string, decision: 'approve' | 'deny', comment: string): Promise<void> => {
       setBusyDecisionId(approvalId);
       try {
-        await decideApproval(workspaceId, projectId, approvalId, decision, comment);
+        await decideApprovalRequest(approvalId, decision, comment);
         // Итоговый статус приходит событием потока: решение отмечается как отправленное.
         setSubmittedDecisions((current) => new Map(current).set(approvalId, decision));
         setError(null);
@@ -501,7 +627,42 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
         setBusyDecisionId(null);
       }
     },
-    [workspaceId, projectId],
+    [],
+  );
+
+  /** Ответ на вопрос роли: карточка обновляется из ответа API и по событию потока. */
+  const answer = useCallback(async (questionId: string, text: string): Promise<void> => {
+    setBusyQuestionId(questionId);
+    try {
+      const updated = await answerQuestionRequest(questionId, text);
+      setQuestionRecords((current) => new Map(current).set(updated.id, updated));
+      setSubmittedAnswers((current) => new Set(current).add(questionId));
+      setError(null);
+    } catch (cause) {
+      setError(errorMessage(cause));
+      throw cause;
+    } finally {
+      setBusyQuestionId(null);
+    }
+  }, []);
+
+  /** Решение по приёмке задачи: подтверждение или отклонение с комментарием. */
+  const decideAcceptance = useCallback(
+    async (approvalId: string, decision: 'approve' | 'deny', comment: string): Promise<void> => {
+      setBusyAcceptanceId(approvalId);
+      try {
+        const updated = await decideApprovalRequest(approvalId, decision, comment);
+        setAcceptanceRecords((current) => new Map(current).set(updated.id, updated));
+        setSubmittedAcceptances((current) => new Map(current).set(approvalId, decision));
+        setError(null);
+      } catch (cause) {
+        setError(errorMessage(cause));
+        throw cause;
+      } finally {
+        setBusyAcceptanceId(null);
+      }
+    },
+    [],
   );
 
   const expandToolCall = useCallback(
@@ -542,6 +703,22 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
 
   const subagents = useMemo(() => mergeSubagentViews(subagentEvents), [subagentEvents]);
 
+  const questions = useMemo(
+    () => mergeQuestionViews(questionRecords, questionEvents),
+    [questionRecords, questionEvents],
+  );
+
+  const acceptances = useMemo(
+    () => mergeAcceptanceViews(acceptanceRecords, approvalEvents),
+    [acceptanceRecords, approvalEvents],
+  );
+
+  // Вопросы и приёмки проектные: они не зависят от выбранной сессии.
+  useEffect(() => {
+    void loadQuestions();
+    void loadAcceptances();
+  }, [loadQuestions, loadAcceptances]);
+
   return {
     messages,
     activeTurn,
@@ -561,10 +738,19 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
     toolsError,
     submittedDecisions,
     busyDecisionId,
+    questions,
+    acceptances,
+    surfaceLinks,
+    submittedAnswers,
+    busyQuestionId,
+    submittedAcceptances,
+    busyAcceptanceId,
     loadOlder,
     send,
     cancel,
     decide,
+    answer,
+    decideAcceptance,
     expandToolCall,
   };
 }
@@ -604,14 +790,14 @@ function readCount(data: Record<string, unknown>, keys: string[]): number | null
   return null;
 }
 
-/** Запрос подтверждения из API в вид карточки переписки. */
-function toApprovalView(approval: ToolApproval): ApprovalView {
+/** Запрос подтверждения из единой очереди в вид карточки переписки. */
+function toApprovalView(approval: ApprovalQueueItem): ApprovalView {
   return {
     id: approval.id,
     session_id: approval.session_id,
     turn_id: approval.turn_id,
     tool_call_id: approval.tool_call_id,
-    tool_name: approval.tool_name,
+    tool_name: approval.tool_name ?? '',
     arguments: approval.arguments,
     status: approval.status,
     requested_at: approval.requested_at,

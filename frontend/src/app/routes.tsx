@@ -1,6 +1,5 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
 
-import { AssistantPage } from '../assistant/AssistantPage';
 import { InvitePage } from '../features/auth/InvitePage';
 import { LoginPage } from '../features/auth/LoginPage';
 import { InvitesPage } from '../features/invites/InvitesPage';
@@ -10,12 +9,18 @@ import { ProjectsPage } from '../features/projects/ProjectsPage';
 import { TokensPage } from '../features/tokens/TokensPage';
 import { WorkspacesPage } from '../features/workspaces/WorkspacesPage';
 import { ModelProvidersPage } from '../surfaces/model-providers/ModelProvidersPage';
-import { ProjectToolsPage } from '../surfaces/project-tools/ProjectToolsPage';
 import { AppLayout } from './layout/AppLayout';
+import { OfficeLayout } from './layout/OfficeLayout';
 import { NotFoundPage } from './NotFoundPage';
 import { RequireAuth } from './RequireAuth';
 
-/** Маршруты berry: публичные экраны входа и защищённое рабочее пространство. */
+/**
+ * Маршруты berry: публичные экраны входа, защищённое рабочее пространство
+ * и оболочка проекта с поверхностями (D14).
+ *
+ * Поверхности проекта (`board`, `tasks/:taskId`, `tools`) выбирает
+ * `surfaces/router.tsx`; маршрут ассистента открывает доску.
+ */
 export function AppRoutes() {
   return (
     <Routes>
@@ -27,14 +32,7 @@ export function AppRoutes() {
           <Route path="workspaces" element={<WorkspacesPage />} />
           <Route path="workspaces/:workspaceId" element={<Navigate to="projects" replace />} />
           <Route path="workspaces/:workspaceId/projects" element={<ProjectsPage />} />
-          <Route
-            path="workspaces/:workspaceId/projects/:projectId/assistant"
-            element={<AssistantPage />}
-          />
-          <Route
-            path="workspaces/:workspaceId/projects/:projectId/tools"
-            element={<ProjectToolsPage />}
-          />
+          <Route path="workspaces/:workspaceId/projects/:projectId/*" element={<OfficeLayout />} />
           <Route path="workspaces/:workspaceId/providers" element={<ModelProvidersPage />} />
           <Route path="workspaces/:workspaceId/members" element={<MembersPage />} />
           <Route path="workspaces/:workspaceId/invites" element={<InvitesPage />} />

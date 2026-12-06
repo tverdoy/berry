@@ -91,3 +91,45 @@ export function canReadMcpServers(role: Role | null | undefined): boolean {
 export function canManageMcpServers(role: Role | null | undefined): boolean {
   return role === 'owner' || role === 'admin';
 }
+
+/* Phase 4: офис — задачи, вопросы, роли, артефакты и уведомления (D12). */
+
+/** Чтение задач, шагов, handoff и комментариев доступно всем ролям workspace. */
+export function canReadTasks(role: Role | null | undefined): boolean {
+  return role === 'owner' || role === 'admin' || role === 'member' || role === 'viewer';
+}
+
+/** Создание задачи, комментарий, отмена и запуск шага: owner, admin и member. */
+export function canWriteTasks(role: Role | null | undefined): boolean {
+  return role === 'owner' || role === 'admin' || role === 'member';
+}
+
+/** Чтение вопросов ролей доступно всем ролям workspace. */
+export function canReadQuestions(role: Role | null | undefined): boolean {
+  return role === 'owner' || role === 'admin' || role === 'member' || role === 'viewer';
+}
+
+/** Ответ на вопрос роли: owner, admin и member. */
+export function canAnswerQuestions(role: Role | null | undefined): boolean {
+  return role === 'owner' || role === 'admin' || role === 'member';
+}
+
+/** Чтение каталога ролей офиса доступно всем ролям workspace. */
+export function canReadRoles(role: Role | null | undefined): boolean {
+  return role === 'owner' || role === 'admin' || role === 'member' || role === 'viewer';
+}
+
+/** Чтение артефактов задачи доступно всем ролям workspace. */
+export function canReadArtifacts(role: Role | null | undefined): boolean {
+  return role === 'owner' || role === 'admin' || role === 'member' || role === 'viewer';
+}
+
+/** Чтение своих уведомлений доступно всем ролям workspace. */
+export function canReadNotifications(role: Role | null | undefined): boolean {
+  return role === 'owner' || role === 'admin' || role === 'member' || role === 'viewer';
+}
+
+/** Отметка уведомления прочитанным доступна всем ролям workspace. */
+export function canWriteNotifications(role: Role | null | undefined): boolean {
+  return role === 'owner' || role === 'admin' || role === 'member' || role === 'viewer';
+}
