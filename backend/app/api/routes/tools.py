@@ -20,8 +20,9 @@ from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
 from app.core.errors import ValidationError
 from app.identity.policy import Action, ActorContext, authorize
-from app.tools.contracts import TOOL_MODE_ALLOWED, TOOL_MODES, ToolSpec
-from app.tools.executor import catalog_specs, effective_mode, set_tool_mode
+from app.tools.contracts import TOOL_MODES, ToolSpec
+from app.tools.executor import catalog_specs
+from app.tools.policy import effective_mode, ensure_mode_allowed, set_tool_mode
 
 router = APIRouter(
     route_class=TransactionalRoute,
@@ -115,8 +116,7 @@ async def update_tool_policy_endpoint(
         raise ValidationError(f"Неизвестный тулз: {tool_name}")
     if payload.mode not in TOOL_MODES:
         raise ValidationError(f"Недопустимый режим тулза: {payload.mode}")
-    if payload.mode == TOOL_MODE_ALLOWED and spec.approval_mandatory:
-        raise ValidationError("Тулз с обязательным подтверждением нельзя разрешить без него")
+    ensure_mode_allowed(spec, payload.mode)
     await set_tool_mode(
         session,
         workspace_id=workspace_id,

@@ -25,18 +25,20 @@ from app.agent.messages import next_session_seq
 from app.agent.models import (
     STREAM_TOOL_CALL_COMPLETED,
     STREAM_TOOL_CALL_STARTED,
+    AgentTurn,
     ModelProvider,
 )
 from app.agent.providers import provider_api_key
 from app.agent.stream import append_event, tool_call_completed_data, tool_call_started_data
 from app.core.config import Settings, get_settings
 from app.core.db import session_scope
-from app.core.errors import ServiceUnavailableError, ValidationError
+from app.core.errors import ServiceUnavailableError
 from app.core.logging import get_logger
 from app.core.redaction import MASK
 from app.events.publisher import publish
-from app.observability.metrics import record_tool_call
+from app.observability.metrics import record_tool_call, tool_metric_label
 from app.observability.tracing import start_span
+from app.tools import policy
 from app.tools.approvals import (
     cancel_pending_approvals,
     create_approval,
@@ -51,10 +53,8 @@ from app.tools.contracts import (
     TOOL_CALL_RUNNING,
     TOOL_CALL_SUCCEEDED,
     TOOL_KIND_BUILTIN,
-    TOOL_MODE_ALLOWED,
     TOOL_MODE_APPROVAL_REQUIRED,
     TOOL_MODE_DISABLED,
-    TOOL_MODES,
     ApprovalExpired,
     ToolBinding,
     ToolCallRequest,
@@ -66,8 +66,8 @@ from app.tools.contracts import (
     ToolSpec,
     TurnToolScope,
 )
-from app.tools.events import TOOL_CALL_COMPLETED, TOOL_CALL_STARTED, TOOL_POLICY_UPDATED
-from app.tools.models import AgentToolCall, ProjectRepository, ProjectToolPolicy
+from app.tools.events import TOOL_CALL_COMPLETED, TOOL_CALL_STARTED
+from app.tools.models import AgentToolCall, ProjectRepository
 
 log = get_logger(__name__)
 
@@ -173,6 +173,7 @@ class TurnToolExecutor:
             await cancel_open_tool_calls(
                 session,
                 workspace_id=self._scope.workspace_id,
+                session_id=self._scope.session_id,
                 turn_id=self._scope.turn_id,
             )
 
@@ -180,7 +181,9 @@ class TurnToolExecutor:
         """Эффективный режим тулза для проекта: переопределение или режим каталога (D3)."""
 
         async with session_scope() as session:
-            return await effective_mode(session, project_id=self._scope.project_id, spec=spec)
+            return await policy.effective_mode(
+                session, project_id=self._scope.project_id, spec=spec
+            )
 
     async def _record_rejected(
         self,
@@ -377,16 +380,34 @@ class TurnToolExecutor:
         )
         started = time.monotonic()
         try:
-            # Спан вызова: имя тулза и вид, без аргументов и результата (D12).
+            # Спан вызова: служебное имя тулза и вид, без аргументов и
+            # результата; имена MCP-серверов и их тулзов не раскрываются (D12).
             with start_span(
                 "tool.call",
-                attributes={"tool": request.name, "kind": binding.kind},
+                attributes={
+                    "tool": tool_metric_label(tool=request.name, kind=binding.kind),
+                    "kind": binding.kind,
+                },
             ):
                 result = await self._call_tool(binding, request.arguments, ctx)
+        except ToolCancelled:
+            # Отмена хода — не ошибка тулза: запись вызова получает статус
+            # `cancelled`, а отмена поднимается дальше (D2).
+            await self._finish_call(
+                call_id=call_id,
+                request=request,
+                kind=binding.kind,
+                status=TOOL_CALL_CANCELLED,
+                content="Вызов отменён вместе с ходом",
+                is_error=True,
+                error_code=None,
+                duration_ms=int((time.monotonic() - started) * 1000),
+            )
+            raise
         except Exception as exc:
             log.warning(
                 "tool.failed",
-                tool=request.name,
+                tool=tool_metric_label(tool=request.name, kind=binding.kind),
                 tool_call_id=str(call_id),
                 error=type(exc).__name__,
             )
@@ -535,76 +556,6 @@ class TurnToolExecutor:
         return self._secrets
 
 
-async def effective_mode(session: AsyncSession, *, project_id: uuid.UUID, spec: ToolSpec) -> str:
-    """Эффективный режим тулза для проекта (D3).
-
-    Переопределение из `project_tool_policies` имеет приоритет над режимом
-    каталога. Для тулза с обязательным подтверждением режим всегда
-    `approval_required`: решение человека не отключается политикой (D3).
-    """
-
-    if spec.approval_mandatory:
-        return TOOL_MODE_APPROVAL_REQUIRED
-    result = await session.execute(
-        select(ProjectToolPolicy).where(
-            ProjectToolPolicy.project_id == project_id,
-            ProjectToolPolicy.tool_name == spec.name,
-        )
-    )
-    policy = result.scalar_one_or_none()
-    if policy is None:
-        return spec.default_mode
-    return policy.mode
-
-
-async def set_tool_mode(
-    session: AsyncSession,
-    *,
-    workspace_id: uuid.UUID,
-    project_id: uuid.UUID,
-    spec: ToolSpec,
-    mode: str,
-) -> ProjectToolPolicy:
-    """Меняет режим тулза в проекте и публикует событие аудита (D3, D10)."""
-
-    if mode not in TOOL_MODES:
-        raise ValidationError(f"Недопустимый режим тулза: {mode}")
-    if spec.approval_mandatory and mode == TOOL_MODE_ALLOWED:
-        raise ValidationError("Тулз с обязательным подтверждением нельзя разрешить без него")
-    result = await session.execute(
-        select(ProjectToolPolicy).where(
-            ProjectToolPolicy.project_id == project_id,
-            ProjectToolPolicy.tool_name == spec.name,
-        )
-    )
-    policy = result.scalar_one_or_none()
-    previous_mode = policy.mode if policy is not None else spec.default_mode
-    if policy is None:
-        policy = ProjectToolPolicy(
-            project_id=project_id,
-            tool_name=spec.name,
-            mode=mode,
-        )
-        session.add(policy)
-    else:
-        policy.mode = mode
-    await session.flush()
-    await publish(
-        session,
-        event_type=TOOL_POLICY_UPDATED,
-        payload={
-            "entity_id": str(policy.id),
-            "project_id": str(project_id),
-            "tool_name": spec.name,
-            "mode": mode,
-            "previous_mode": previous_mode,
-        },
-        idempotency_key=f"tool_policy:{policy.id}:updated",
-        workspace_id=workspace_id,
-    )
-    return policy
-
-
 def catalog_specs() -> tuple[ToolSpec, ...]:
     """Спецификации встроенных тулзов из каталога слоя (D3).
 
@@ -636,20 +587,29 @@ async def cancel_open_tool_calls(
     *,
     workspace_id: uuid.UUID,
     turn_id: uuid.UUID,
+    session_id: uuid.UUID | None = None,
     now: datetime | None = None,
 ) -> int:
     """Переводит открытые вызовы хода в `cancelled` (D2, D17).
 
     Вызов в статусе `pending_approval` или `running` при завершении хода не может
     остаться открытым: он получает событие завершения и терминальный статус.
+
+    Отбор идёт по ходу и сессии: дочерний ход саб-агента делит идентификатор хода
+    с родителем, и отмена по одному ходу не должна трогать вызовы другой сессии.
+    Сессия хода известна из строки хода, если не задана явно.
     """
 
-    result = await session.execute(
-        select(AgentToolCall).where(
-            AgentToolCall.turn_id == turn_id,
-            AgentToolCall.status.in_((TOOL_CALL_PENDING_APPROVAL, TOOL_CALL_RUNNING)),
-        )
-    )
+    owner = session_id
+    if owner is None:
+        owner = await session.scalar(select(AgentTurn.session_id).where(AgentTurn.id == turn_id))
+    conditions = [
+        AgentToolCall.turn_id == turn_id,
+        AgentToolCall.status.in_((TOOL_CALL_PENDING_APPROVAL, TOOL_CALL_RUNNING)),
+    ]
+    if owner is not None:
+        conditions.append(AgentToolCall.session_id == owner)
+    result = await session.execute(select(AgentToolCall).where(*conditions))
     calls = list(result.scalars().all())
     moment = now or datetime.now(UTC)
     for call in calls:

@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent.models import AgentSession
 from app.agent.runtime import execute_turn
 from app.agent.stream import CLEANUP_STREAM_JOB, purge_expired
 from app.agent.turns import RUN_TURN_JOB
+from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.events.projections import (
     catch_up,
@@ -18,6 +22,11 @@ from app.events.projections import (
     workspace_activity_projection,
 )
 from app.events.retention import apply_retention
+from app.tools.approvals import cancel_pending_approvals
+from app.tools.executor import cancel_open_tool_calls
+from app.tools.models import SandboxRun
+from app.tools.sandbox.cleanup import REASON_ORPHANED, cleanup_orphaned_sandboxes
+from app.tools.sandbox.driver import DockerSandboxDriver
 from app.worker.models import Job
 from app.worker.queue import register_handler
 
@@ -84,9 +93,73 @@ async def cleanup_stream_handler(session: AsyncSession, _: Job) -> None:
     log.info("agent.stream_cleanup_job", deleted=deleted)
 
 
+async def sandbox_cleanup_handler(session: AsyncSession, _: Job) -> None:
+    """Убирает осиротевшие песочницы: контейнеры и рабочие копии (D17).
+
+    Задача периодическая (раз в час): песочница, оставшаяся после падения воркера,
+    не должна жить вечно. Транзакцию коммитит обработчик: состояние записи и
+    событие sandbox.run_stopped публикуются вместе.
+    """
+
+    settings = get_settings()
+    driver = DockerSandboxDriver(
+        output_max_bytes=settings.sandbox_output_max_bytes,
+        sandbox_root=settings.sandbox_root,
+        host_root=settings.sandbox_host_root,
+    )
+    moment = datetime.now(UTC)
+    result = await cleanup_orphaned_sandboxes(session, driver=driver, now=moment)
+    cancelled = await cancel_lost_turn_calls(session, now=moment)
+    await session.commit()
+    log.info(
+        "sandbox.cleanup_job",
+        runs_stopped=result.runs_stopped,
+        containers_removed=result.containers_removed,
+        workspaces_removed=result.workspaces_removed,
+        cancelled=cancelled,
+    )
+
+
+async def cancel_lost_turn_calls(session: AsyncSession, *, now: datetime) -> int:
+    """Отменяет открытые вызовы и запросы approval ходов с потерянным исполнителем (D17).
+
+    Ход, чей воркер пал, остаётся в состоянии выполнения: его вызовы тулзов и
+    ожидающие запросы подтверждения переводятся в отмену, чтобы никто не ждал
+    решения, которого не будет.
+    """
+
+    runs = list(
+        (
+            await session.execute(
+                select(SandboxRun).where(
+                    SandboxRun.reason == REASON_ORPHANED,
+                    SandboxRun.finished_at >= now,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    cancelled = 0
+    for run in runs:
+        workspace_id = await session.scalar(
+            select(AgentSession.workspace_id).where(AgentSession.id == run.session_id)
+        )
+        if workspace_id is None:
+            continue
+        cancelled += await cancel_open_tool_calls(
+            session, workspace_id=workspace_id, turn_id=run.turn_id, now=now
+        )
+        cancelled += await cancel_pending_approvals(
+            session, workspace_id=workspace_id, turn_id=run.turn_id, now=now
+        )
+    return cancelled
+
+
 register_handler("noop", noop_handler)
 register_handler(RUN_TURN_JOB, run_turn_handler)
 register_handler(CLEANUP_STREAM_JOB, cleanup_stream_handler)
 register_handler("projection.catch_up", projection_catch_up_handler)
 register_handler("projection.rebuild", projection_rebuild_handler)
 register_handler("event_log.apply_retention", retention_handler)
+register_handler("sandbox.cleanup", sandbox_cleanup_handler)

@@ -46,6 +46,7 @@ PERIODIC_JOBS: dict[str, int] = {
     "projection.catch_up": 5,
     "event_log.apply_retention": 3600,
     "agent.cleanup_stream": 3600,
+    "sandbox.cleanup": 3600,
 }
 
 _handlers: dict[str, JobHandler] = {}
