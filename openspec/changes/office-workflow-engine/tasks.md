@@ -1,0 +1,93 @@
+# Tasks
+
+## 1. Контракты, схема, события, права и конфигурация
+
+- [ ] 1.1 Создать `backend/app/workflow/contracts.py` со статусами прогона и попытки, исходами, кодами ошибок workflow и набором повторяемых кодов отказа (D1, D13); проверить `uv run mypy app` и unit-тестом состав наборов и отсутствие импортов `app.agent`, `app.tools` и `app.identity`
+- [ ] 1.2 Создать `backend/app/workflow/models.py` и миграцию `0012_workflow` (таблицы `workflow_plans`, `workflow_versions`, `workflow_runs`, `node_attempts`, столбец `task_steps.attempt_id`, частичные уникальные индексы по разделу «Модель данных» `design.md`); проверить `uv run alembic upgrade head`, `uv run alembic downgrade -1` дважды, `uv run alembic check` и integration-тестом наличие таблиц, запрет второго активного прогона и второй активной попытки
+- [ ] 1.3 Создать миграцию `0013_approvals_plan_change` (столбец `approvals.plan_version_id`, вид `plan_change`); проверить `uv run alembic upgrade head`, `uv run alembic downgrade -1`, `uv run alembic check` и integration-тестом сохранение существующих подтверждений с их статусами
+- [ ] 1.4 Создать `backend/app/workflow/events.py` с типами событий workflow (D14), зарегистрировать их и описать в `docs/EVENT_LOG.md`; проверить `tests/unit/test_events_registry.py`, `tests/unit/test_event_log_doc.py` и тестами отклонение payload с содержимым нод, payload попытки и описанием изменений плана
+- [ ] 1.5 Добавить действия `workflow.read`, `workflow.write` и области `workflows:read`, `workflows:write` в `backend/app/identity/policy.py`, обновить таблицу прав и список событий аудита в `docs/ACCESS.md`; проверить `tests/unit/test_policy.py` и `tests/unit/test_access_doc.py`
+- [ ] 1.6 Добавить настройки `BERRY_WORKFLOW_BUDGET_COST_USD`, `BERRY_WORKFLOW_BUDGET_TOKENS`, `BERRY_WORKFLOW_MAX_ITERATIONS`, `BERRY_WORKFLOW_MAX_REWORK`, `BERRY_WORKFLOW_MAX_NODES`, `BERRY_WORKFLOW_NODE_TIMEOUT_SECONDS`, `BERRY_WORKFLOW_LEASE_SECONDS`, `BERRY_WORKFLOW_HEARTBEAT_SECONDS`, `BERRY_WORKFLOW_MAX_ATTEMPTS`, `BERRY_WORKFLOW_BREAKER_THRESHOLD` и `BERRY_WORKFLOW_PLAN_APPROVAL_TIMEOUT_SECONDS` в `backend/app/core/config.py`, описать их в `docs/DEVELOPMENT.md` и `deploy/.env.example`; проверить `tests/unit/test_config_validation.py` и `tests/unit/test_development_doc.py`
+- [ ] 1.7 Добавить метрики workflow и span `workflow.node` в `backend/app/observability/metrics.py` и `backend/app/observability/tracing.py`, описать их в `docs/OPERATIONS.md`; проверить `tests/unit/test_metrics_tools.py`, `tests/unit/test_operations_doc.py` и что `/metrics` отдаёт новые серии
+- [ ] 1.8 Описать слой `app/workflow`, направление зависимостей и границы с `app.office`, `app.agent` и `app.tools` в `docs/ARCHITECTURE.md` (D1); проверить `uv run ruff check`, `uv run mypy app` и наличие раздела о слое движка в `docs/ARCHITECTURE.md`
+- [ ] 1.9 Расширить списки таблиц в `backend/tests/conftest.py` и `Makefile` (`e2e-reset`); проверить `uv run pytest tests/unit -q` и `uv run alembic check`
+
+## 2. Планы, каталог нод и валидация
+
+- [ ] 2.1 Создать `backend/app/workflow/catalog.py` с четырьмя типами нод, их параметрами и pydantic-схемами плана (D3); проверить unit-тестами состав каталога, уникальность ключей и получение JSON Schema плана
+- [ ] 2.2 Реализовать `backend/app/workflow/validation.py`: проверки уникальности ключей, рёбер, стартовой ноды, достижимости `human_approval`, циклов без `rework` и `human_reject`, размера плана и лимитов (D4); проверить unit-тестами каждую проблему валидации и валидный план
+- [ ] 2.3 Реализовать `backend/app/workflow/plans.py`: план задачи, версии, статусы версий, сохранение только валидной версии и чтение плана с историей версий; описать раздел в `docs/WORKFLOW.md`; проверить integration-тестами первую версию, отказ для невалидного плана, неизменяемость версии и 404 для задачи чужого workspace
+- [ ] 2.4 Реализовать тулз `workflow_plan` в `backend/app/workflow/tools/`, добавить его в `backend/app/tools/catalog.py` и набор роли `team_lead`, подключить в `backend/app/tools/wiring.py`; описать в `docs/TOOLS.md`; проверить `tests/unit/test_tools_catalog.py`, integration-тестами сохранение плана, ошибку `invalid_plan` со списком проблем, `tool_not_found` у роли без тулза и `tool_disabled` при отключении политикой проекта
+- [ ] 2.5 Реализовать переход версии в `pending_approval` при активном прогоне и создание подтверждения вида `plan_change` с уведомлением участникам (D7); проверить integration-тестами статус версии, состав подтверждения и уведомление
+- [ ] 2.6 Реализовать решение по подтверждению версии: `active` и `superseded` при подтверждении, `rejected` при отклонении и истечении срока, 409 для повторного решения (D7); проверить integration-тестами оба решения, истечение срока и повторное решение
+- [ ] 2.7 Реализовать маршруты плана (`GET /tasks/{task_id}/workflow`, `POST /tasks/{task_id}/workflow/versions`) с `authorize` до операции, CSRF и `TransactionalRoute`; проверить integration-тестами права всех ролей, 403 с событием отказа, 404 для чужого workspace и области токенов
+
+## 3. Прогоны и выбор следующей ноды
+
+- [ ] 3.1 Реализовать `backend/app/workflow/runs.py`: создание прогона на активной версии, статусы, запрет второго активного прогона, ошибку `plan_not_found` и чтение прогона; описать раздел в `docs/WORKFLOW.md`; проверить integration-тестами запуск прогона, второй прогон, отсутствие плана и 404 для чужого workspace
+- [ ] 3.2 Реализовать выбор следующей ноды по исходу попытки с идемпотентностью и отказом `no_route` (D4, D10); проверить integration-тестами переход по каждому условию, `no_route` с блокировкой задачи и уведомлением и повторный сигнал
+- [ ] 3.3 Реализовать ожидание человека в прогоне: `waiting_human` у прогона и попытки, `awaiting_acceptance` и `blocked_on_human` у задачи, возврат в `running` по ответу или решению (D9); проверить integration-тестами переходы статусов для нод `question` и `human_approval`
+- [ ] 3.4 Реализовать завершение прогона: `completed` и `done` при принятой приёмке, `human_reject` при отклонении и уведомление участникам; проверить integration-тестами принятие, отклонение с ребром `human_reject` и отклонение без ребра
+- [ ] 3.5 Реализовать отмену прогона вместе с задачей: отмена попытки, запрос отмены хода, остановка песочницы и отмена ожидающих вопросов и подтверждений (D10); проверить integration-тестами отмену с активной попыткой, отмену в ожидании человека и 409 для завершённого прогона
+- [ ] 3.6 Реализовать перезапуск прогона с ноды остановки, с тем же входным payload и сохранённым расходом (D12); проверить integration-тестами перезапуск с ноды, сохранение расхода и 409 для активного прогона
+- [ ] 3.7 Реализовать маршруты прогона (`GET /tasks/{task_id}/workflow/run`, `POST /tasks/{task_id}/workflow/restart`, `PUT /tasks/{task_id}/workflow/budget`) с правами `workflow.read` и `workflow.write`; проверить integration-тестами права, 403 с событием отказа, 404 для чужого workspace и области токенов
+
+## 4. Попытки нод: lease, heartbeat, timeout и ретраи
+
+- [ ] 4.1 Реализовать `backend/app/workflow/attempts.py`: создание попытки с номером и входным payload, запрет второй активной попытки, события начала и завершения; проверить integration-тестами создание, вторую активную попытку и состав событий без payload
+- [ ] 4.2 Реализовать шаг как попытку ноды: создание шага задачи с ролью ноды и ссылкой на попытку, сессия вида `role`, ход без постановки в очередь и контекст попытки в системном промпте (D8); проверить integration-тестами состав шага, чистый контекст сессии и повторную попытку с новым шагом
+- [ ] 4.3 Реализовать lease и heartbeat попытки: выдача под `SELECT ... FOR UPDATE SKIP LOCKED`, продление, освобождение и `executor_lost` при истёкшем lease (D8); проверить integration-тестами выдачу, продление и потерю lease
+- [ ] 4.4 Реализовать timeout попытки: срок ноды, код `node_timeout`, запрос отмены хода и остановка песочницы; проверить integration-тестами истечение срока и завершение раньше срока
+- [ ] 4.5 Реализовать ретраи попытки по набору повторяемых кодов и `max_attempts` ноды (D13); проверить unit-тестом набор кодов и integration-тестами повторяемый отказ, лимит попыток и неповторяемый отказ
+- [ ] 4.6 Реализовать идемпотентность создания и завершения попытки; проверить integration-тестами повторное создание и повторное завершение без второго события
+
+## 5. Движок в воркере
+
+- [ ] 5.1 Добавить в `backend/app/agent/turns.py` создание хода шага без постановки в очередь по образцу `start_child_turn` (D8); проверить integration-тестом, что ход создаётся в `queued` без задачи очереди и исполняется переданным исполнителем
+- [ ] 5.2 Реализовать задачу `workflow.node` в `backend/app/workflow/engine.py`: взятие попытки под lease, сборка `turn_wiring`, исполнение хода через `execute_turn`, heartbeat попытки и завершение попытки по итогу хода (D8); проверить integration-тестом сквозной ход попытки с тулзами роли
+- [ ] 5.3 Реализовать задачу `workflow.advance`: завершение попыток с завершённым ходом, ретраи, выбор ребра, создание следующей попытки и постановка `workflow.node` под блокировкой прогона (D10); проверить integration-тестами продвижение по ребру, повторный сигнал и гонку двух сигналов
+- [ ] 5.4 Реализовать ноды без модели: `gate` с проверками `artifact_exists` и `artifact_count_min`, `question` и `human_approval` с записью и ожиданием без lease (D9); проверить integration-тестами исходы gate, вопрос и приёмку без слота воркера
+- [ ] 5.5 Подключить сигналы к движку: завершение шага задачи с активным прогоном, ответ на вопрос, решение по подтверждению и подтверждение версии плана ставят `workflow.advance` (D10); проверить integration-тестами каждый сигнал и отсутствие задачи для задачи без прогона
+- [ ] 5.6 Реализовать периодическую задачу `workflow.recover` и зарегистрировать её в `PERIODIC_JOBS` (D11); описать в `docs/OPERATIONS.md`; проверить `tests/integration/test_worker_recovery.py` и тестами потерю исполнителя, завершённый ход, завершённую попытку и потерянный сигнал
+- [ ] 5.7 Научить `office.recover` пропускать шаги активного прогона (D1); проверить integration-тестом, что состояние шага и задачи не меняется
+
+## 6. Handoff по плану, роли и реестр
+
+- [ ] 6.1 Реализовать handoff по плану в `backend/app/workflow/tools/`: проверку ребра по исходу и роли, запись исхода и payload в попытку, коды `handoff_not_in_plan` и `outcome_required` и сохранение кода в записи вызова (D5); описать в `docs/OFFICE.md` и `docs/TOOLS.md`; проверить integration-тестами каждый код ошибки и отсутствие значений payload в событии
+- [ ] 6.2 Определить исход попытки ноды `agent`: по handoff, `no_handoff` без handoff и код хода при отказе (D4); проверить integration-тестами все три случая
+- [ ] 6.3 Скрыть `request_acceptance` в прогоне и добавить `workflow_plan` в набор `team_lead` в `backend/app/office/roles.py` и `backend/app/tools/wiring.py` (D6); проверить `tests/unit/test_tools_registry.py`, `tests/integration/test_tools_wiring.py` и тестом ошибку `tool_not_found` для `request_acceptance` в прогоне
+- [ ] 6.4 Реализовать ноду `human_approval`: подтверждение вида `task_acceptance` с описанием результата из входного payload и артефактов задачи (D6); проверить integration-тестами состав подтверждения, уведомление и переход статусов задачи
+
+## 7. Бюджеты, лимиты и circuit breaker
+
+- [ ] 7.1 Реализовать `backend/app/workflow/budgets.py`: расход прогона по записям `agent_usage` ходов попыток, лимиты из настроек и плана и проверку перед созданием попытки (D12); описать раздел в `docs/WORKFLOW.md`; проверить integration-тестами расчёт расхода, ход без расхода и бюджет по настройкам и плану
+- [ ] 7.2 Реализовать остановку прогона при исчерпании бюджета: код `budget_exhausted`, `blocked` у задачи, уведомление, событие и метрику (D12); проверить integration-тестами исчерпание по стоимости и по токенам и отсутствие новой попытки
+- [ ] 7.3 Реализовать изменение бюджета человеком с событием `workflow.budget_changed` и сохранением накопленного расхода (D12); проверить integration-тестами повышение, лимит ниже расхода и 403 без права
+- [ ] 7.4 Реализовать лимиты итераций и rework с кодами `iteration_limit_reached` и `rework_limit_reached` (D12); проверить integration-тестами оба лимита и переход при недостигнутых лимитах
+- [ ] 7.5 Реализовать circuit breaker по одинаковому коду отказа подряд с кодом `circuit_breaker_open` (D12); проверить integration-тестами порог, смену кода и сброс после успеха
+
+## 8. Frontend
+
+- [ ] 8.1 Расширить типы API и клиентские права (`frontend/src/api/types.ts`, `frontend/src/app/permissions.ts`) объектами плана, версии, прогона, попытки и бюджета; проверить `pnpm typecheck`, `pnpm lint` и `pnpm format`
+- [ ] 8.2 Реализовать блок плана на поверхности задачи `frontend/src/surfaces/task/`: активную версию, ноды, рёбра, лимиты, историю версий и состояние «плана нет»; проверить `pnpm typecheck`, `pnpm lint`, `pnpm format` и e2e-тестом состав блока
+- [ ] 8.3 Реализовать блок прогона: статус, текущую ноду, счётчики, расход, список попыток и кнопки перезапуска и изменения бюджета по правам участника; проверить `pnpm typecheck`, `pnpm lint`, `pnpm format` и e2e-тестом перезапуск и изменение бюджета
+- [ ] 8.4 Реализовать карточку подтверждения версии плана в ассистенте и на поверхности задачи по событию потока `approval_resolved`; проверить `pnpm typecheck`, `pnpm lint`, `pnpm format` и e2e-тестом решение по версии
+- [ ] 8.5 Показывать карточку подтверждения версии в очереди подтверждений по фильтру вида `plan_change`; проверить `pnpm typecheck`, `pnpm lint`, `pnpm format` и e2e-тестом фильтр очереди
+
+## 9. Фиктивный провайдер, eval и e2e
+
+- [ ] 9.1 Научить `backend/scripts/fake_provider.py` сценариям планирования Team Lead и handoff с исходом; проверить `tests/unit/test_fake_provider_scenario.py` и `tests/integration/test_fake_provider.py`
+- [ ] 9.2 Дополнить eval-набор сценариями: план analyst → developer → tester → human approve, rework и отказ с ретраем; проверить `make eval`
+- [ ] 9.3 Добавить e2e-сценарий Phase 5 в `frontend/e2e/` (задача от CEO до приёмки, rework, потеря исполнителя, исчерпание бюджета) и проверить `pnpm test:e2e` на dev-стеке
+
+## 10. Сквозные проверки
+
+- [ ] 10.1 Прогнать весь набор проверок (`make lint`, `make test`, `make eval`, `uv run alembic check`, `openspec validate office-workflow-engine --strict`, `openspec validate --specs --strict`) и устранить расхождения
+- [ ] 10.2 Провести ревью безопасности Phase 5 (содержимое планов, payload попыток и описания изменений вне событий, логов, метрик и спанов; права и области токенов; границы workspace в маршрутах планов и прогонов), пополнить чеклист `docs/SECURITY.md` со ссылками на тесты и проверить `tests/unit/test_security_doc.py`
+- [ ] 10.3 Синхронизировать `memory-bank/activeContext.md` и `memory-bank/progress.md` с результатом Phase 5 и проверить, что сценарий из `docs/WORKFLOW.md` воспроизводится на чистой установке
+
+## Workflow follow-up
+
+- Реализация начинается после архивации change `office-core`: сверить MODIFIED-блоки дельт `handoff`, `office-runner`, `office-roles` и `approvals` с финальным текстом главных спек.
+- После ревью человека и зелёного CI заархивировать `office-workflow-engine` и проверить результат архивации.
+- Создать change для Phase 6 (surfaces) на основе `docs/ROADMAP.md`.
