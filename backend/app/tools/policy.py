@@ -2,8 +2,8 @@
 
 Слой — единственное место, где решается, в каком режиме живёт тулз проекта:
 переопределение из `project_tool_policies` имеет приоритет над режимом каталога,
-а тулзы с обязательным подтверждением остаются в режиме `approval_required`
-независимо от политики.
+а для тулзов с обязательным подтверждением режим `allowed` недостижим: подтверждение
+человека не отключается политикой, но выключить тулз целиком проект может.
 
 Изменение политики — событие аудита `tool.policy_updated`, публикуемое в той же
 транзакции, что и запись. Ключ идемпотентности включает случайный идентификатор
@@ -35,8 +35,9 @@ async def effective_mode(session: AsyncSession, *, project_id: uuid.UUID, spec: 
     """Эффективный режим тулза для проекта (D3).
 
     Переопределение из `project_tool_policies` имеет приоритет над режимом
-    каталога. Для тулза с обязательным подтверждением режим всегда
-    `approval_required`: решение человека не отключается политикой (D3).
+    каталога. Для тулза с обязательным подтверждением режим `allowed` недостижим:
+    решение человека не отключается политикой (D3). Режим `disabled` при этом
+    действует — проект может выключить тулз целиком.
     """
 
     override = await _load_override(session, project_id=project_id, tool_name=spec.name)
@@ -124,13 +125,17 @@ def ensure_mode_allowed(spec: ToolSpec, mode: str) -> None:
 
 
 def _resolve_mode(spec: ToolSpec, override: str | None) -> str:
-    """Режим тулза: обязательное подтверждение, переопределение, режим каталога."""
+    """Режим тулза: переопределение проекта или режим каталога (D3).
 
-    if spec.approval_mandatory:
+    Для тулза с обязательным подтверждением режим `allowed` недостижим: даже если
+    строка политики содержит его, действует `approval_required`. Отключить тулз
+    целиком (`disabled`) проект может — это не ослабляет подтверждение.
+    """
+
+    mode = override if override is not None else spec.default_mode
+    if spec.approval_mandatory and mode == TOOL_MODE_ALLOWED:
         return TOOL_MODE_APPROVAL_REQUIRED
-    if override is not None:
-        return override
-    return spec.default_mode
+    return mode
 
 
 async def _load_override(

@@ -44,6 +44,7 @@ SUBAGENT_SPEC = ToolSpec(
             },
         },
         "required": ["task"],
+        "additionalProperties": False,
     },
     kind=TOOL_KIND_SUBAGENT,
     default_mode=TOOL_MODE_ALLOWED,

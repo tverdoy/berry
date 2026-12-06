@@ -133,14 +133,26 @@ async def test_project_override_wins_over_catalog() -> None:
     assert mode == "disabled"
 
 
-async def test_mandatory_approval_tool_keeps_approval_mode() -> None:
-    """Тулз с обязательным подтверждением не переводится политикой в другой режим."""
+async def test_mandatory_approval_tool_never_becomes_allowed() -> None:
+    """Тулз с обязательным подтверждением не переводится политикой в `allowed` (D3)."""
 
-    mode = await effective_mode(
-        _session({"shell_exec": "allowed"}), project_id=PROJECT_ID, spec=_spec("shell_exec")
-    )
+    for spec in (_spec("shell_exec"), _mcp_spec()):
+        mode = await effective_mode(
+            _session({spec.name: "allowed"}), project_id=PROJECT_ID, spec=spec
+        )
 
-    assert mode == TOOL_MODE_APPROVAL_REQUIRED
+        assert mode == TOOL_MODE_APPROVAL_REQUIRED, spec.name
+
+
+async def test_mandatory_approval_tool_can_be_disabled() -> None:
+    """Обязательный тулз можно выключить целиком: подтверждение при этом не ослабляется."""
+
+    for spec in (_spec("shell_exec"), _mcp_spec()):
+        mode = await effective_mode(
+            _session({spec.name: "disabled"}), project_id=PROJECT_ID, spec=spec
+        )
+
+        assert mode == "disabled", spec.name
 
 
 async def test_effective_modes_covers_all_specs() -> None:

@@ -113,17 +113,10 @@ def test_tools_requiring_sandbox_are_marked() -> None:
 
 
 def test_all_schemas_forbid_additional_properties() -> None:
-    """Лишний аргумент не проходит схему: additionalProperties выключен (D3).
-
-    Схема саб-агента переиспользуется из модуля реализации
-    `app.tools.builtin.subagent`, поэтому закрыть её должен владелец
-    этого модуля; каталог отвечает за схемы, которые объявляет сам.
-    """
+    """Лишний аргумент не проходит схему: additionalProperties выключен (D3)."""
 
     for spec in BUILTIN_SPECS:
         assert spec.parameters.get("type") == "object", spec.name
-        if spec.name == "subagent_spawn":
-            continue
         assert spec.parameters.get("additionalProperties") is False, spec.name
 
 
