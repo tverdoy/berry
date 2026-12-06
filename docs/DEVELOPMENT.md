@@ -149,6 +149,27 @@ Makefile             команды разработки
 | `BERRY_AGENT_STREAM_RETENTION_HOURS` | `24` | срок хранения событий потока сессии |
 | `BERRY_AGENT_MAX_CONCURRENT_TURNS` | `4` | сколько ходов воркер исполняет одновременно |
 | `BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS` | `false` | разрешить base URL провайдера в приватной, loopback и link-local сети; вместе с этим для таких адресов допускается HTTP (локальные Ollama, vLLM, фиктивный провайдер). Публичные адреса остаются только HTTPS |
+| `BERRY_AGENT_MAX_TOOL_ITERATIONS` | `20` | предельное число итераций хода с вызовами тулзов; превышение завершает ход отказом `tool_iteration_limit` |
+| `BERRY_AGENT_APPROVAL_TIMEOUT_SECONDS` | `600` | сколько ход ждёт решения человека по опасному вызову тулза |
+| `BERRY_AGENT_APPROVAL_POLL_SECONDS` | `1` | интервал опроса состояния подтверждения внутри хода |
+| `BERRY_AGENT_SUBAGENT_MAX_ITERATIONS` | `10` | предельное число итераций хода саб-агента |
+| `BERRY_TOOL_RESULT_MAX_BYTES` | `65536` | предел размера результата тулза, который попадает в контекст модели |
+| `BERRY_SANDBOX_ROOT` | `.berry-sandbox` | каталог рабочих копий песочницы; в compose — `/var/lib/berry/sandbox` |
+| `BERRY_SANDBOX_HOST_ROOT` | — | путь к каталогу песочниц на хосте, если воркер исполняется в контейнере и каталог смонтирован |
+| `BERRY_SANDBOX_IMAGE` | `mcr.microsoft.com/playwright:v1.50.1-noble` | образ песочницы; в CI и интеграционных тестах — `alpine:3.20` |
+| `BERRY_SANDBOX_MEMORY` | `1g` | лимит памяти контейнера песочницы |
+| `BERRY_SANDBOX_CPUS` | `1` | лимит CPU контейнера песочницы |
+| `BERRY_SANDBOX_PIDS_LIMIT` | `256` | лимит числа процессов в контейнере песочницы |
+| `BERRY_SANDBOX_EXEC_TIMEOUT_SECONDS` | `120` | таймаут команды в песочнице |
+| `BERRY_SANDBOX_OUTPUT_MAX_BYTES` | `65536` | предел объёма вывода команды в песочнице |
+| `BERRY_SANDBOX_MCP_UID` | `65534` | uid, от которого в песочнице работает stdio-сервер MCP: он не совпадает с uid кода агента |
+| `BERRY_SANDBOX_ORPHAN_HOURS` | `6` | возраст осиротевшей песочницы, после которого её убирает периодическая задача |
+| `BERRY_GIT_API_BASE_URL` | `https://api.github.com` | базовый адрес API git-провайдера (для GitHub Enterprise — свой адрес) |
+| `BERRY_GIT_AUTHOR_NAME` | `berry-agent` | имя автора коммитов агента |
+| `BERRY_GIT_AUTHOR_EMAIL` | `berry-agent@localhost` | почта автора коммитов агента |
+| `BERRY_GIT_ALLOW_LOCAL_REPOS` | `false` | разрешить локальные репозитории (только вне production) |
+| `BERRY_MCP_TIMEOUT_SECONDS` | `30` | таймаут вызова MCP-сервера |
+| `BERRY_MCP_RESULT_MAX_BYTES` | `65536` | предел размера результата MCP-вызова |
 
 Приоритет источников: переменные окружения выше `.env`; из двух файлов (`backend/.env` и `.env` в корне)
 приоритет у корневого.
@@ -156,7 +177,9 @@ Makefile             команды разработки
 В production API и воркер не стартуют, если `BERRY_SESSION_COOKIE_SECURE=false`,
 `BERRY_DATABASE_URL` использует пароль по умолчанию или не задан `BERRY_MASTER_KEY`:
 конфигурация проверяется при запуске. Заданный мастер-ключ проверяется на формат в любом
-окружении: 32 байта в hex или base64 (url-safe).
+окружении: 32 байта в hex или base64 (url-safe). В production запрещено и
+`BERRY_GIT_ALLOW_LOCAL_REPOS=true`: адрес репозитория задаёт пользователь, а чтение с хоста
+выполняет сервер.
 
 Мастер-ключ шифрует ключи провайдеров моделей: у каждого секрета свой ключ данных,
 зашифрованный мастер-ключом. Ротация мастер-ключа в Phase 2 не поддерживается.

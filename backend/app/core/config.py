@@ -71,6 +71,39 @@ class Settings(BaseSettings):
     # запрещены по умолчанию: адрес задаёт пользователь, а запрос делает сервер (D9).
     agent_allow_private_provider_urls: bool = False
 
+    # Phase 3: многошаговый ход, тулзы и ожидание подтверждения (D1, D4).
+    agent_max_tool_iterations: int = Field(default=20, ge=1)
+    agent_approval_timeout_seconds: int = Field(default=600, ge=1)
+    agent_approval_poll_seconds: float = Field(default=1.0, gt=0)
+    agent_subagent_max_iterations: int = Field(default=10, ge=1)
+    tool_result_max_bytes: int = Field(default=65536, ge=1)
+
+    # Песочница: контейнер на ход и рабочая копия репозитория (D5, D6, D18).
+    # sandbox_root — путь внутри окружения воркера, sandbox_host_root — путь на хосте,
+    # если воркер исполняется в контейнере и каталог песочниц смонтирован.
+    sandbox_root: str = ".berry-sandbox"
+    sandbox_host_root: str | None = None
+    sandbox_image: str = "mcr.microsoft.com/playwright:v1.50.1-noble"
+    sandbox_memory: str = "1g"
+    sandbox_cpus: str = "1"
+    sandbox_pids_limit: int = Field(default=256, ge=1)
+    sandbox_exec_timeout_seconds: int = Field(default=120, ge=1)
+    sandbox_output_max_bytes: int = Field(default=65536, ge=1)
+    sandbox_mcp_uid: int = Field(default=65534, ge=1)
+    sandbox_orphan_hours: int = Field(default=6, ge=1)
+
+    # Git: первый провайдер — GitHub, базовый адрес настраивается (D7).
+    git_api_base_url: str = "https://api.github.com"
+    git_author_name: str = "berry-agent"
+    git_author_email: str = "berry-agent@localhost"
+    # Локальные репозитории — только вне production: адрес репозитория задаёт
+    # пользователь, а чтение с хоста выполняет сервер.
+    git_allow_local_repos: bool = False
+
+    # MCP: клиент и ограничение размера результата (D8).
+    mcp_timeout_seconds: int = Field(default=30, ge=1)
+    mcp_result_max_bytes: int = Field(default=65536, ge=1)
+
     # Политика удержания event log.
     event_retention_days: int = 90
     audit_retention_days: int = 365
@@ -98,6 +131,8 @@ def validate_settings(settings: Settings) -> None:
     В production запуск с cookie без флага Secure, с паролем БД по умолчанию или без
     мастер-ключа шифрования секретов запрещён: процесс не стартует, пока оператор не задаст
     безопасные значения. Заданный мастер-ключ проверяется на формат в любом окружении.
+    Локальные репозитории в production запрещены: адрес репозитория задаёт пользователь,
+    а чтение с хоста выполняет сервер.
     """
 
     if settings.master_key is not None:
@@ -116,6 +151,8 @@ def validate_settings(settings: Settings) -> None:
         problems.append("BERRY_SESSION_COOKIE_SECURE=true обязателен в production")
     if settings.database_url == DEFAULT_DATABASE_URL:
         problems.append("BERRY_DATABASE_URL не должен использовать пароль по умолчанию")
+    if settings.git_allow_local_repos:
+        problems.append("BERRY_GIT_ALLOW_LOCAL_REPOS не допускается в production")
     if problems:
         raise ConfigurationError("Небезопасная конфигурация для production: " + "; ".join(problems))
 

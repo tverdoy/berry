@@ -141,6 +141,128 @@ def record_fallback(*, provider_type: str, model: str) -> None:
     AGENT_FALLBACKS.labels(provider_type=provider_type, model=model).inc()
 
 
+# Phase 3: тулзы, подтверждения, песочница, MCP, саб-агенты и PR (D12).
+# Метка tool ограничена: имя встроенного тулза либо служебные значения mcp и subagent.
+# Имена MCP-серверов и их тулзов в метрики не попадают — кардинальность и секреты в безопасности.
+AGENT_TOOL_CALLS = Counter(
+    "agent_tool_calls_total",
+    "Вызовы тулзов агента",
+    ("tool", "kind", "result"),
+)
+AGENT_TOOL_CALL_DURATION = Histogram(
+    "agent_tool_call_duration_seconds",
+    "Длительность вызова тулза",
+    ("tool", "kind"),
+    buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0),
+)
+AGENT_APPROVALS = Counter(
+    "agent_approvals_total",
+    "Решения по запросам подтверждения опасного вызова",
+    ("result",),
+)
+AGENT_APPROVAL_WAIT = Histogram(
+    "agent_approval_wait_seconds",
+    "Ожидание решения человека по запросу подтверждения",
+    buckets=(1.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0),
+)
+SANDBOX_RUNS = Counter(
+    "sandbox_runs_total",
+    "Запуски песочницы",
+    ("result",),
+)
+SANDBOX_RUN_DURATION = Histogram(
+    "sandbox_run_duration_seconds",
+    "Длительность запуска песочницы",
+    buckets=(0.5, 1.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0),
+)
+SANDBOX_EXEC = Counter(
+    "sandbox_exec_total",
+    "Команды, выполненные в песочнице",
+    ("result",),
+)
+SANDBOX_EXEC_DURATION = Histogram(
+    "sandbox_exec_duration_seconds",
+    "Длительность команды в песочнице",
+    buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0),
+)
+MCP_CALLS = Counter(
+    "mcp_calls_total",
+    "Вызовы MCP-серверов",
+    ("transport", "result"),
+)
+MCP_CALL_DURATION = Histogram(
+    "mcp_call_duration_seconds",
+    "Длительность вызова MCP-сервера",
+    ("transport",),
+    buckets=(0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0),
+)
+AGENT_SUBAGENTS = Counter(
+    "agent_subagents_total",
+    "Саб-агенты, порождённые агентом",
+    ("result",),
+)
+GIT_PULL_REQUESTS = Counter(
+    "git_pull_requests_total",
+    "Открытые pull request'ы агента",
+    ("result",),
+)
+
+# Служебные значения метки tool: имена MCP-серверов и их тулзов не раскрываются.
+TOOL_LABEL_MCP = "mcp"
+TOOL_LABEL_SUBAGENT = "subagent"
+TOOL_KIND_BUILTIN = "builtin"
+TOOL_KIND_MCP = "mcp"
+TOOL_KIND_SUBAGENT = "subagent"
+
+
+def tool_metric_label(*, tool: str, kind: str) -> str:
+    """Значение метки tool по D12: имя встроенного тулза либо mcp/subagent.
+
+    Имена MCP-серверов и их тулзов ограничены служебными значениями: иначе в метрики
+    попали бы имена серверов проекта, а кардинальность серий выросла бы без границ.
+    """
+
+    if kind == TOOL_KIND_MCP:
+        return TOOL_LABEL_MCP
+    if kind == TOOL_KIND_SUBAGENT:
+        return TOOL_LABEL_SUBAGENT
+    return tool
+
+
+def record_tool_call(*, tool: str, kind: str, result: str, duration: float) -> None:
+    label = tool_metric_label(tool=tool, kind=kind)
+    AGENT_TOOL_CALLS.labels(tool=label, kind=kind, result=result).inc()
+    AGENT_TOOL_CALL_DURATION.labels(tool=label, kind=kind).observe(duration)
+
+
+def record_approval(*, result: str, wait_seconds: float) -> None:
+    AGENT_APPROVALS.labels(result=result).inc()
+    AGENT_APPROVAL_WAIT.observe(wait_seconds)
+
+
+def record_sandbox_run(*, result: str, duration: float) -> None:
+    SANDBOX_RUNS.labels(result=result).inc()
+    SANDBOX_RUN_DURATION.observe(duration)
+
+
+def record_sandbox_exec(*, result: str, duration: float) -> None:
+    SANDBOX_EXEC.labels(result=result).inc()
+    SANDBOX_EXEC_DURATION.observe(duration)
+
+
+def record_mcp_call(*, transport: str, result: str, duration: float) -> None:
+    MCP_CALLS.labels(transport=transport, result=result).inc()
+    MCP_CALL_DURATION.labels(transport=transport).observe(duration)
+
+
+def record_subagent(*, result: str) -> None:
+    AGENT_SUBAGENTS.labels(result=result).inc()
+
+
+def record_pull_request(*, result: str) -> None:
+    GIT_PULL_REQUESTS.labels(result=result).inc()
+
+
 def render_metrics() -> tuple[bytes, str]:
     """Возвращает тело ответа и content-type для эндпоинта /metrics."""
 

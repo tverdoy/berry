@@ -42,6 +42,14 @@ policy-слой (`app/identity/policy.py`); обработчики роли не
 | `provider.manage` | ✓ | ✓ | — | — | `providers:write` |
 | `agent_session.read` | ✓ | ✓ | ✓ | ✓ | `agent_sessions:read` |
 | `agent_session.write` | ✓ | ✓ | ✓ | — | `agent_sessions:write` |
+| `tool.read` | ✓ | ✓ | ✓ | ✓ | `tools:read` |
+| `tool.manage` | ✓ | ✓ | — | — | `tools:write` |
+| `approval.read` | ✓ | ✓ | ✓ | ✓ | `approvals:read` |
+| `approval.decide` | ✓ | ✓ | — | — | `approvals:write` |
+| `repository.read` | ✓ | ✓ | ✓ | ✓ | `repositories:read` |
+| `repository.manage` | ✓ | ✓ | — | — | `repositories:write` |
+| `mcp.read` | ✓ | ✓ | ✓ | ✓ | `mcp:read` |
+| `mcp.manage` | ✓ | ✓ | — | — | `mcp:write` |
 
 Правила, которые не выражаются таблицей:
 
@@ -54,6 +62,35 @@ policy-слой (`app/identity/policy.py`); обработчики роли не
 сессии аутентификации и остаются у `owner` и `admin`; `member` работает с сессиями агентов
 (`agent_session.read`, `agent_session.write`). Чтение списка провайдеров, их моделей и назначений
 доступно всем ролям, управление провайдерами и проверка подключения — только `owner` и `admin`.
+
+Тулзы, подтверждения, репозиторий и MCP-серверы проекта (Phase 3): чтение каталога тулзов с
+эффективным режимом (`tool.read`), чтение ожидающих и решённых подтверждений (`approval.read`),
+чтение настроек репозитория (`repository.read`) и чтение списка MCP-серверов (`mcp.read`)
+доступны всем ролям. Изменение политики тулзов (`tool.manage`), решение по подтверждению
+опасного вызова (`approval.decide`), изменение настроек репозитория (`repository.manage`) и
+управление MCP-серверами (`mcp.manage`) остаются у `owner` и `admin`. Чтение вызовов тулзов,
+саб-агентов и песочницы сессии покрывается существующим `agent_session.read`.
+
+### Области прав personal access token (Phase 3)
+
+Каждое действие требует ровно одну область; область чтения отделена от области записи, поэтому
+токен на чтение не выполняет изменение.
+
+| Действие | Область токена |
+|---|---|
+| `tool.read` | `tools:read` |
+| `tool.manage` | `tools:write` |
+| `approval.read` | `approvals:read` |
+| `approval.decide` | `approvals:write` |
+| `repository.read` | `repositories:read` |
+| `repository.manage` | `repositories:write` |
+| `mcp.read` | `mcp:read` |
+| `mcp.manage` | `mcp:write` |
+
+Область `repositories:read` покрывает чтение настроек репозитория проекта
+(`GET /repository`), область `repositories:write` — их изменение и удаление (`PUT /repository`,
+`DELETE /repository`). Токен с областью `repositories:read` читает настройки, но не меняет их:
+для изменения нужна область `repositories:write`.
 
 ## Аутентификация
 
@@ -109,6 +146,13 @@ policy-слой (`app/identity/policy.py`); обработчики роли не
 К классу `audit` также относятся события конфигурации провайдеров моделей: `provider.created`,
 `provider.updated`, `provider.deleted`, `provider.model_created`, `provider.model_updated`,
 `provider.model_deleted`, `model.assignment_updated`. Значение ключа провайдера в них не публикуется.
+
+События тулзов, подтверждений, репозитория, PR и MCP-серверов (Phase 3) тоже относятся к классу
+`audit`: `tool.approval_requested`, `tool.approval_approved`, `tool.approval_denied`,
+`tool.approval_expired`, `tool.approval_cancelled`, `tool.policy_updated`,
+`repository.configured`, `repository.updated`, `repository.removed`, `git.pull_request_opened`,
+`mcp.server_created`, `mcp.server_updated`, `mcp.server_deleted`. Аргументы и результаты
+вызовов тулзов, текст задания саб-агента и значения секретов в события не попадают.
 
 Глобальные события доступа (вход, выход, отзыв сессии, выпуск и отзыв токена, неудачная попытка)
 не привязаны к workspace: они видны субъекту действия и пользователям с ролью `owner` хотя бы

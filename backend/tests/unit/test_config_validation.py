@@ -112,3 +112,70 @@ def test_agent_runtime_settings_out_of_range_are_rejected(
 ) -> None:
     with pytest.raises(ValidationError):
         Settings(**overrides)  # type: ignore[arg-type]
+
+
+def test_phase_three_defaults_match_design() -> None:
+    settings = Settings()
+
+    assert settings.agent_max_tool_iterations == 20
+    assert settings.agent_approval_timeout_seconds == 600
+    assert settings.agent_approval_poll_seconds == 1.0
+    assert settings.agent_subagent_max_iterations == 10
+    assert settings.tool_result_max_bytes == 65536
+    assert settings.sandbox_root == ".berry-sandbox"
+    assert settings.sandbox_host_root is None
+    assert settings.sandbox_image == "mcr.microsoft.com/playwright:v1.50.1-noble"
+    assert settings.sandbox_memory == "1g"
+    assert settings.sandbox_cpus == "1"
+    assert settings.sandbox_pids_limit == 256
+    assert settings.sandbox_exec_timeout_seconds == 120
+    assert settings.sandbox_output_max_bytes == 65536
+    assert settings.sandbox_mcp_uid == 65534
+    assert settings.sandbox_orphan_hours == 6
+    assert settings.git_api_base_url == "https://api.github.com"
+    assert settings.git_author_name == "berry-agent"
+    assert settings.git_author_email == "berry-agent@localhost"
+    assert settings.git_allow_local_repos is False
+    assert settings.mcp_timeout_seconds == 30
+    assert settings.mcp_result_max_bytes == 65536
+
+
+def test_production_rejects_local_repositories() -> None:
+    settings = Settings(
+        environment="production",
+        session_cookie_secure=True,
+        database_url=CUSTOM_DATABASE_URL,
+        master_key=MASTER_KEY,
+        git_allow_local_repos=True,
+    )
+
+    with pytest.raises(ConfigurationError, match="BERRY_GIT_ALLOW_LOCAL_REPOS"):
+        validate_settings(settings)
+
+
+def test_local_repositories_are_allowed_outside_production() -> None:
+    validate_settings(Settings(environment="development", git_allow_local_repos=True))
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"agent_max_tool_iterations": 0},
+        {"agent_approval_timeout_seconds": 0},
+        {"agent_approval_poll_seconds": 0.0},
+        {"agent_subagent_max_iterations": 0},
+        {"tool_result_max_bytes": 0},
+        {"sandbox_pids_limit": 0},
+        {"sandbox_exec_timeout_seconds": 0},
+        {"sandbox_output_max_bytes": 0},
+        {"sandbox_mcp_uid": 0},
+        {"sandbox_orphan_hours": 0},
+        {"mcp_timeout_seconds": 0},
+        {"mcp_result_max_bytes": 0},
+    ],
+)
+def test_phase_three_settings_out_of_range_are_rejected(
+    overrides: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        Settings(**overrides)  # type: ignore[arg-type]
