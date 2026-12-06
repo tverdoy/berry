@@ -159,6 +159,8 @@ jobs:
       # Фиктивный git-хост: e2e открывает PR без внешнего GitHub (D7).
       BERRY_E2E_FAKE_GIT_HOST_URL: http://127.0.0.1:8002
       BERRY_GIT_API_BASE_URL: http://127.0.0.1:8002
+      # Фиктивный MCP-сервер: тулзы MCP без внешнего сервера (D8).
+      BERRY_E2E_FAKE_MCP_URL: http://127.0.0.1:8003/mcp
       # Локальный репозиторий e2e-сценария: вне production он разрешён (D6).
       BERRY_GIT_ALLOW_LOCAL_REPOS: "true"
       # Песочница e2e: образ из CI и каталог рабочих копий (D18).
@@ -216,6 +218,20 @@ jobs:
           cat /tmp/fake-git-host.log
           exit 1
         working-directory: backend
+      - name: Запустить фиктивный MCP-сервер
+        run: |
+          nohup uv run python -m scripts.fake_mcp_server --host 127.0.0.1 --port 8003 > /tmp/fake-mcp.log 2>&1 &
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8003/health > /dev/null; then
+              echo "Фиктивный MCP-сервер готов"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Фиктивный MCP-сервер не ответил"
+          cat /tmp/fake-mcp.log
+          exit 1
+        working-directory: backend
       - name: Дождаться readiness
         run: |
           for attempt in $(seq 1 60); do
@@ -254,4 +270,5 @@ jobs:
           cat /tmp/worker.log
           cat /tmp/fake-provider.log
           cat /tmp/fake-git-host.log
+          cat /tmp/fake-mcp.log
 

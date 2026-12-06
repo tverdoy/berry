@@ -190,17 +190,19 @@ function composeExec(args: string[]): string {
 /**
  * Локальный bare-репозиторий с одним коммитом в каталоге песочниц воркера.
  *
- * Зеркало, рабочая копия и публикация ветки идут внутри контейнера воркера,
- * поэтому репозиторий создаётся там же. slug — имя репозитория для фиктивного
- * git-хоста в форме owner/repo, выведенное из адреса.
+ * Зеркало, рабочая копия и публикация ветки идут в окружении воркера, поэтому
+ * репозиторий создаётся там же. slug — имя репозитория для фиктивного git-хоста
+ * в форме owner/repo, выведенное из адреса.
+ *
+ * Режим выбирается по окружению процесса тестов:
+ *  - `BERRY_SANDBOX_ROOT` задана — воркер работает на хосте (CI), каталог песочниц
+ *    доступен напрямую, и репозиторий создаётся локально;
+ *  - переменной нет — воркер работает в контейнере compose, и репозиторий создаётся
+ *    через `docker compose exec`.
  */
 export function seedLocalRepository(name: string): { url: string; slug: string } {
   if (!/^[a-z0-9-]+$/.test(name)) {
     throw new Error(`Имя репозитория для e2e: строчные буквы, цифры и дефис (${name})`);
-  }
-  const sandboxRoot = composeExec(['printenv', 'BERRY_SANDBOX_ROOT']).trim();
-  if (!sandboxRoot) {
-    throw new Error('В воркере не задана настройка BERRY_SANDBOX_ROOT');
   }
   const script = [
     'set -eu',
@@ -216,9 +218,32 @@ export function seedLocalRepository(name: string): { url: string; slug: string }
     'git add -A',
     'git commit -qm init',
     `git push -q "$root/${name}.git" main:refs/heads/main`,
+    // Рабочая копия удаляется не изнутри себя: удалять текущий каталог нельзя.
+    'cd "$root"',
     `rm -rf "$root/${name}-seed"`,
   ].join('\n');
-  composeExec(['sh', '-lc', script]);
+  const hostRoot = process.env.BERRY_SANDBOX_ROOT;
+  let sandboxRoot: string;
+  if (hostRoot) {
+    if (!path.isAbsolute(hostRoot)) {
+      throw new Error(
+        `BERRY_SANDBOX_ROOT в окружении тестов должен быть абсолютным путём (${hostRoot})`,
+      );
+    }
+    // Воркер на хосте: каталог песочниц тот же, что и у процесса тестов.
+    execFileSync('sh', ['-c', script], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      env: { ...process.env, BERRY_SANDBOX_ROOT: hostRoot },
+    });
+    sandboxRoot = hostRoot;
+  } else {
+    sandboxRoot = composeExec(['printenv', 'BERRY_SANDBOX_ROOT']).trim();
+    if (!sandboxRoot) {
+      throw new Error('В воркере не задана настройка BERRY_SANDBOX_ROOT');
+    }
+    composeExec(['sh', '-lc', script]);
+  }
   return { url: `${sandboxRoot}/e2e/${name}.git`, slug: `e2e/${name}` };
 }
 

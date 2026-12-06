@@ -35,6 +35,8 @@ async function csrfToken(context: BrowserContext): Promise<string> {
 }
 
 test('admin настраивает провайдера, модель, цепочку и удаление', async ({ browser }) => {
+  // Сценарий проходит весь экран провайдеров: 30 секунд по умолчанию в CI не хватает.
+  test.setTimeout(120_000);
   const suffix = uniqueSuffix();
   const workspaceId = await ownerWorkspaceId();
   const admin = await seedUserWithRole(browser, 'admin', `provider-admin-${suffix}`);
