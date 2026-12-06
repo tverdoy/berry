@@ -31,6 +31,17 @@ from app.agent.turns import request_cancel
 from app.core.config import Settings, get_settings
 from app.core.db import session_scope
 from app.office.approvals import DECISION_APPROVE, DECISION_DENY
+from app.office.contracts import (
+    APPROVAL_KIND_TASK_ACCEPTANCE,
+    ERROR_NO_HANDOFF,
+    QUESTION_ANSWERED,
+    STEP_FAILED,
+    STEP_SOURCE_AGENT,
+    STEP_SUCCEEDED,
+    TASK_BLOCKED,
+    TASK_DONE,
+    TASK_IN_PROGRESS,
+)
 from app.office.events import (
     APPROVAL_APPROVED as EVENT_APPROVAL_APPROVED,
 )
@@ -40,7 +51,26 @@ from app.office.events import (
 from app.office.events import (
     APPROVAL_REQUESTED as EVENT_APPROVAL_REQUESTED,
 )
-from app.office.roles import ROLE_DEVELOPER
+from app.office.events import (
+    HANDOFF_CREATED as EVENT_HANDOFF_CREATED,
+)
+from app.office.events import (
+    QUESTION_ANSWERED as EVENT_QUESTION_ANSWERED,
+)
+from app.office.events import (
+    QUESTION_ASKED as EVENT_QUESTION_ASKED,
+)
+from app.office.events import (
+    TASK_STEP_STARTED as EVENT_TASK_STEP_STARTED,
+)
+from app.office.roles import (
+    ROLE_ANALYST,
+    ROLE_CEO,
+    ROLE_DEVELOPER,
+    ROLE_TEAM_LEAD,
+    ROLE_TESTER,
+)
+from app.office.runner import close_step_turn, start_step_turn, step_turn_span
 from app.tools.contracts import (
     APPROVAL_APPROVED,
     APPROVAL_DENIED,
@@ -386,6 +416,30 @@ async def _run_with_tools(turn: EvalTurn, *, driver: EvalSandboxDriver, sandbox_
         )
 
 
+async def _run_step_turn(turn: EvalTurn, *, driver: EvalSandboxDriver, sandbox_root: Path) -> str:
+    """Ход шага задачи по пути воркера: шаг в `running`, спан и закрытие шага (D3, D11)."""
+
+    settings = Settings(
+        sandbox_root=str(sandbox_root),
+        sandbox_image="alpine:3.20",
+        agent_approval_poll_seconds=0.05,
+    )
+    async with step_turn_span(turn_id=turn.turn_id):
+        await start_step_turn(turn_id=turn.turn_id)
+        async with turn_wiring(turn_id=turn.turn_id, driver=driver, settings=settings) as wiring:
+            if wiring is None:
+                raise AssertionError("Сборка хода не собрана")
+            result = await execute_turn(
+                turn_id=turn.turn_id,
+                job_id=turn.job_id,
+                registry=wiring.registry,
+                executor_factory=wiring.executor_factory,
+                system_prompt=wiring.system_prompt,
+            )
+        await close_step_turn(turn_id=turn.turn_id)
+    return result
+
+
 def _tool_model(harness: Harness) -> EvalModel:
     """Модель прогона с поддержкой вызовов тулзов."""
 
@@ -566,6 +620,150 @@ async def mcp_tool_call_requires_approval(harness: Harness) -> None:
     )
 
 
+# Тексты офисных сценариев фиктивного провайдера: по ним проверяется, что в журнал
+# событий не попадают ни вопрос, ни ответ, ни сводка приёмки (D11).
+OFFICE_QUESTION_TEXT = "Какой срок сдачи задачи?"
+OFFICE_ANSWER_TEXT = "Срок сдачи — пятница."
+OFFICE_ACCEPTANCE_SUMMARY = "Работа по задаче выполнена, прошу принять."
+
+
+async def assistant_creates_task_and_hands_it_off(harness: Harness) -> None:
+    """Ассистент создаёт задачу и передаёт её роли: handoff создаёт и запускает шаг (D3, D7)."""
+
+    driver = EvalSandboxDriver()
+    first = await harness.prepare_turn(
+        models=[_tool_model(harness)],
+        content="Создай задачу [office:task_create]",
+    )
+    with _sandbox_root() as root:
+        result = await _run_with_tools(first, driver=driver, sandbox_root=root)
+    _expect(result == TURN_SUCCEEDED, f"Первый ход завершился со статусом {result}")
+
+    tasks = await harness.tasks()
+    _expect(len(tasks) == 1, f"Задач проекта: {len(tasks)}, ожидалась одна")
+    task_id = tasks[0].id
+
+    second = await harness.send_turn(
+        session_id=first.session_id,
+        content=f'Передай задачу роли [office:handoff {{"task_id": "{task_id}"}}]',
+    )
+    with _sandbox_root() as root:
+        result = await _run_with_tools(second, driver=driver, sandbox_root=root)
+    _expect(result == TURN_SUCCEEDED, f"Второй ход завершился со статусом {result}")
+
+    steps = await harness.steps(task_id)
+    _expect(len(steps) == 1, f"Шагов задачи: {len(steps)}, ожидался один")
+    step = steps[0]
+    _expect(
+        (step.seq, step.role_key, step.from_role, step.source)
+        == (1, ROLE_TEAM_LEAD, ROLE_CEO, STEP_SOURCE_AGENT),
+        f"Шаг передачи: seq={step.seq}, роль={step.role_key}, "
+        f"отправитель={step.from_role}, источник={step.source}",
+    )
+    _expect(
+        step.session_id is not None and step.turn_id is not None,
+        "Шаг передачи не запущен: нет сессии роли или хода",
+    )
+
+    tasks = await harness.tasks()
+    _expect(
+        (tasks[0].status, tasks[0].current_role) == (TASK_IN_PROGRESS, ROLE_TEAM_LEAD),
+        f"Задача после передачи: статус={tasks[0].status}, роль={tasks[0].current_role}",
+    )
+
+    types = [event.type for event in await harness.events()]
+    _expect(EVENT_HANDOFF_CREATED in types, "Событие handoff.created не опубликовано")
+    _expect(EVENT_TASK_STEP_STARTED in types, "Событие task.step_started не опубликовано")
+
+
+async def step_asks_human_and_continues_after_answer(harness: Harness) -> None:
+    """Роль задаёт вопрос человеку из шага: ход ждёт ответа и продолжается (D5)."""
+
+    turn = await harness.prepare_step_turn(
+        models=[_tool_model(harness)],
+        role_key=ROLE_ANALYST,
+        content="Уточни срок сдачи задачи [office:ask_human]",
+    )
+    driver = EvalSandboxDriver()
+    with _sandbox_root() as root:
+        running = asyncio.create_task(_run_step_turn(turn, driver=driver, sandbox_root=root))
+        answered = await harness.answer_pending(turn.turn_id, OFFICE_ANSWER_TEXT)
+        result = await running
+    _expect(answered == 1, f"Ответов на вопросы: {answered}, ожидался один")
+    _expect(result == TURN_SUCCEEDED, f"Ход завершился со статусом {result}")
+
+    questions = await harness.questions(turn.turn_id)
+    _expect(len(questions) == 1, f"Вопросов хода: {len(questions)}, ожидался один")
+    question = questions[0]
+    _expect(question.status == QUESTION_ANSWERED, f"Статус вопроса: {question.status}")
+    _expect(question.answer == OFFICE_ANSWER_TEXT, "Ответ человека не сохранён")
+    _expect(str(question.answered_by) == str(harness.owner_id), "Автор ответа не записан")
+
+    steps = await harness.steps(question.task_id)
+    _expect(len(steps) == 1, f"Шагов задачи: {len(steps)}, ожидался один")
+    _expect(
+        (steps[0].status, steps[0].error_code) == (STEP_FAILED, ERROR_NO_HANDOFF),
+        f"Шаг без handoff: статус={steps[0].status}, код={steps[0].error_code}",
+    )
+    tasks = await harness.tasks()
+    _expect(tasks[0].status == TASK_BLOCKED, f"Статус задачи: {tasks[0].status}")
+
+    journal = await harness.events()
+    types = [event.type for event in journal]
+    _expect(EVENT_QUESTION_ASKED in types, "Событие question.asked не опубликовано")
+    _expect(EVENT_QUESTION_ANSWERED in types, "Событие question.answered не опубликовано")
+    payloads = [str(event.payload) for event in journal]
+    _expect(
+        all(OFFICE_QUESTION_TEXT not in item for item in payloads),
+        "Текст вопроса попал в событие",
+    )
+    _expect(
+        all(OFFICE_ANSWER_TEXT not in item for item in payloads),
+        "Текст ответа попал в событие",
+    )
+
+
+async def step_requests_acceptance_and_closes_on_approval(harness: Harness) -> None:
+    """Роль запрашивает приёмку: подтверждение человека закрывает задачу и шаг (D5, D6)."""
+
+    turn = await harness.prepare_step_turn(
+        models=[_tool_model(harness)],
+        role_key=ROLE_TESTER,
+        content="Запроси приёмку задачи [office:request_acceptance]",
+    )
+    driver = EvalSandboxDriver()
+    with _sandbox_root() as root:
+        running = asyncio.create_task(_run_step_turn(turn, driver=driver, sandbox_root=root))
+        decided = await harness.decide_pending(turn.turn_id, DECISION_APPROVE)
+        result = await running
+    _expect(decided == 1, f"Решений по запросам: {decided}, ожидалось одно")
+    _expect(result == TURN_SUCCEEDED, f"Ход завершился со статусом {result}")
+
+    approvals = await harness.approvals(turn.turn_id)
+    _expect(len(approvals) == 1, f"Запросов подтверждения: {len(approvals)}, ожидался один")
+    approval = approvals[0]
+    _expect(
+        (approval.kind, approval.status) == (APPROVAL_KIND_TASK_ACCEPTANCE, APPROVAL_APPROVED),
+        f"Запрос приёмки: вид={approval.kind}, статус={approval.status}",
+    )
+
+    tasks = await harness.tasks()
+    _expect(len(tasks) == 1, f"Задач проекта: {len(tasks)}, ожидалась одна")
+    _expect(tasks[0].status == TASK_DONE, f"Статус задачи: {tasks[0].status}")
+    steps = await harness.steps(tasks[0].id)
+    _expect(len(steps) == 1, f"Шагов задачи: {len(steps)}, ожидался один")
+    _expect(steps[0].status == STEP_SUCCEEDED, f"Статус шага: {steps[0].status}")
+
+    journal = await harness.events()
+    types = [event.type for event in journal]
+    _expect(EVENT_APPROVAL_REQUESTED in types, "Событие approval.requested не опубликовано")
+    _expect(EVENT_APPROVAL_APPROVED in types, "Событие approval.approved не опубликовано")
+    _expect(
+        all(OFFICE_ACCEPTANCE_SUMMARY not in str(event.payload) for event in journal),
+        "Сводка приёмки попала в событие",
+    )
+
+
 CASES: tuple[Case, ...] = (
     Case(
         "stream_matches_message",
@@ -645,6 +843,24 @@ CASES: tuple[Case, ...] = (
         "mcp_tool_call_requires_approval",
         "тулз фиктивного MCP-сервера вызывается после подтверждения",
         mcp_tool_call_requires_approval,
+        fake_only=True,
+    ),
+    Case(
+        "assistant_creates_task_and_hands_it_off",
+        "ассистент создаёт задачу и передаёт её роли через handoff",
+        assistant_creates_task_and_hands_it_off,
+        fake_only=True,
+    ),
+    Case(
+        "step_asks_human_and_continues_after_answer",
+        "роль задаёт вопрос человеку из шага и продолжает ход после ответа",
+        step_asks_human_and_continues_after_answer,
+        fake_only=True,
+    ),
+    Case(
+        "step_requests_acceptance_and_closes_on_approval",
+        "роль запрашивает приёмку, подтверждение закрывает задачу и шаг",
+        step_requests_acceptance_and_closes_on_approval,
         fake_only=True,
     ),
 )

@@ -74,7 +74,7 @@
 ## 10. Фиктивный провайдер, eval и e2e
 
 - [x] 10.1 Научить `backend/scripts/fake_provider.py` сценариям офисных тулзов (`task_create`, `handoff`, `ask_human`, `request_acceptance`, `artifact_create`, `open_surface`); проверить `tests/unit/test_fake_provider_scenario.py` и `tests/integration/test_fake_provider.py`
-- [ ] 10.2 Дополнить eval-набор сценариями: ассистент создаёт задачу и делает handoff, аналитик задаёт вопрос, тестировщик запрашивает приёмку; проверить `make eval`
+- [x] 10.2 Дополнить eval-набор сценариями: ассистент создаёт задачу и делает handoff, аналитик задаёт вопрос, тестировщик запрашивает приёмку; проверить `make eval`
 - [ ] 10.3 Добавить e2e-сценарий Phase 4 в `frontend/e2e/` (split-screen оболочка, создание задачи ассистентом, вопрос и ответ, приёмка, доска со статусом `done`) и проверить `pnpm test:e2e` на dev-стеке
 
 ## 11. Сквозные проверки
