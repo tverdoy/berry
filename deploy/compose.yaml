@@ -35,6 +35,8 @@ services:
       - "5433:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      # Тестовая БД для integration-тестов: создаётся один раз при инициализации тома.
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U berry -d berry"]
       interval: 5s
