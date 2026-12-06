@@ -20,6 +20,7 @@ from app.agent.models import (
     AgentTurn,
 )
 from app.tools.contracts import (
+    MCP_TRANSPORT_HTTP,
     TOOL_CALL_CANCELLED,
     TOOL_CALL_RUNNING,
     TOOL_KIND_BUILTIN,
@@ -34,7 +35,7 @@ from app.tools.contracts import (
     TurnToolScope,
 )
 from app.tools.executor import TurnToolExecutor, cancel_open_tool_calls
-from app.tools.models import AgentToolCall
+from app.tools.models import AgentToolCall, McpServer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -182,10 +183,18 @@ async def test_span_and_log_use_service_tool_label(
         default_mode=TOOL_MODE_ALLOWED,
         approval_mandatory=False,
     )
+    server = McpServer(
+        project_id=project_id,
+        name="echo",
+        transport=MCP_TRANSPORT_HTTP,
+        url="https://mcp.example.com/mcp",
+    )
+    db_session.add(server)
+    await db_session.commit()
     binding = ToolBinding(
         spec=spec,
         builtin=RaisingTool(spec, RuntimeError("сбой")),
-        mcp_server_id=uuid.uuid4(),
+        mcp_server_id=server.id,
         mcp_tool_name="echo",
     )
     agent_session, turn = await _seed_turn(

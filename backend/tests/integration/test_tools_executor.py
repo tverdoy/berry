@@ -96,11 +96,18 @@ class FakeMcp:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
+    async def discover(self, session: AsyncSession) -> tuple[ToolBinding, ...]:
+        """Реестр хода уже собран: обнаружение в исполнителе не используется."""
+        return ()
+
     async def call(
         self, binding: ToolBinding, arguments: dict[str, Any], ctx: ToolRunContext
     ) -> ToolResult:
         self.calls.append((binding.name, arguments))
         return ToolResult(content="ответ сервера")
+
+    async def aclose(self) -> None:
+        """Закрывать нечего: транспортов у фейка нет."""
 
 
 class FakeRegistry:
