@@ -1,25 +1,45 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { errorMessage } from '../api/client';
-import type { AgentMessage, AgentSessionTotals, AgentTurn, AgentUsage } from '../api/types';
+import type {
+  AgentMessage,
+  AgentSessionTotals,
+  AgentToolCall,
+  AgentTurn,
+  AgentUsage,
+  SandboxRun,
+  ToolApproval,
+} from '../api/types';
 import {
   cancelTurn,
+  decideApproval,
+  fetchApprovals,
   fetchMessages,
+  fetchSandbox,
   fetchSession,
+  fetchToolCalls,
   fetchTotals,
   fetchUsage,
   sendMessage,
 } from './api';
 import { createStreamClient } from './stream-client';
 import type { AgentStreamFrame, StreamClient, StreamStatus } from './stream-client';
+import { parseApprovalEvent, parseSubagentEvent, parseToolCallEvent } from './stream-events';
+import type { ApprovalEvent, SubagentEvent, ToolCallEvent } from './stream-events';
+import { mergeApprovalViews, mergeSubagentViews, mergeToolCallViews } from './views';
+import type { ApprovalView, SubagentView, ToolCallView } from './views';
 
 /** Размер страницы истории: столько сообщений клиент держит за один запрос. */
 const MESSAGE_PAGE_SIZE = 20;
 
 /** Итог хода, который клиент показывает у сообщения ассистента. */
 export interface TurnOutcome {
-  kind: 'failed' | 'cancelled';
+  kind: 'failed' | 'cancelled' | 'completed';
   code: string | null;
+  /** Число вызовов тулзов хода: событие turn_completed дополняется счётчиками (D11). */
+  toolCalls?: number;
+  /** Число итераций хода: вызовы модели с тулзами повторяют цикл. */
+  iterations?: number;
 }
 
 export interface AgentChat {
@@ -35,9 +55,27 @@ export interface AgentChat {
   loaded: boolean;
   hasMoreHistory: boolean;
   loadingHistory: boolean;
+  /** Вызовы тулзов сессии: блоки между сообщениями. */
+  toolCalls: ToolCallView[];
+  /** Запросы подтверждения сессии: карточки с решением. */
+  approvals: ApprovalView[];
+  /** Саб-агенты сессии: блоки порождения и итога. */
+  subagents: SubagentView[];
+  /** Последняя песочница сессии: контейнер, рабочая копия и ветка. */
+  sandbox: SandboxRun | null;
+  /** Ошибка чтения вызовов тулзов и подтверждений: переписка продолжает работать. */
+  toolsError: string | null;
+  /** Решения, отправленные вручную: итоговый статус приходит событием потока. */
+  submittedDecisions: Map<string, 'approve' | 'deny'>;
+  /** Решение по подтверждению, которое сейчас отправляется. */
+  busyDecisionId: string | null;
   loadOlder: () => Promise<void>;
   send: (content: string) => Promise<void>;
   cancel: () => Promise<void>;
+  /** Подтверждение или отклонение вызова с комментарием. */
+  decide: (approvalId: string, decision: 'approve' | 'deny', comment: string) => Promise<void>;
+  /** Раскрытие блока вызова: аргументы и результат запрашиваются у API. */
+  expandToolCall: (id: string) => void;
 }
 
 interface ChatParams {
@@ -47,12 +85,16 @@ interface ChatParams {
 }
 
 /**
- * Состояние переписки сессии: сообщения, поток, токены и стоимость.
+ * Состояние переписки сессии: сообщения, поток, токены, стоимость и тулзы.
  *
  * Источник истины — сервер: накопленный текст потока показывается как живой
  * ответ, а по завершении хода заменяется итоговым сообщением с идентификатором
  * сервера. Обрыв потока не теряет фрагменты: клиент переподключается с
  * последнего полученного seq.
+ *
+ * Вызовы тулзов, подтверждения и саб-агенты приходят двумя путями: событиями
+ * потока (статус, длительность, длина результата) и API (аргументы, результат,
+ * порядковый номер). Событие обновляет статус сразу, API дополняет деталями.
  */
 export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams): AgentChat {
   const [messages, setMessages] = useState<AgentMessage[]>([]);
@@ -67,6 +109,21 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
   const [hasMoreHistory, setHasMoreHistory] = useState(false);
   const [nextBeforeSeq, setNextBeforeSeq] = useState<number | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
+
+  // Вызовы тулзов: записи из API и живое состояние из событий потока.
+  const [toolCallRecords, setToolCallRecords] = useState<Map<string, AgentToolCall>>(new Map());
+  const [toolCallEvents, setToolCallEvents] = useState<Map<string, ToolCallEvent>>(new Map());
+  // Подтверждения: список запросов проекта и решения из событий потока.
+  const [approvalRecords, setApprovalRecords] = useState<Map<string, ApprovalView>>(new Map());
+  const [approvalEvents, setApprovalEvents] = useState<Map<string, ApprovalEvent>>(new Map());
+  // Саб-агенты приходят только событиями потока: их текст в поток не попадает.
+  const [subagentEvents, setSubagentEvents] = useState<Map<string, SubagentEvent>>(new Map());
+  const [sandbox, setSandbox] = useState<SandboxRun | null>(null);
+  const [toolsError, setToolsError] = useState<string | null>(null);
+  const [submittedDecisions, setSubmittedDecisions] = useState<Map<string, 'approve' | 'deny'>>(
+    new Map(),
+  );
+  const [busyDecisionId, setBusyDecisionId] = useState<string | null>(null);
 
   // Ходы, у которых уже есть итоговое сообщение: их события потока не повторяют вывод.
   const completedTurnsRef = useRef<Set<string>>(new Set());
@@ -83,6 +140,54 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
       }
     }
   }, []);
+
+  const loadToolCalls = useCallback(async (): Promise<void> => {
+    if (!sessionId) {
+      return;
+    }
+    try {
+      const page = await fetchToolCalls(workspaceId, projectId, sessionId);
+      setToolCallRecords(new Map(page.tool_calls.map((call) => [call.id, call])));
+      setToolsError(null);
+    } catch (cause) {
+      setToolsError(errorMessage(cause));
+    }
+  }, [workspaceId, projectId, sessionId]);
+
+  const loadApprovals = useCallback(async (): Promise<void> => {
+    if (!sessionId) {
+      return;
+    }
+    try {
+      const page = await fetchApprovals(workspaceId, projectId, { status: 'pending' });
+      const next = new Map<string, ApprovalView>();
+      for (const item of page.approvals) {
+        // Список запросов проектный: в переписке показываются только запросы этой сессии.
+        if (item.session_id && item.session_id !== sessionId) {
+          continue;
+        }
+        next.set(item.id, toApprovalView(item));
+      }
+      // Список ожидающих запросов заменяется целиком: решённые подтверждения
+      // остаются в карточке по событию потока и по записи вызова тулза.
+      setApprovalRecords(next);
+      setToolsError(null);
+    } catch (cause) {
+      setToolsError(errorMessage(cause));
+    }
+  }, [workspaceId, projectId, sessionId]);
+
+  const loadSandbox = useCallback(async (): Promise<void> => {
+    if (!sessionId) {
+      return;
+    }
+    try {
+      const run = await fetchSandbox(workspaceId, projectId, sessionId);
+      setSandbox(run);
+    } catch {
+      // Песочница — справочные данные: отсутствие не мешает показывать переписку.
+    }
+  }, [workspaceId, projectId, sessionId]);
 
   const loadSession = useCallback(async (): Promise<void> => {
     if (!sessionId) {
@@ -107,7 +212,19 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
     } catch (cause) {
       setError(errorMessage(cause));
     }
-  }, [workspaceId, projectId, sessionId, markCompletedTurns]);
+    // Вызовы тулзов и подтверждения читаются отдельно: их отсутствие не ломает переписку.
+    void loadToolCalls();
+    void loadApprovals();
+    void loadSandbox();
+  }, [
+    workspaceId,
+    projectId,
+    sessionId,
+    markCompletedTurns,
+    loadToolCalls,
+    loadApprovals,
+    loadSandbox,
+  ]);
 
   const refreshActiveTurn = useCallback(async (): Promise<void> => {
     if (!sessionId) {
@@ -123,6 +240,53 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
 
   const handleFrame = useCallback(
     (frame: AgentStreamFrame): void => {
+      // События тулзов, подтверждений и саб-агентов несут собственные
+      // идентификаторы, поэтому обрабатываются до проверки хода.
+      if (frame.type === 'tool_call_started' || frame.type === 'tool_call_completed') {
+        const event = parseToolCallEvent(frame.data);
+        if (event) {
+          setToolCallEvents((current) => {
+            const next = new Map(current);
+            next.set(event.id, mergeEvent(current.get(event.id), event));
+            return next;
+          });
+          void loadToolCalls();
+          if (frame.type === 'tool_call_started') {
+            // Песочница создаётся лениво при первом обращении к тулзу.
+            void loadSandbox();
+          }
+        }
+        return;
+      }
+
+      if (frame.type === 'approval_requested' || frame.type === 'approval_resolved') {
+        const event = parseApprovalEvent(frame.data);
+        if (event) {
+          setApprovalEvents((current) => {
+            const next = new Map(current);
+            next.set(event.id, mergeEvent(current.get(event.id), event));
+            return next;
+          });
+          if (frame.type === 'approval_requested') {
+            void loadApprovals();
+          }
+        }
+        return;
+      }
+
+      if (frame.type === 'subagent_started' || frame.type === 'subagent_completed') {
+        const event = parseSubagentEvent(frame.data);
+        if (event) {
+          setSubagentEvents((current) => {
+            const next = new Map(current);
+            next.set(event.id, mergeEvent(current.get(event.id), event));
+            return next;
+          });
+          void loadToolCalls();
+        }
+        return;
+      }
+
       const turnId = frame.turnId;
       if (!turnId) {
         return;
@@ -148,6 +312,15 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
         return;
       }
 
+      if (
+        frame.type !== 'turn_completed' &&
+        frame.type !== 'turn_failed' &&
+        frame.type !== 'turn_cancelled'
+      ) {
+        // Неизвестное событие: состояние переписки не меняется.
+        return;
+      }
+
       // Итог хода: накопленный текст заменяется итоговым сообщением с сервера.
       completedTurnsRef.current.add(turnId);
       setStreaming((current) => (current?.turnId === turnId ? null : current));
@@ -157,10 +330,24 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
         setOutcomes((current) => new Map(current).set(turnId, { kind: 'failed', code }));
       } else if (frame.type === 'turn_cancelled') {
         setOutcomes((current) => new Map(current).set(turnId, { kind: 'cancelled', code: null }));
+      } else {
+        const toolCalls = readCount(frame.data, ['tool_calls', 'tool_call_count']);
+        const iterations = readCount(frame.data, ['iterations', 'iteration']);
+        if (toolCalls !== null || iterations !== null) {
+          // Итог хода дополняется счётчиками вызовов и итераций (D11).
+          setOutcomes((current) =>
+            new Map(current).set(turnId, {
+              kind: 'completed',
+              code: null,
+              ...(toolCalls === null ? {} : { toolCalls }),
+              ...(iterations === null ? {} : { iterations }),
+            }),
+          );
+        }
       }
       void loadSession();
     },
-    [loadSession, refreshActiveTurn],
+    [loadSession, loadToolCalls, loadApprovals, loadSandbox, refreshActiveTurn],
   );
 
   const handleCursorExpired = useCallback(async (): Promise<void> => {
@@ -184,6 +371,15 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
     setHasMoreHistory(false);
     setNextBeforeSeq(null);
     setError(null);
+    setToolCallRecords(new Map());
+    setToolCallEvents(new Map());
+    setApprovalRecords(new Map());
+    setApprovalEvents(new Map());
+    setSubagentEvents(new Map());
+    setSandbox(null);
+    setToolsError(null);
+    setSubmittedDecisions(new Map());
+    setBusyDecisionId(null);
     completedTurnsRef.current = new Set();
     setLoaded(false);
     if (!sessionId) {
@@ -199,7 +395,14 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
       return;
     }
     const client = createStreamClient({
-      path: `/workspaces/${workspaceId}/projects/${projectId}/agent-sessions/${sessionId}/stream`,
+      path:
+        '/workspaces/' +
+        workspaceId +
+        '/projects/' +
+        projectId +
+        '/agent-sessions/' +
+        sessionId +
+        '/stream',
       onFrame: (frame) => handlersRef.current.frame(frame),
       onStatus: setConnection,
       onCursorExpired: () => handlersRef.current.cursorExpired(),
@@ -283,6 +486,36 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
     }
   }, [workspaceId, projectId, sessionId, activeTurn, loadSession]);
 
+  const decide = useCallback(
+    async (approvalId: string, decision: 'approve' | 'deny', comment: string): Promise<void> => {
+      setBusyDecisionId(approvalId);
+      try {
+        await decideApproval(workspaceId, projectId, approvalId, decision, comment);
+        // Итоговый статус приходит событием потока: решение отмечается как отправленное.
+        setSubmittedDecisions((current) => new Map(current).set(approvalId, decision));
+        setError(null);
+      } catch (cause) {
+        setError(errorMessage(cause));
+        throw cause;
+      } finally {
+        setBusyDecisionId(null);
+      }
+    },
+    [workspaceId, projectId],
+  );
+
+  const expandToolCall = useCallback(
+    (id: string): void => {
+      const record = toolCallRecords.get(id);
+      // Детали уже загружены: повторный запрос не нужен.
+      if (record && (record.arguments !== null || record.result !== null)) {
+        return;
+      }
+      void loadToolCalls();
+    },
+    [toolCallRecords, loadToolCalls],
+  );
+
   const usageByTurn = useMemo(() => {
     const map = new Map<string, AgentUsage>();
     for (const row of usage) {
@@ -297,6 +530,18 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
     return map;
   }, [usage]);
 
+  const toolCalls = useMemo(
+    () => mergeToolCallViews(toolCallRecords, toolCallEvents),
+    [toolCallRecords, toolCallEvents],
+  );
+
+  const approvals = useMemo(
+    () => mergeApprovalViews(approvalRecords, approvalEvents, toolCallRecords),
+    [approvalRecords, approvalEvents, toolCallRecords],
+  );
+
+  const subagents = useMemo(() => mergeSubagentViews(subagentEvents), [subagentEvents]);
+
   return {
     messages,
     activeTurn,
@@ -309,9 +554,18 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
     loaded,
     hasMoreHistory,
     loadingHistory,
+    toolCalls,
+    approvals,
+    subagents,
+    sandbox,
+    toolsError,
+    submittedDecisions,
+    busyDecisionId,
     loadOlder,
     send,
     cancel,
+    decide,
+    expandToolCall,
   };
 }
 
@@ -324,10 +578,54 @@ function mergeMessages(current: AgentMessage[], incoming: AgentMessage[]): Agent
   return [...byId.values()].sort((left, right) => left.seq - right.seq);
 }
 
+/**
+ * Сливает состояние события с предыдущим: пустые значения не затирают известные.
+ * Событие `tool_call_started` не содержит длительности, а `tool_call_completed` —
+ * имени: важные поля накапливаются.
+ */
+function mergeEvent<T extends object>(previous: T | undefined, next: T): T {
+  const merged: Record<string, unknown> = { ...(previous ?? {}) };
+  for (const [key, value] of Object.entries(next)) {
+    if (value !== null && value !== undefined) {
+      merged[key] = value;
+    }
+  }
+  return merged as T;
+}
+
+/** Счётчик из payload события: null, если поля нет или оно не число. */
+function readCount(data: Record<string, unknown>, keys: string[]): number | null {
+  for (const key of keys) {
+    const value = data[key];
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      return value;
+    }
+  }
+  return null;
+}
+
+/** Запрос подтверждения из API в вид карточки переписки. */
+function toApprovalView(approval: ToolApproval): ApprovalView {
+  return {
+    id: approval.id,
+    session_id: approval.session_id,
+    turn_id: approval.turn_id,
+    tool_call_id: approval.tool_call_id,
+    tool_name: approval.tool_name,
+    arguments: approval.arguments,
+    status: approval.status,
+    requested_at: approval.requested_at,
+    expires_at: approval.expires_at,
+    decided_at: approval.decided_at,
+    decided_by: approval.decided_by,
+    comment: approval.comment,
+  };
+}
+
 /** Клиентский идентификатор сообщения: повторная отправка не создаёт дубль. */
 function newClientMessageId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
   }
-  return `msg-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return 'msg-' + Date.now() + '-' + Math.random().toString(16).slice(2);
 }

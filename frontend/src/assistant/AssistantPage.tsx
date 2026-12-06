@@ -2,9 +2,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 
 import { errorMessage } from '../api/client';
-import type { AgentSession, AgentSessionTotals } from '../api/types';
+import type { AgentSession, AgentSessionTotals, SandboxRun } from '../api/types';
 import { formatCost, formatDateTime, formatTokens } from '../app/format';
-import { canReadAgentSessions, canWriteAgentSessions } from '../app/permissions';
+import {
+  canDecideApprovals,
+  canReadAgentSessions,
+  canWriteAgentSessions,
+} from '../app/permissions';
 import { useWorkspaceRole } from '../app/use-workspace-role';
 import { Alert, Badge, Button } from '../design/components';
 import { Composer } from './Composer';
@@ -29,6 +33,8 @@ export function AssistantPage() {
   const role = useWorkspaceRole(workspaceId);
   const canRead = canReadAgentSessions(role);
   const canWrite = canWriteAgentSessions(role);
+  // Решение по подтверждению доступно owner и admin (D13).
+  const canDecide = canDecideApprovals(role);
 
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -107,6 +113,11 @@ export function AssistantPage() {
           {chat.error}
         </Alert>
       ) : null}
+      {chat.toolsError ? (
+        <Alert variant="warning" title="Вызовы тулзов недоступны" role="alert">
+          {chat.toolsError}
+        </Alert>
+      ) : null}
       {!canRead ? (
         <Alert variant="warning" title="Нет доступа к сессиям" role="alert">
           В этой роли сессии агента недоступны.
@@ -166,6 +177,7 @@ export function AssistantPage() {
               </span>
             </div>
             {chat.totals ? <SessionTotals totals={chat.totals} /> : null}
+            {chat.sandbox ? <SandboxSummary sandbox={chat.sandbox} /> : null}
           </header>
 
           <MessageThread
@@ -174,9 +186,17 @@ export function AssistantPage() {
             streaming={showStream ? chat.streaming : null}
             usageByTurn={chat.usageByTurn}
             outcomes={chat.outcomes}
+            toolCalls={chat.toolCalls}
+            approvals={chat.approvals}
+            subagents={chat.subagents}
+            canDecide={canDecide}
+            submittedDecisions={chat.submittedDecisions}
+            busyDecisionId={chat.busyDecisionId}
             hasMoreHistory={chat.hasMoreHistory}
             loadingHistory={chat.loadingHistory}
             onLoadOlder={() => void chat.loadOlder()}
+            onDecide={chat.decide}
+            onExpandToolCall={chat.expandToolCall}
           />
 
           {canWrite ? (
@@ -214,6 +234,18 @@ function SessionTotals({ totals }: { totals: AgentSessionTotals }) {
       {costs.map(([currency]) => (
         <span key={currency}>{formatCostEntry([currency, totals.costs[currency] ?? 0])}</span>
       ))}
+    </div>
+  );
+}
+
+/** Песочница последнего хода: статус, ветка и рабочая копия. */
+function SandboxSummary({ sandbox }: { sandbox: SandboxRun }) {
+  return (
+    <div className="assistant-totals" data-testid="sandbox-summary" data-status={sandbox.status}>
+      <span className="assistant-totals__label">Песочница</span>
+      <span>статус: {sandbox.status}</span>
+      {sandbox.branch ? <span>ветка: {sandbox.branch}</span> : null}
+      {sandbox.worktree_path ? <span>рабочая копия: {sandbox.worktree_path}</span> : null}
     </div>
   );
 }

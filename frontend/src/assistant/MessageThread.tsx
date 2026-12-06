@@ -2,7 +2,11 @@ import { Fragment, useLayoutEffect, useRef } from 'react';
 
 import type { AgentMessage, AgentUsage } from '../api/types';
 import { formatCost, formatDateTime, formatTokens } from '../app/format';
+import { ApprovalCard } from './ApprovalCard';
+import { SubagentBlock } from './SubagentBlock';
+import { ToolCallBlock } from './ToolCallBlock';
 import type { TurnOutcome } from './use-agent-chat';
+import type { ApprovalView, SubagentView, ToolCallView } from './views';
 
 export interface MessageThreadProps {
   /** Сессия загружена: до этого пустое состояние не показывается. */
@@ -11,16 +15,41 @@ export interface MessageThreadProps {
   streaming: { turnId: string; text: string } | null;
   usageByTurn: Map<string, AgentUsage>;
   outcomes: Map<string, TurnOutcome>;
+  /** Вызовы тулзов: блоки между сообщениями. */
+  toolCalls: ToolCallView[];
+  /** Запросы подтверждения: карточки с решением. */
+  approvals: ApprovalView[];
+  /** Саб-агенты: блоки порождения и итога. */
+  subagents: SubagentView[];
+  /** Право решения по подтверждению: owner и admin. */
+  canDecide: boolean;
+  /** Решения, отправленные вручную: ждём события потока. */
+  submittedDecisions: Map<string, 'approve' | 'deny'>;
+  /** Решение, которое сейчас отправляется. */
+  busyDecisionId: string | null;
   hasMoreHistory: boolean;
   loadingHistory: boolean;
   onLoadOlder: () => void;
+  onDecide: (approvalId: string, decision: 'approve' | 'deny', comment: string) => Promise<void>;
+  onExpandToolCall: (id: string) => void;
 }
 
 const ROLE_LABELS: Record<AgentMessage['role'], string> = {
   user: 'Вы',
   assistant: 'Ассистент',
   summary: 'Сводка истории',
+  tool: 'Результат тулза',
 };
+
+/**
+ * Элемент ленты переписки: сообщение, вызов тулза, подтверждение или саб-агент.
+ * Порядок задаётся общим номером сессии: сообщения и вызовы нумеруются вместе.
+ */
+type ThreadItem =
+  | { kind: 'message'; key: string; seq: number; message: AgentMessage }
+  | { kind: 'tool'; key: string; seq: number; call: ToolCallView }
+  | { kind: 'approval'; key: string; seq: number; approval: ApprovalView }
+  | { kind: 'subagent'; key: string; seq: number; subagent: SubagentView };
 
 /** Переписка сессии: сообщения по порядку добавления, отметки сжатия и живой вывод. */
 export function MessageThread({
@@ -29,9 +58,17 @@ export function MessageThread({
   streaming,
   usageByTurn,
   outcomes,
+  toolCalls,
+  approvals,
+  subagents,
+  canDecide,
+  submittedDecisions,
+  busyDecisionId,
   hasMoreHistory,
   loadingHistory,
   onLoadOlder,
+  onDecide,
+  onExpandToolCall,
 }: MessageThreadProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const heightRef = useRef(0);
@@ -54,7 +91,7 @@ export function MessageThread({
     if (atBottomRef.current) {
       element.scrollTop = element.scrollHeight;
     }
-  }, [messages]);
+  }, [messages, toolCalls, approvals, subagents]);
 
   const handleScroll = () => {
     const element = scrollRef.current;
@@ -69,7 +106,8 @@ export function MessageThread({
     }
   };
 
-  const isEmpty = ready && messages.length === 0 && !streaming;
+  const isEmpty = ready && messages.length === 0 && !streaming && toolCalls.length === 0;
+  const timeline = buildTimeline(messages, toolCalls, approvals, subagents);
 
   return (
     <div
@@ -97,18 +135,40 @@ export function MessageThread({
         </p>
       ) : null}
 
-      {messages.map((message) => {
+      {timeline.map((item) => {
+        if (item.kind === 'tool') {
+          return <ToolCallBlock key={item.key} call={item.call} onExpand={onExpandToolCall} />;
+        }
+        if (item.kind === 'approval') {
+          return (
+            <ApprovalCard
+              key={item.key}
+              approval={item.approval}
+              canDecide={canDecide}
+              submitted={
+                item.approval.status === 'pending' && submittedDecisions.has(item.approval.id)
+              }
+              busy={busyDecisionId === item.approval.id}
+              onDecide={(decision, comment) => onDecide(item.approval.id, decision, comment)}
+            />
+          );
+        }
+        if (item.kind === 'subagent') {
+          return <SubagentBlock key={item.key} subagent={item.subagent} />;
+        }
+
+        const message = item.message;
         const usage = message.turn_id ? usageByTurn.get(message.turn_id) : undefined;
         const outcome = message.turn_id ? outcomes.get(message.turn_id) : undefined;
         return (
-          <Fragment key={message.id}>
+          <Fragment key={item.key}>
             {message.role === 'summary' ? (
               <p className="assistant-thread__compaction" data-testid="compaction-marker">
                 История сжата: сообщения до №{message.covers_through_seq ?? 0} заменены сводкой
               </p>
             ) : null}
             <article
-              className={`assistant-message assistant-message--${message.role}`}
+              className={'assistant-message assistant-message--' + message.role}
               data-testid="chat-message"
               data-role={message.role}
               data-message-id={message.id}
@@ -125,12 +185,14 @@ export function MessageThread({
               {usage ? <MessageUsage usage={usage} /> : null}
               {outcome && message.role === 'assistant' ? (
                 <p
-                  className={`assistant-message__status assistant-message__status--${outcome.kind}`}
+                  className={'assistant-message__status assistant-message__status--' + outcome.kind}
                   data-testid="message-status"
                 >
                   {outcome.kind === 'cancelled'
                     ? 'Отменён участником'
-                    : `Отказ хода: ${outcome.code ?? 'причина неизвестна'}`}
+                    : outcome.kind === 'failed'
+                      ? 'Отказ хода: ' + (outcome.code ?? 'причина неизвестна')
+                      : outcomeSummary(outcome)}
                 </p>
               ) : null}
             </article>
@@ -156,6 +218,99 @@ export function MessageThread({
   );
 }
 
+/**
+ * Строит ленту переписки: сообщения, вызовы тулзов и связанные с ними карточки.
+ *
+ * Сообщения и вызовы нумеруются общей последовательностью сессии, поэтому блоки
+ * встают между сообщениями на своё место. Карточка подтверждения и блок
+ * саб-агента показываются рядом со своим вызовом.
+ */
+function buildTimeline(
+  messages: AgentMessage[],
+  toolCalls: ToolCallView[],
+  approvals: ApprovalView[],
+  subagents: SubagentView[],
+): ThreadItem[] {
+  const items: ThreadItem[] = [];
+  const linkedApprovals = new Set<string>();
+  const linkedSubagents = new Set<string>();
+
+  for (const message of messages) {
+    items.push({
+      kind: 'message',
+      key: 'message-' + message.id,
+      seq: message.seq,
+      message,
+    });
+  }
+
+  for (const call of toolCalls) {
+    const seq = call.seq ?? Number.MAX_SAFE_INTEGER;
+    items.push({ kind: 'tool', key: 'tool-' + call.id, seq, call });
+
+    for (const approval of approvals) {
+      if (approval.tool_call_id === call.id) {
+        items.push({
+          kind: 'approval',
+          key: 'approval-' + approval.id,
+          seq,
+          approval,
+        });
+        linkedApprovals.add(approval.id);
+      }
+    }
+
+    for (const subagent of subagents) {
+      if (subagent.tool_call_id === call.id || subagent.id === call.subagent_session_id) {
+        items.push({
+          kind: 'subagent',
+          key: 'subagent-' + subagent.id,
+          seq,
+          subagent,
+        });
+        linkedSubagents.add(subagent.id);
+      }
+    }
+  }
+
+  // Подтверждение без известного вызова: карточка остаётся видимой в конце ленты.
+  for (const approval of approvals) {
+    if (!linkedApprovals.has(approval.id)) {
+      items.push({
+        kind: 'approval',
+        key: 'approval-' + approval.id,
+        seq: Number.MAX_SAFE_INTEGER,
+        approval,
+      });
+    }
+  }
+
+  for (const subagent of subagents) {
+    if (!linkedSubagents.has(subagent.id)) {
+      items.push({
+        kind: 'subagent',
+        key: 'subagent-' + subagent.id,
+        seq: Number.MAX_SAFE_INTEGER,
+        subagent,
+      });
+    }
+  }
+
+  return items.sort((left, right) => left.seq - right.seq);
+}
+
+/** Итог успешного хода: число вызовов тулзов и итераций из события потока. */
+function outcomeSummary(outcome: TurnOutcome): string {
+  const parts: string[] = [];
+  if (outcome.toolCalls !== undefined) {
+    parts.push('Вызовов тулзов: ' + outcome.toolCalls);
+  }
+  if (outcome.iterations !== undefined) {
+    parts.push('Итераций: ' + outcome.iterations);
+  }
+  return parts.length > 0 ? parts.join(' · ') : 'Ход завершён';
+}
+
 /** Модель, токены и стоимость ответа: без цен показываются только токены. */
 function MessageUsage({ usage }: { usage: AgentUsage }) {
   const cost = formatCost(usage.cost, usage.currency);
@@ -171,7 +326,7 @@ function MessageUsage({ usage }: { usage: AgentUsage }) {
     >
       Модель: {modelLabel(usage)} · вход {formatTokens(usage.input_tokens)} ток. · выход{' '}
       {formatTokens(usage.output_tokens)} ток.
-      {cost ? ` · стоимость ${cost}` : ''}
+      {cost ? ' · стоимость ' + cost : ''}
     </p>
   );
 }
@@ -185,5 +340,5 @@ function modelLabel(usage: AgentUsage): string {
   if (!served || served === usage.model_identifier) {
     return usage.model_identifier;
   }
-  return `${served} (настроена: ${usage.model_identifier})`;
+  return served + ' (настроена: ' + usage.model_identifier + ')';
 }

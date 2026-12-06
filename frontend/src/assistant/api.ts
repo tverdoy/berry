@@ -6,12 +6,22 @@ import type {
   AgentSessionTotals,
   AgentTurn,
   AgentUsage,
+  ApprovalStatus,
+  SandboxRun,
   SendMessageResponse,
+  ToolApproval,
+  ToolApprovalList,
+  ToolCallList,
 } from '../api/types';
 
 /** Путь сессий агента проекта: все вызовы идут под префиксом /api. */
 export function sessionsPath(workspaceId: string, projectId: string): string {
   return `/workspaces/${workspaceId}/projects/${projectId}/agent-sessions`;
+}
+
+/** Путь запросов подтверждения проекта. */
+export function approvalsPath(workspaceId: string, projectId: string): string {
+  return `/workspaces/${workspaceId}/projects/${projectId}/approvals`;
 }
 
 /** Сессии агента проекта: активные и, по запросу, архивные. */
@@ -117,5 +127,63 @@ export function cancelTurn(
   return apiRequest<AgentTurn>(
     `${sessionsPath(workspaceId, projectId)}/${sessionId}/turns/${turnId}/cancel`,
     { method: 'POST' },
+  );
+}
+
+/** Вызовы тулзов сессии: имя, статус, аргументы и результат каждого вызова. */
+export function fetchToolCalls(
+  workspaceId: string,
+  projectId: string,
+  sessionId: string,
+  options: { limit?: number } = {},
+): Promise<ToolCallList> {
+  return apiRequest<ToolCallList>(
+    `${sessionsPath(workspaceId, projectId)}/${sessionId}/tool-calls`,
+    { query: { limit: options.limit ?? 200 } },
+  );
+}
+
+/**
+ * Запросы подтверждения проекта.
+ *
+ * По умолчанию запрашиваются ожидающие решения: карточка в переписке показывает
+ * именно их, а решённые приходят событием потока `approval_resolved`.
+ */
+export function fetchApprovals(
+  workspaceId: string,
+  projectId: string,
+  options: { status?: ApprovalStatus; limit?: number } = {},
+): Promise<ToolApprovalList> {
+  return apiRequest<ToolApprovalList>(approvalsPath(workspaceId, projectId), {
+    query: { status: options.status ?? 'pending', limit: options.limit ?? 50 },
+  });
+}
+
+/**
+ * Решение по запросу подтверждения: подтверждение или отклонение с комментарием.
+ *
+ * Ответ сервера не используется: итоговый статус карточки приходит событием потока.
+ */
+export function decideApproval(
+  workspaceId: string,
+  projectId: string,
+  approvalId: string,
+  decision: 'approve' | 'deny',
+  comment: string,
+): Promise<ToolApproval | undefined> {
+  return apiRequest<ToolApproval | undefined>(
+    `${approvalsPath(workspaceId, projectId)}/${approvalId}/${decision}`,
+    { method: 'POST', body: { comment } },
+  );
+}
+
+/** Последняя песочница сессии: контейнер, рабочая копия и ветка. */
+export function fetchSandbox(
+  workspaceId: string,
+  projectId: string,
+  sessionId: string,
+): Promise<SandboxRun | null> {
+  return apiRequest<SandboxRun | null>(
+    `${sessionsPath(workspaceId, projectId)}/${sessionId}/sandbox`,
   );
 }

@@ -10,6 +10,7 @@ import './features/auth/auth.css';
 import './features/workspace.css';
 import './assistant/assistant.css';
 import './surfaces/model-providers/model-providers.css';
+import './surfaces/project-tools/project-tools.css';
 
 const container = document.getElementById('root');
 if (!container) {
