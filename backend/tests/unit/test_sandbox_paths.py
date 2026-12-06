@@ -240,3 +240,75 @@ def test_write_does_not_follow_symlink_swapped_after_check(
 
     assert error.value.code == "path_outside_workspace"
     assert outside.read_text(encoding="utf-8") == "секрет"
+
+
+def test_opened_path_outside_workspace_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, workspace: Path, tmp_path: Path
+) -> None:
+    """Второй рубеж: уже открытый файл вне рабочей копии отклоняется."""
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("секрет", encoding="utf-8")
+    monkeypatch.setattr(paths, "_opened_real_path", lambda _fd: str(outside))
+
+    with pytest.raises(PathOutsideWorkspaceError) as error:
+        paths._check_opened_path(workspace.resolve(), 0)
+
+    assert error.value.code == "path_outside_workspace"
+
+
+def test_opened_path_inside_workspace_is_accepted(
+    monkeypatch: pytest.MonkeyPatch, workspace: Path
+) -> None:
+    """Открытый файл внутри рабочей копии проходит второй рубеж."""
+
+    inside = str((workspace / "file.txt").resolve())
+    monkeypatch.setattr(paths, "_opened_real_path", lambda _fd: inside)
+
+    paths._check_opened_path(workspace.resolve(), 0)
+
+
+def test_opened_path_of_deleted_file_is_accepted(
+    monkeypatch: pytest.MonkeyPatch, workspace: Path
+) -> None:
+    """Linux помечает удалённый файл суффиксом: он остаётся внутри рабочей копии."""
+
+    deleted = str((workspace / "file.txt").resolve()) + " (deleted)"
+    monkeypatch.setattr(paths, "_opened_real_path", lambda _fd: deleted)
+
+    paths._check_opened_path(workspace.resolve(), 0)
+
+
+def test_opened_path_is_unknown_without_fd_directory(
+    monkeypatch: pytest.MonkeyPatch, workspace: Path
+) -> None:
+    """Платформа без `/proc/self/fd` и `/dev/fd` не отклоняет вызов: работает обход пути."""
+
+    monkeypatch.setattr(paths, "_opened_real_path", lambda _fd: None)
+
+    paths._check_opened_path(workspace.resolve(), 0)
+
+
+def test_real_descriptor_outside_workspace_is_rejected(workspace: Path, tmp_path: Path) -> None:
+    """Настоящий дескриптор файла вне рабочей копии отклоняется."""
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("секрет", encoding="utf-8")
+    fd = os.open(outside, os.O_RDONLY)
+    try:
+        if paths._opened_real_path(fd) is None:
+            pytest.skip("платформа не отдаёт реальный путь дескриптора")
+        with pytest.raises(PathOutsideWorkspaceError):
+            paths._check_opened_path(workspace.resolve(), fd)
+    finally:
+        os.close(fd)
+
+
+def test_real_descriptor_inside_workspace_is_accepted(workspace: Path) -> None:
+    """Настоящий дескриптор файла рабочей копии не отклоняется."""
+
+    fd = os.open(workspace / "file.txt", os.O_RDONLY)
+    try:
+        paths._check_opened_path(workspace.resolve(), fd)
+    finally:
+        os.close(fd)
