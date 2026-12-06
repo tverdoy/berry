@@ -536,3 +536,95 @@ test('участник видит настройки только для чте�
     await api.dispose();
   }
 });
+
+test('форма репозитория не показывается до ответа сервера', async ({ page }) => {
+  test.setTimeout(300_000);
+  const { api, workspaceId, csrf } = await setupWorkspace();
+  try {
+    const projectId = await createProject(api, csrf, workspaceId, uniqueName('Проект загрузки'));
+    const repository = seedLocalRepository(repositoryName());
+
+    // Ответ сервера задерживаем: до него поверхность не должна показывать форму.
+    let release = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let delayed = false;
+    await page.route('**/api/workspaces/*/projects/*/repository', async (route) => {
+      if (!delayed && route.request().method() === 'GET') {
+        delayed = true;
+        await gate;
+      }
+      await route.continue();
+    });
+
+    await signInOwner(page);
+    await page.goto(projectUrl(workspaceId, projectId, 'tools'));
+
+    await expect(page.getByText('Загрузка настроек репозитория')).toBeVisible();
+    await expect(page.getByLabel('Адрес репозитория', { exact: true })).toHaveCount(0);
+
+    release();
+
+    const urlField = page.getByLabel('Адрес репозитория', { exact: true });
+    await expect(urlField).toBeVisible();
+    await urlField.fill(repository.url);
+    await page.getByLabel('Ветка по умолчанию', { exact: true }).fill('main');
+    await page.getByLabel('Токен', { exact: true }).fill(REPOSITORY_TOKEN);
+    await page.getByRole('button', { name: 'Настроить репозиторий' }).click();
+    await expect(page.getByText('настроен', { exact: true })).toBeVisible();
+  } finally {
+    await api.dispose();
+  }
+});
+
+test('ввод в форме репозитория переживает перезагрузку настроек', async ({ page }) => {
+  test.setTimeout(300_000);
+  const { api, workspaceId, csrf } = await setupWorkspace();
+  try {
+    const projectId = await createProject(
+      api,
+      csrf,
+      workspaceId,
+      uniqueName('Проект перезагрузки'),
+    );
+    const repository = seedLocalRepository(repositoryName());
+
+    await signInOwner(page);
+    await page.goto(projectUrl(workspaceId, projectId, 'tools'));
+
+    const urlField = page.getByLabel('Адрес репозитория', { exact: true });
+    await expect(urlField).toBeVisible();
+    await urlField.fill(repository.url);
+
+    // Перезагрузка настроек: ответ по репозиторию задерживаем.
+    let release = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let delayed = false;
+    await page.route('**/api/workspaces/*/projects/*/repository', async (route) => {
+      if (!delayed && route.request().method() === 'GET') {
+        delayed = true;
+        await gate;
+      }
+      await route.continue();
+    });
+
+    // Смена режима тулза перечитывает все настройки проекта.
+    await policyRow(page, 'fs_read').locator('select').selectOption('approval_required');
+    await expect(page.getByText('Загрузка настроек репозитория')).toBeVisible();
+
+    release();
+
+    await expect(urlField).toBeVisible();
+    await expect(urlField).toHaveValue(repository.url);
+
+    await page.getByLabel('Ветка по умолчанию', { exact: true }).fill('main');
+    await page.getByLabel('Токен', { exact: true }).fill(REPOSITORY_TOKEN);
+    await page.getByRole('button', { name: 'Настроить репозиторий' }).click();
+    await expect(page.getByText('настроен', { exact: true })).toBeVisible();
+  } finally {
+    await api.dispose();
+  }
+});

@@ -99,6 +99,7 @@ export function ProjectToolsPage() {
           workspaceId={workspaceId}
           projectId={projectId}
           repository={repository.data}
+          loading={repository.loading}
           canManage={canManageRepo}
           onChanged={reloadAll}
         />

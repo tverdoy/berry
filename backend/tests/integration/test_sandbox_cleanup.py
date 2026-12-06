@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from app.tools.events import SANDBOX_RUN_STOPPED
 from app.tools.models import SandboxRun
 from app.tools.sandbox.cleanup import cleanup_orphaned_sandboxes
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 
 class FakeDriver:
@@ -29,6 +30,18 @@ class FakeDriver:
             self.containers.remove(container_name)
 
     async def list_sandbox_containers(self) -> list[str]:
+        return list(self.containers)
+
+
+class LateDriver(FakeDriver):
+    """Драйвер, который перед списком контейнеров создаёт живую песочницу."""
+
+    def __init__(self, containers: list[str], on_list: Callable[[], Awaitable[None]]) -> None:
+        super().__init__(containers)
+        self._on_list = on_list
+
+    async def list_sandbox_containers(self) -> list[str]:
+        await self._on_list()
         return list(self.containers)
 
 
@@ -225,6 +238,88 @@ async def test_orphan_container_without_record_is_removed(
     db_session.add(run)
     await db_session.commit()
     driver = FakeDriver(["berry-sandbox-live", "berry-sandbox-lost"])
+
+    result = await cleanup_orphaned_sandboxes(db_session, driver=driver)
+    await db_session.commit()
+
+    assert result.runs_stopped == 0
+    assert result.containers_removed == 1
+    assert driver.stopped == ["berry-sandbox-lost"]
+
+
+async def test_cleanup_keeps_container_of_locked_live_run(
+    db_session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    tmp_path: Path,
+    request_context: None,
+) -> None:
+    """Строка живой песочницы заблокирована другой транзакцией: контейнер не трогаем."""
+
+    session_id, turn_id = await _session_and_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        turn_status=TURN_QUEUED,
+    )
+    run = SandboxRun(
+        session_id=session_id,
+        turn_id=turn_id,
+        status="running",
+        image="alpine:3.20",
+        container_name="berry-sandbox-locked",
+        workspace_path=str(tmp_path / "locked" / "workspace"),
+    )
+    db_session.add(run)
+    await db_session.commit()
+    driver = FakeDriver(["berry-sandbox-locked", "berry-sandbox-lost"])
+
+    async with session_factory() as other:
+        # Другой воркер держит строку: выборка со skip_locked её не видит.
+        await other.execute(select(SandboxRun.id).where(SandboxRun.id == run.id).with_for_update())
+        result = await cleanup_orphaned_sandboxes(db_session, driver=driver)
+        await db_session.commit()
+        await other.rollback()
+
+    assert result.runs_stopped == 0
+    assert result.containers_removed == 1
+    assert driver.stopped == ["berry-sandbox-lost"]
+
+
+async def test_cleanup_keeps_container_of_run_started_after_snapshot(
+    db_session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    tmp_path: Path,
+    request_context: None,
+) -> None:
+    """Ход начался уже после выборки живых записей: его контейнер не трогаем."""
+
+    async def start_new_run() -> None:
+        async with session_factory() as other:
+            new_session_id, new_turn_id = await _session_and_turn(
+                other,
+                workspace_id=workspace_id,
+                project_id=project_id,
+                turn_status=TURN_QUEUED,
+            )
+            other.add(
+                SandboxRun(
+                    session_id=new_session_id,
+                    turn_id=new_turn_id,
+                    status="running",
+                    image="alpine:3.20",
+                    container_name="berry-sandbox-fresh",
+                    workspace_path=str(tmp_path / "fresh" / "workspace"),
+                )
+            )
+            await other.commit()
+
+    # Фикстуры workspace и проекта должны быть видны чужой сессии.
+    await db_session.commit()
+    driver = LateDriver(["berry-sandbox-fresh", "berry-sandbox-lost"], start_new_run)
 
     result = await cleanup_orphaned_sandboxes(db_session, driver=driver)
     await db_session.commit()

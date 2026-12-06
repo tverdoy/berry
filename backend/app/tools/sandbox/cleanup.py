@@ -114,7 +114,7 @@ async def cleanup_orphaned_sandboxes(
             workspace_id=await _workspace_id(session, run.session_id),
         )
     if driver is not None:
-        containers += await _sweep_containers(driver, live_containers)
+        containers += await _sweep_containers(session, driver, live_containers)
     log.info(
         "sandbox.cleanup_finished",
         runs_stopped=stopped,
@@ -153,8 +153,16 @@ async def _stop_container(driver: CleanupDriver, container_name: str) -> None:
         log.warning("sandbox.cleanup_stop_failed", container=container_name, error=str(exc))
 
 
-async def _sweep_containers(driver: CleanupDriver, live_containers: set[str]) -> int:
-    """Удаляет контейнеры с меткой песочницы, не принадлежащие живым записям."""
+async def _sweep_containers(
+    session: AsyncSession, driver: CleanupDriver, live_containers: set[str]
+) -> int:
+    """Удаляет контейнеры с меткой песочницы, у которых нет живой записи.
+
+    Перед остановкой контейнера запись проверяется ещё раз: снимок живых записей мог не
+    включать строку, заблокированную другой транзакцией (выборка идёт со `skip_locked`),
+    или ход, начатый уже после выборки. Остановка такого контейнера убила бы песочницу
+    идущего хода.
+    """
 
     try:
         containers = await driver.list_sandbox_containers()
@@ -165,9 +173,25 @@ async def _sweep_containers(driver: CleanupDriver, live_containers: set[str]) ->
     for name in containers:
         if name in live_containers:
             continue
+        if await _has_live_run(session, name):
+            continue
         await _stop_container(driver, name)
         removed += 1
     return removed
+
+
+async def _has_live_run(session: AsyncSession, container_name: str) -> bool:
+    """Есть ли живая запись песочницы с этим контейнером."""
+
+    run_id = await session.scalar(
+        select(SandboxRun.id)
+        .where(
+            SandboxRun.container_name == container_name,
+            SandboxRun.status.in_(LIVE_SANDBOX_STATUSES),
+        )
+        .limit(1)
+    )
+    return run_id is not None
 
 
 def _remove_workspace(workspace_path: str | None) -> bool:

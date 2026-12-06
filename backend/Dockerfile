@@ -17,6 +17,10 @@ WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-dev --no-install-project
 
+# docker-cli нужен воркеру: песочница запускается через CLI docker по сокету демона (D5).
+# Слой отдельный и лежит после зависимостей: правка CLI не инвалидирует слой с пакетами Python.
+RUN apt-get update     && apt-get install -y --no-install-recommends docker-cli     && rm -rf /var/lib/apt/lists/*
+
 COPY app ./app
 COPY scripts ./scripts
 COPY migrations ./migrations
