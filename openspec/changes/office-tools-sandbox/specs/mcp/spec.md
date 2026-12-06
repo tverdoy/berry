@@ -120,7 +120,7 @@ System SHALL отдавать результат проверки подключ
 - **THEN** ответ содержит `ok: false`, код ошибки и сообщение
 
 ### Requirement: Коды ошибок MCP
-System MUST возвращать модели результат с ошибкой и фиксированным кодом: `mcp_unavailable`, `mcp_timeout`, `mcp_error`, `mcp_forbidden_address`; код MUST сохраняться в записи вызова.
+System MUST возвращать модели результат с ошибкой и фиксированным кодом: `mcp_unavailable`, `mcp_timeout`, `mcp_error`, `mcp_forbidden_address`; код MUST сохраняться в записи вызова. Код `mcp_stdio_requires_turn` возвращается только в ответе проверки подключения для stdio-сервера без контекста хода; в результат вызова тулза и в запись вызова он не попадает.
 
 #### Scenario: Код ошибки MCP
 - **WHEN** вызов тулза MCP-сервера завершается ошибкой

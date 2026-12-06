@@ -237,6 +237,8 @@ class SandboxSpec:
     network: str = "none"
     # Идентификатор записи песочницы: попадает в метку `berry.run_id` контейнера (D5, D17).
     run_id: uuid.UUID | None = None
+    # uid владельца tmpfs `/run/berry`: каталог секретов stdio-серверов MCP (D8).
+    mcp_uid: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
