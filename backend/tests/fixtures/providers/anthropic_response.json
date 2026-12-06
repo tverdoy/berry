@@ -1,0 +1,1 @@
+{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4","content":[{"type":"text","text":"Привет, мир"},{"type":"tool_use","id":"toolu_1","name":"search","input":{"q":"berry"}}],"stop_reason":"tool_use","usage":{"input_tokens":1200,"cache_creation_input_tokens":0,"cache_read_input_tokens":100,"output_tokens":300}}

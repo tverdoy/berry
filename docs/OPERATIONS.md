@@ -72,6 +72,9 @@ docker compose -f deploy/compose.yaml logs api | grep "<correlation_id>"
 
 - Инструментированы: HTTP-запросы (`FastAPIInstrumentor`), SQL-запросы (`SQLAlchemyInstrumentor`),
   внешние вызовы (`HTTPXClientInstrumentor`), фоновые задачи (спан `job <type>`).
+- На каждый вызов модели создаётся span `model.call` внутри span задачи: атрибуты — тип
+  провайдера, идентификатор модели, токены, стоимость и результат. Текст сообщений, ключи
+  и идентификаторы пользователей в атрибуты не попадают.
 - Переменные: `BERRY_OTEL_ENABLED`, `BERRY_OTEL_SERVICE_NAME`, `BERRY_OTEL_EXPORTER_OTLP_ENDPOINT`.
 - Контекст трассировки передаётся в фоновую задачу через `jobs.traceparent`: span задачи —
   дочерний к span запроса, поэтому запрос и его задача видны в одном трейсе.
@@ -91,9 +94,39 @@ docker compose -f deploy/compose.yaml logs api | grep "<correlation_id>"
 | `http_errors_total` | `method`, `path`, `status` | ответы 5xx |
 | `background_jobs_total` | `type`, `result` | завершённые фоновые задачи (`success`, `retry`, `failure`) |
 | `background_job_duration_seconds` | `type` | длительность фоновых задач |
+| `agent_model_calls_total` | `provider_type`, `model`, `result` | вызовы моделей (`success`, `error`) |
+| `agent_model_call_duration_seconds` | `provider_type`, `model` | длительность вызова модели |
+| `agent_tokens_total` | `provider_type`, `model`, `direction` | токены вызовов (`input`, `output`, `cached`) |
+| `agent_cost_total` | `provider_type`, `model`, `currency` | стоимость вызовов моделей |
+| `agent_turns_total` | `result` | завершённые ходы агента (`succeeded`, `failed`, `cancelled`) |
+| `agent_turn_duration_seconds` | — | длительность хода агента |
+| `agent_fallbacks_total` | `provider_type`, `model` | переходы на следующую модель цепочки |
+| `agent_tool_calls_total` | `tool`, `kind`, `result` | вызовы тулзов агента (`success`, `error`) |
+| `agent_tool_call_duration_seconds` | `tool`, `kind` | длительность вызова тулза |
+| `agent_approvals_total` | `result` | решения по запросам подтверждения (`approved`, `denied`, `expired`, `cancelled`) |
+| `agent_approval_wait_seconds` | — | сколько ход ждал решения человека |
+| `sandbox_runs_total` | `result` | запуски песочницы (`success`, `error`, `orphaned`) |
+| `sandbox_run_duration_seconds` | — | длительность работы песочницы |
+| `sandbox_exec_total` | `result` | команды в песочнице (`success`, `error`, `timeout`) |
+| `sandbox_exec_duration_seconds` | — | длительность команды в песочнице |
+| `mcp_calls_total` | `transport`, `result` | вызовы MCP-серверов (`http`, `stdio`) |
+| `mcp_call_duration_seconds` | `transport` | длительность вызова MCP-сервера |
+| `agent_subagents_total` | `result` | порождённые саб-агенты (`success`, `error`, `cancelled`) |
+| `git_pull_requests_total` | `result` | открытые pull request'ы (`success`, `error`) |
 | `process_cpu_seconds_total` | `mode` | CPU-время процесса |
 | `process_resident_memory_bytes` | — | пиковая резидентная память |
 | `process_open_fds` | — | открытые дескрипторы |
+
+Метки метрик рантайма — только тип провайдера и идентификатор модели: кардинальность
+ограничена, а текст сообщений, ключи провайдеров и идентификаторы пользователей в метрики
+и спаны не попадают.
+
+Метки метрик тулзов ограничены: метка `tool` — имя встроенного тулза либо служебные значения
+`mcp` и `subagent`. Имена MCP-серверов и их тулзов в метрики не попадают, иначе кардинальность
+серий росла бы без границ, а имена серверов проекта стали бы наблюдаемыми снаружи. Метка
+`kind` различает встроенные тулзы (`builtin`), привязки MCP (`mcp`) и саб-агентов
+(`subagent`). Содержимое файлов, вывод команд, аргументы вызовов и секреты в метрики, логи
+и спаны не попадают.
 
 Примеры запросов:
 
@@ -101,6 +134,7 @@ docker compose -f deploy/compose.yaml logs api | grep "<correlation_id>"
 rate(http_requests_total{status=~"5.."}[5m])
 histogram_quantile(0.95, sum by (le, path) (rate(http_request_duration_seconds_bucket[5m])))
 rate(background_jobs_total{result="failure"}[15m])
+rate(agent_model_calls_total{result="error"}[5m])
 ```
 
 ## Диагностика по correlation_id
@@ -119,11 +153,25 @@ curl -s -b cookies.txt localhost:8000/api/diagnostics/<correlation_id>
 ## Фоновые задачи
 
 - Воркер: `python -m app.worker`; очередь в Postgres (`SELECT ... FOR UPDATE SKIP LOCKED`),
-  lease 60 с, heartbeat 15 с, до 3 попыток с backoff.
-- Периодические задачи: `projection.catch_up` (каждые 5 с) и `event_log.apply_retention`
-  (раз в час).
+  lease 60 с, heartbeat 15 с, до 3 попыток с backoff. Интервал опроса —
+  `BERRY_WORKER_POLL_INTERVAL_SECONDS` (0.5 с).
+- Два цикла в одном процессе: очередь `default` обрабатывается последовательно, очередь
+  `agent` — в ограниченном пуле задач asyncio по `BERRY_AGENT_MAX_CONCURRENT_TURNS` (4).
+  У каждого хода свой lease и heartbeat, поэтому долгий вызов модели не задерживает ни
+  другие ходы, ни проекции и удержание.
+- Периодические задачи: `projection.catch_up` (каждые 5 с), `event_log.apply_retention`,
+  `agent.cleanup_stream` и `sandbox.cleanup` (раз в час).
+- `sandbox.cleanup` убирает песочницы, оставшиеся после падения воркера: контейнеры с меткой
+  `berry.sandbox=true` и рабочие копии записей, чей ход завершён или старше
+  `BERRY_SANDBOX_ORPHAN_HOURS` (6 ч); открытые вызовы тулзов и запросы approval таких ходов
+  переводятся в `cancelled`, ветка песочницы остаётся в зеркале репозитория.
 - Падение воркера: просроченный lease освобождает задачу для повторного взятия, события не
-  теряются; проекции догоняют журнал.
+  теряются; проекции догоняют журнал. Ход, который исполнял упавший воркер, переходит в
+  `failed` с кодом `worker_interrupted`, а уже полученный текст сохраняется как частичный
+  ответ.
+- Остановка: цикл `agent` дожидается ходов, которые уже выполняются; по истечении
+  `BERRY_AGENT_TURN_TIMEOUT_SECONDS` оставшиеся отменяются, а их задачи вернутся в очередь
+  после потери lease.
 
 ## Политика удержания event log
 
@@ -147,6 +195,54 @@ async def main() -> None:
 asyncio.run(main())
 "
 ```
+
+## API инструментов проекта (Phase 3)
+
+Все маршруты Phase 3 живут под префиксом `/api/workspaces/{workspace_id}/projects/{project_id}`:
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| `GET` | `/api/workspaces/{workspace_id}/projects/{project_id}/tools` | каталог тулзов с эффективным режимом |
+| `PUT` | `/api/workspaces/{workspace_id}/projects/{project_id}/tools/{tool_name}` | режим тулза в проекте |
+| `GET` | `/api/workspaces/{workspace_id}/projects/{project_id}/approvals` | запросы подтверждения с фильтром по статусу |
+| `POST` | `/api/workspaces/{workspace_id}/projects/{project_id}/approvals/{id}/approve` | подтверждение опасного вызова |
+| `POST` | `/api/workspaces/{workspace_id}/projects/{project_id}/approvals/{id}/deny` | отклонение опасного вызова |
+| `GET` | `/api/workspaces/{workspace_id}/projects/{project_id}/repository` | настройки репозитория проекта |
+| `PUT` | `/api/workspaces/{workspace_id}/projects/{project_id}/repository` | изменение настроек репозитория |
+| `DELETE` | `/api/workspaces/{workspace_id}/projects/{project_id}/repository` | удаление настроек репозитория |
+| `GET` | `/api/workspaces/{workspace_id}/projects/{project_id}/mcp-servers` | MCP-серверы проекта |
+| `POST` | `/api/workspaces/{workspace_id}/projects/{project_id}/mcp-servers` | новый MCP-сервер |
+| `PATCH` | `/api/workspaces/{workspace_id}/projects/{project_id}/mcp-servers/{id}` | изменение MCP-сервера |
+| `DELETE` | `/api/workspaces/{workspace_id}/projects/{project_id}/mcp-servers/{id}` | удаление MCP-сервера |
+| `POST` | `/api/workspaces/{workspace_id}/projects/{project_id}/mcp-servers/{id}/check` | проверка подключения |
+| `GET` | `/api/workspaces/{workspace_id}/projects/{project_id}/agent-sessions/{session_id}/tool-calls` | вызовы тулзов сессии |
+| `GET` | `/api/workspaces/{workspace_id}/projects/{project_id}/agent-sessions/{session_id}/sandbox` | последняя песочница сессии |
+| `GET` | `/api/workspaces/{workspace_id}/projects/{project_id}/pull-requests` | открытые pull request'ы агента |
+
+Права проверяются через policy-слой до доменной операции: чтение каталога тулзов,
+запросов подтверждения, настроек репозитория и списка MCP-серверов доступно всем ролям,
+изменение политики, решение по подтверждению, изменение настроек репозитория и управление
+MCP-серверами — только `owner` и `admin`. Изменяющие запросы требуют CSRF-токен.
+Значения секретов (токен репозитория, заголовки и переменные MCP) API не возвращает ни одной
+роли — только маску или имена. Подробности — в `docs/ACCESS.md`.
+
+## Поток сессии агента
+
+`GET /api/workspaces/{workspace_id}/projects/{project_id}/agent-sessions/{session_id}/stream`
+отдаёт события хода по SSE: `turn_started`, `delta`, `turn_completed`, `turn_failed`,
+`turn_cancelled`. Идентификатор кадра — `seq` события; клиент продолжает поток параметром
+`after_seq` или заголовком `Last-Event-ID` и получает события без потерь и дублей.
+
+- Право `agent_session.read` проверяется один раз при подключении, дальше поток читает
+  события короткими сессиями и не удерживает соединение пула.
+- При активном ходе поток опрашивает БД раз в 0.2 с, без хода — раз в секунду; раз в 15 с
+  уходит комментарий keep-alive.
+- События потока хранятся `BERRY_AGENT_STREAM_RETENTION_HOURS` (24 ч) и удаляются задачей
+  `agent.cleanup_stream`. Сообщения сессии и итог хода при этом остаются.
+- `agent_sessions.last_stream_seq` не уменьшается: если клиент переподключается с курсором,
+  события до которого уже удалены, сервер отвечает 409 `stream_cursor_expired` — клиенту
+  нужно перечитать историю сессии. Курсор `0` означает чтение с начала и устаревшим не
+  считается.
 
 ## Резервное копирование
 
@@ -183,7 +279,8 @@ cd backend && uv run python scripts/load_event_log.py
 ## Ограничения, о которых стоит знать
 
 - Поток SSE (`/api/events/stream`) не удерживает соединение пула БД: чтение идёт короткими
-  сессиями. Число одновременных подписчиков ограничено только памятью процесса.
+  сессиями. Число одновременных подписчиков ограничено только памятью процесса. То же
+  верно для потока сессии агента.
 - Событие отказа в доступе публикуется отдельной транзакцией с `lock_timeout = 2s`. Если
   маршрут опубликовал событие до проверки прав, аудит не дождётся блокировки журнала и
   запишет `audit.publish_failed` в лог. Правило для маршрутов: `authorize` до `publish`.
@@ -197,6 +294,7 @@ cd backend && uv run python scripts/load_event_log.py
 |---|---|
 | `/health/ready` = 503 | `checks.database` (БД недоступна) или `checks.migrations` (отстала схема: `make migrate`) |
 | Проекции отстают | `background_jobs_total{type="projection.catch_up"}`, логи воркера, `projection_checkpoints` |
+| Песочницы не убираются | `background_jobs_total{type="sandbox.cleanup"}`, лог `sandbox.cleanup_job`, доступ воркера к Docker и каталогу песочниц |
 | Много `identity.login_blocked` | перебор паролей: проверить источник, при необходимости усилить rate limit |
 | Ошибки 5xx | `http_errors_total`, логи по `correlation_id`, `/api/diagnostics/<correlation_id>` |
 | Очередь растёт | `background_jobs_total{result="retry"}`, `last_error` в `jobs`, состояние воркера |

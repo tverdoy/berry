@@ -56,13 +56,65 @@ class Settings(BaseSettings):
     invite_ttl_seconds: int = 60 * 60 * 72
     pat_default_ttl_seconds: int = 60 * 60 * 24 * 90
 
+    # Секреты at rest: мастер-ключ envelope-шифрования ключей провайдеров (D8).
+    # Формат — 32 байта в hex или base64 (url-safe); в production обязателен.
+    master_key: str | None = None
+
+    # Agent runtime: вызовы моделей, ходы, поток и компактизация контекста.
+    agent_provider_timeout_seconds: float = Field(default=60.0, gt=0)
+    agent_turn_timeout_seconds: float = Field(default=600.0, gt=0)
+    agent_compaction_threshold: float = Field(default=0.8, gt=0, le=1)
+    agent_compaction_keep_messages: int = Field(default=6, ge=1)
+    agent_stream_retention_hours: int = Field(default=24, ge=1)
+    agent_max_concurrent_turns: int = Field(default=4, ge=1)
+    # Приватные, loopback и link-local адреса провайдеров (Ollama, vLLM в локальной сети)
+    # запрещены по умолчанию: адрес задаёт пользователь, а запрос делает сервер (D9).
+    agent_allow_private_provider_urls: bool = False
+
+    # Phase 3: многошаговый ход, тулзы и ожидание подтверждения (D1, D4).
+    agent_max_tool_iterations: int = Field(default=20, ge=1)
+    agent_approval_timeout_seconds: int = Field(default=600, ge=1)
+    agent_approval_poll_seconds: float = Field(default=1.0, gt=0)
+    agent_subagent_max_iterations: int = Field(default=10, ge=1)
+    tool_result_max_bytes: int = Field(default=65536, ge=1)
+
+    # Песочница: контейнер на ход и рабочая копия репозитория (D5, D6, D18).
+    # sandbox_root — путь внутри окружения воркера, sandbox_host_root — путь на хосте,
+    # если воркер исполняется в контейнере и каталог песочниц смонтирован.
+    sandbox_root: str = ".berry-sandbox"
+    sandbox_host_root: str | None = None
+    sandbox_image: str = "mcr.microsoft.com/playwright:v1.50.1-noble"
+    sandbox_memory: str = "1g"
+    sandbox_cpus: str = "1"
+    sandbox_pids_limit: int = Field(default=256, ge=1)
+    sandbox_exec_timeout_seconds: int = Field(default=120, ge=1)
+    sandbox_output_max_bytes: int = Field(default=65536, ge=1)
+    sandbox_mcp_uid: int = Field(default=65534, ge=1)
+    # uid и gid процесса кода агента в контейнере: без них берётся владелец каталога
+    # песочниц, который в типовой развёртке оказывается root (D5).
+    sandbox_uid: int | None = None
+    sandbox_gid: int | None = None
+    sandbox_orphan_hours: int = Field(default=6, ge=1)
+
+    # Git: первый провайдер — GitHub, базовый адрес настраивается (D7).
+    git_api_base_url: str = "https://api.github.com"
+    git_author_name: str = "berry-agent"
+    git_author_email: str = "berry-agent@localhost"
+    # Локальные репозитории — только вне production: адрес репозитория задаёт
+    # пользователь, а чтение с хоста выполняет сервер.
+    git_allow_local_repos: bool = False
+
+    # MCP: клиент и ограничение размера результата (D8).
+    mcp_timeout_seconds: int = Field(default=30, ge=1)
+    mcp_result_max_bytes: int = Field(default=65536, ge=1)
+
     # Политика удержания event log.
     event_retention_days: int = 90
     audit_retention_days: int = 365
 
     # Воркер фоновых задач.
     worker_id: str = "worker-1"
-    worker_poll_interval_seconds: float = 1.0
+    worker_poll_interval_seconds: float = 0.5
     worker_lease_seconds: int = 60
     worker_heartbeat_seconds: int = 15
     worker_retry_backoff_seconds: int = 5
@@ -80,17 +132,54 @@ class Settings(BaseSettings):
 def validate_settings(settings: Settings) -> None:
     """Проверяет, что конфигурация безопасна для окружения.
 
-    В production запуск с cookie без флага Secure или с паролем БД по умолчанию запрещён:
-    процесс не стартует, пока оператор не задаст безопасные значения.
+    В production запуск с cookie без флага Secure, с паролем БД по умолчанию или без
+    мастер-ключа шифрования секретов запрещён: процесс не стартует, пока оператор не задаст
+    безопасные значения. Заданный мастер-ключ проверяется на формат в любом окружении.
+    Локальные репозитории в production запрещены: адрес репозитория задаёт пользователь,
+    а чтение с хоста выполняет сервер. Приватные адреса провайдеров и MCP-серверов в
+    production запрещены по той же причине, а uid кода агента в песочнице не может быть 0.
+    В production uid и gid кода агента в песочнице обязательны: без них действует запасной
+    источник — владелец каталога песочниц, а в контейнерном воркере это root. uid и gid
+    задаются вместе в любом окружении: заданная только одна настройка оставила бы gid от
+    владельца каталога песочниц.
     """
+
+    if settings.master_key is not None:
+        # Локальный импорт: crypto импортирует конфигурацию, поэтому импорт на уровне
+        # модуля создал бы циклическую зависимость.
+        from app.core.crypto import parse_master_key
+
+        parse_master_key(settings.master_key)
+
+    if (settings.sandbox_uid is None) != (settings.sandbox_gid is None):
+        raise ConfigurationError(
+            "BERRY_SANDBOX_UID и BERRY_SANDBOX_GID задаются вместе: "
+            "задайте обе настройки или ни одну"
+        )
 
     if not settings.is_production:
         return
     problems: list[str] = []
+    if settings.master_key is None:
+        problems.append("BERRY_MASTER_KEY обязателен в production")
     if not settings.session_cookie_secure:
         problems.append("BERRY_SESSION_COOKIE_SECURE=true обязателен в production")
     if settings.database_url == DEFAULT_DATABASE_URL:
         problems.append("BERRY_DATABASE_URL не должен использовать пароль по умолчанию")
+    if settings.git_allow_local_repos:
+        problems.append("BERRY_GIT_ALLOW_LOCAL_REPOS не допускается в production")
+    if settings.agent_allow_private_provider_urls:
+        problems.append(
+            "BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS не допускается в production: "
+            "настройка открывает доступ к приватным адресам, включая MCP-серверы проекта"
+        )
+    if settings.sandbox_uid is None or settings.sandbox_gid is None:
+        problems.append(
+            "BERRY_SANDBOX_UID и BERRY_SANDBOX_GID обязательны в production: "
+            "без них uid кода агента берётся у владельца каталога песочниц"
+        )
+    if settings.sandbox_uid == 0 or settings.sandbox_gid == 0:
+        problems.append("BERRY_SANDBOX_UID и BERRY_SANDBOX_GID не должны быть 0 в production")
     if problems:
         raise ConfigurationError("Небезопасная конфигурация для production: " + "; ".join(problems))
 

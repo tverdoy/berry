@@ -19,6 +19,24 @@ SENSITIVE_KEY_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# Счётчики токенов моделей — метрики, а не секреты: без исключения шаблон `token`
+# маскировал бы `input_tokens` и `output_tokens` в событии `agent.usage_recorded`,
+# логах и метриках (D10, D12). Список явный: числовой одноразовый код под именем
+# `token` по-прежнему маскируется.
+TOKEN_COUNTER_KEYS = frozenset(
+    {
+        "input_tokens",
+        "output_tokens",
+        "cached_tokens",
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "reasoning_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens",
+    }
+)
+
 # Значения, которые выглядят как секрет, даже если имя поля не совпало с шаблоном.
 SENSITIVE_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^(Bearer|Basic)s+S{8,}", re.IGNORECASE),
@@ -30,6 +48,8 @@ SENSITIVE_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 
 def is_sensitive_key(key: str) -> bool:
+    if key.lower() in TOKEN_COUNTER_KEYS:
+        return False
     return SENSITIVE_KEY_PATTERN.search(key) is not None
 
 

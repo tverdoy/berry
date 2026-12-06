@@ -12,6 +12,16 @@ x-app-env: &app-env
   BERRY_DATABASE_URL: postgresql+asyncpg://berry:berry@postgres:5432/berry
   BERRY_SESSION_COOKIE_SECURE: "false"
   BERRY_OTEL_ENABLED: "true"
+  # Ключ шифрования секретов провайдеров: make передаёт корневой .env через --env-file,
+  # прямой вызов docker compose читает deploy/.env. Без ключа API не создаёт провайдеров
+  # и не отправляет сообщения.
+  BERRY_MASTER_KEY: ${BERRY_MASTER_KEY:-}
+  # Фиктивный провайдер e2e работает во внутренней сети compose: HTTP и приватный адрес.
+  BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS: "true"
+  # Фиктивный git-хост вместо api.github.com: e2e не ходит в внешнюю сеть (D7).
+  BERRY_GIT_API_BASE_URL: http://fake-git-host:8002
+  # Локальные репозитории нужны e2e-сценарию; в production запрещены (D6).
+  BERRY_GIT_ALLOW_LOCAL_REPOS: "true"
 
 services:
   postgres:
@@ -72,6 +82,19 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  # Каталог песочниц демон создаёт от root, а воркер и код агента пишут в него от uid
+  # BERRY_SANDBOX_UID: владельца задаёт отдельный шаг до старта воркера (D5).
+  sandbox-init:
+    image: alpine:3.20
+    user: "0:0"
+    command:
+      - sh
+      - -c
+      - chown -R ${BERRY_SANDBOX_UID:-10001}:${BERRY_SANDBOX_GID:-10001} /sandbox
+    volumes:
+      - ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}:/sandbox
+    restart: "no"
+
   worker:
     <<: *app-image
     command: ["python", "-m", "app.worker"]
@@ -79,11 +102,77 @@ services:
       <<: *app-env
       BERRY_OTEL_SERVICE_NAME: berry-worker
       BERRY_WORKER_ID: worker-1
+      # Песочница: каталог рабочих копий внутри контейнера и его путь на хосте.
+      # Рабочая копия монтируется в контейнер песочницы по тому же абсолютному пути,
+      # поэтому путь на хосте и путь внутри должны совпадать (D5, D6).
+      BERRY_SANDBOX_ROOT: ${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
+      BERRY_SANDBOX_HOST_ROOT: ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}
+      # Образ песочницы: e2e хватает alpine, полный образ Playwright задаётся переменной.
+      BERRY_SANDBOX_IMAGE: ${BERRY_SANDBOX_IMAGE:-alpine:3.20}
+      # uid и gid кода агента в песочнице совпадают с uid воркера: рабочую копию
+      # создаёт воркер, а пишет в неё процесс песочницы (D5).
+      BERRY_SANDBOX_UID: ${BERRY_SANDBOX_UID:-10001}
+      BERRY_SANDBOX_GID: ${BERRY_SANDBOX_GID:-10001}
+    # Группа сокета Docker: воркер не root и запускает контейнеры через демон (D5).
+    group_add:
+      - ${BERRY_DOCKER_GID:-0}
+    volumes:
+      # Доступ к демону Docker: контейнер песочницы запускает воркер (D5).
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Каталог песочниц: рабочие копии и зеркала репозиториев (D5, D6).
+      - ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}:${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
     depends_on:
       postgres:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      sandbox-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # Фиктивный OpenAI-совместимый провайдер: e2e и ручная проверка без внешних ключей.
+  fake-provider:
+    <<: *app-image
+    command: ["python", "-m", "scripts.fake_provider", "--host", "0.0.0.0", "--port", "8001"]
+    environment:
+      <<: *app-env
+      BERRY_OTEL_SERVICE_NAME: berry-fake-provider
+    ports:
+      - "8001:8001"
+    restart: unless-stopped
+
+  # Фиктивный GitHub-совместимый git-хост: e2e-сценарий открывает PR без внешнего GitHub.
+  fake-git-host:
+    <<: *app-image
+    command: ["python", "-m", "scripts.fake_git_host", "--host", "0.0.0.0", "--port", "8002"]
+    environment:
+      <<: *app-env
+      BERRY_OTEL_SERVICE_NAME: berry-fake-git-host
+    ports:
+      - "8002:8002"
+    restart: unless-stopped
+
+  # Фиктивный MCP-сервер: integration, eval и e2e без внешнего MCP-сервера (D8).
+  fake-mcp:
+    <<: *app-image
+    command: ["python", "-m", "scripts.fake_mcp_server", "--host", "0.0.0.0", "--port", "8003"]
+    environment:
+      <<: *app-env
+      BERRY_OTEL_SERVICE_NAME: berry-fake-mcp
+    ports:
+      - "8003:8003"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8003/health', timeout=3).status == 200 else 1)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     restart: unless-stopped
 
 volumes:

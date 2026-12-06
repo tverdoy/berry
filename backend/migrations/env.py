@@ -6,8 +6,10 @@ import asyncio
 from logging.config import fileConfig
 
 # Модели должны быть импортированы, чтобы попасть в метаданные.
+import app.agent.models
 import app.events.models
 import app.identity.models
+import app.tools.models
 import app.worker.models  # noqa: F401
 from alembic import context
 from app.core.config import get_settings

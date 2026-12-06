@@ -1,5 +1,6 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
 
+import { AssistantPage } from '../assistant/AssistantPage';
 import { InvitePage } from '../features/auth/InvitePage';
 import { LoginPage } from '../features/auth/LoginPage';
 import { InvitesPage } from '../features/invites/InvitesPage';
@@ -8,6 +9,8 @@ import { SessionsPage } from '../features/members/SessionsPage';
 import { ProjectsPage } from '../features/projects/ProjectsPage';
 import { TokensPage } from '../features/tokens/TokensPage';
 import { WorkspacesPage } from '../features/workspaces/WorkspacesPage';
+import { ModelProvidersPage } from '../surfaces/model-providers/ModelProvidersPage';
+import { ProjectToolsPage } from '../surfaces/project-tools/ProjectToolsPage';
 import { AppLayout } from './layout/AppLayout';
 import { NotFoundPage } from './NotFoundPage';
 import { RequireAuth } from './RequireAuth';
@@ -24,6 +27,15 @@ export function AppRoutes() {
           <Route path="workspaces" element={<WorkspacesPage />} />
           <Route path="workspaces/:workspaceId" element={<Navigate to="projects" replace />} />
           <Route path="workspaces/:workspaceId/projects" element={<ProjectsPage />} />
+          <Route
+            path="workspaces/:workspaceId/projects/:projectId/assistant"
+            element={<AssistantPage />}
+          />
+          <Route
+            path="workspaces/:workspaceId/projects/:projectId/tools"
+            element={<ProjectToolsPage />}
+          />
+          <Route path="workspaces/:workspaceId/providers" element={<ModelProvidersPage />} />
           <Route path="workspaces/:workspaceId/members" element={<MembersPage />} />
           <Route path="workspaces/:workspaceId/invites" element={<InvitesPage />} />
           <Route path="workspaces/:workspaceId/sessions" element={<SessionsPage />} />

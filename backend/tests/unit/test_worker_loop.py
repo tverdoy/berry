@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from app.agent.stream import CLEANUP_STREAM_JOB
 from app.worker import queue
 
 
@@ -32,3 +33,9 @@ async def test_periodic_jobs_are_scheduled_when_queue_is_busy(
     await task
 
     assert scheduled
+
+
+def test_stream_cleanup_is_periodic() -> None:
+    """Очистка событий потока ставится воркером по расписанию, а не вручную."""
+
+    assert CLEANUP_STREAM_JOB in queue.PERIODIC_JOBS

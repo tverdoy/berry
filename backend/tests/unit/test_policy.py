@@ -30,6 +30,19 @@ SPEC_MATRIX: dict[Action, set[Role]] = {
     Action.PROJECT_DELETE: {Role.OWNER, Role.ADMIN},
     Action.TASK_CREATE: {Role.OWNER, Role.ADMIN, Role.MEMBER},
     Action.EVENTS_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    Action.PROVIDER_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    Action.PROVIDER_MANAGE: {Role.OWNER, Role.ADMIN},
+    Action.AGENT_SESSION_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    Action.AGENT_SESSION_WRITE: {Role.OWNER, Role.ADMIN, Role.MEMBER},
+    # Phase 3 (D13): чтение — всем ролям, управление — owner и admin.
+    Action.TOOL_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    Action.TOOL_MANAGE: {Role.OWNER, Role.ADMIN},
+    Action.APPROVAL_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    Action.APPROVAL_DECIDE: {Role.OWNER, Role.ADMIN},
+    Action.REPOSITORY_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    Action.REPOSITORY_MANAGE: {Role.OWNER, Role.ADMIN},
+    Action.MCP_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    Action.MCP_MANAGE: {Role.OWNER, Role.ADMIN},
 }
 
 READ_ACTIONS = {
@@ -37,6 +50,12 @@ READ_ACTIONS = {
     Action.MEMBER_READ,
     Action.PROJECT_READ,
     Action.EVENTS_READ,
+    Action.PROVIDER_READ,
+    Action.AGENT_SESSION_READ,
+    Action.TOOL_READ,
+    Action.APPROVAL_READ,
+    Action.REPOSITORY_READ,
+    Action.MCP_READ,
 }
 
 
@@ -69,6 +88,83 @@ def test_member_works_with_tasks_but_does_not_manage_members() -> None:
     assert not role_allows(Role.MEMBER, Action.MEMBER_UPDATE_ROLE)
     assert not role_allows(Role.MEMBER, Action.MEMBER_REMOVE)
     assert not role_allows(Role.MEMBER, Action.PROJECT_CREATE)
+
+
+def test_member_writes_agent_sessions_but_not_authentication_sessions() -> None:
+    assert role_allows(Role.MEMBER, Action.AGENT_SESSION_WRITE)
+    assert role_allows(Role.MEMBER, Action.AGENT_SESSION_READ)
+    # Сессии аутентификации остаются в ведении owner и admin.
+    assert not role_allows(Role.MEMBER, Action.SESSION_READ)
+    assert not role_allows(Role.MEMBER, Action.SESSION_REVOKE)
+
+
+def test_member_does_not_manage_model_providers() -> None:
+    assert role_allows(Role.MEMBER, Action.PROVIDER_READ)
+    assert not role_allows(Role.MEMBER, Action.PROVIDER_MANAGE)
+
+
+def test_phase_three_read_actions_are_open_to_every_role() -> None:
+    for role in Role:
+        assert role_allows(role, Action.TOOL_READ)
+        assert role_allows(role, Action.APPROVAL_READ)
+        assert role_allows(role, Action.REPOSITORY_READ)
+        assert role_allows(role, Action.MCP_READ)
+
+
+def test_phase_three_manage_actions_belong_to_owner_and_admin() -> None:
+    for role in (Role.OWNER, Role.ADMIN):
+        assert role_allows(role, Action.TOOL_MANAGE)
+        assert role_allows(role, Action.APPROVAL_DECIDE)
+        assert role_allows(role, Action.REPOSITORY_MANAGE)
+        assert role_allows(role, Action.MCP_MANAGE)
+    for role in (Role.MEMBER, Role.VIEWER):
+        assert not role_allows(role, Action.TOOL_MANAGE)
+        assert not role_allows(role, Action.APPROVAL_DECIDE)
+        assert not role_allows(role, Action.REPOSITORY_MANAGE)
+        assert not role_allows(role, Action.MCP_MANAGE)
+
+
+def test_phase_three_token_scopes() -> None:
+    assert ACTION_SCOPES[Action.TOOL_READ] == "tools:read"
+    assert ACTION_SCOPES[Action.TOOL_MANAGE] == "tools:write"
+    assert ACTION_SCOPES[Action.APPROVAL_READ] == "approvals:read"
+    assert ACTION_SCOPES[Action.APPROVAL_DECIDE] == "approvals:write"
+    assert ACTION_SCOPES[Action.REPOSITORY_READ] == "repositories:read"
+    assert ACTION_SCOPES[Action.REPOSITORY_MANAGE] == "repositories:write"
+    assert ACTION_SCOPES[Action.MCP_READ] == "mcp:read"
+    assert ACTION_SCOPES[Action.MCP_MANAGE] == "mcp:write"
+    # Токен с областью чтения тулзов не выполняет управление политикой.
+    assert not scope_allows(frozenset({"tools:read"}), Action.TOOL_MANAGE)
+    assert not scope_allows(frozenset({"approvals:read"}), Action.APPROVAL_DECIDE)
+
+
+def test_repository_read_scope_is_separate_from_write() -> None:
+    # Чтение настроек репозитория доступно всем ролям и требует отдельной области.
+    for role in Role:
+        assert role_allows(role, Action.REPOSITORY_READ)
+    assert scope_allows(frozenset({"repositories:read"}), Action.REPOSITORY_READ)
+    # Область чтения не даёт права на изменение и удаление настроек.
+    assert not scope_allows(frozenset({"repositories:read"}), Action.REPOSITORY_MANAGE)
+    assert not scope_allows(frozenset({"repositories:read"}), Action.TOOL_MANAGE)
+    # Область записи не покрывает чтение: области не взаимозаменяемы.
+    assert not scope_allows(frozenset({"repositories:write"}), Action.REPOSITORY_READ)
+    assert "repositories:read" in TOKEN_SCOPES
+    assert "repositories:write" in TOKEN_SCOPES
+
+
+def test_viewer_reads_agent_sessions_and_providers() -> None:
+    assert role_allows(Role.VIEWER, Action.AGENT_SESSION_READ)
+    assert role_allows(Role.VIEWER, Action.PROVIDER_READ)
+    assert not role_allows(Role.VIEWER, Action.AGENT_SESSION_WRITE)
+    assert not role_allows(Role.VIEWER, Action.PROVIDER_MANAGE)
+
+
+def test_agent_session_scopes_are_separate_from_authentication_scopes() -> None:
+    assert ACTION_SCOPES[Action.AGENT_SESSION_READ] == "agent_sessions:read"
+    assert ACTION_SCOPES[Action.AGENT_SESSION_WRITE] == "agent_sessions:write"
+    assert ACTION_SCOPES[Action.PROVIDER_READ] == "providers:read"
+    assert ACTION_SCOPES[Action.PROVIDER_MANAGE] == "providers:write"
+    assert ACTION_SCOPES[Action.SESSION_READ] == "sessions:read"
 
 
 def test_admin_manages_members_and_projects_but_cannot_delete_workspace() -> None:

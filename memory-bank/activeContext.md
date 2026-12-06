@@ -2,22 +2,40 @@
 
 ## Где мы сейчас
 
-Phase 1 (foundation) закрыта: PR #1 и PR #2 смержены в `trunk` (merge `5e9df36`), CI зелёный. На момент первого мерджа CI был красным; разбор показал два дефекта:
+Phase 1 (foundation) закрыта: PR #1 и PR #2 смержены в `trunk` (merge `5e9df36`), CI зелёный.
+Change `office-foundation` архивирован: `openspec/changes/archive/2026-12-05-office-foundation/`, его
+дельта-спеки сведены в главные спеки `openspec/specs/{event-log,identity-access,observability}/spec.md`
+(9, 10 и 7 требований); архив и главные спеки смержены в `trunk` (PR #3, merge `ce9341b`),
+`openspec validate --specs --strict` проходит.
 
-- фикстура `apply_migrations` брала локальный дефолт БД (порт 5433), потому что в CI не задан `BERRY_TEST_DATABASE_URL` — все unit-тесты падали на setup;
-- ответ уходил клиенту до коммита транзакции (teardown зависимости выполняется после отправки ответа), поэтому сразу после входа или выпуска приглашения следующий запрос мог получить 401 или 404 — это ловили два e2e-теста.
+Phase 2 (agent runtime) закрыта: PR #4 и PR #6 смержены в `trunk` (merges `0a0cf3a` и `6a782a5`),
+CI зелёный. Change `office-agent-runtime` архивирован:
+`openspec/changes/archive/2026-12-05-office-agent-runtime/`; дельта-спеки сведены в главные спеки
+`openspec/specs/{agent-runtime,agent-chat,model-providers}/spec.md`, `identity-access` дополнен
+требованиями Phase 2, `openspec validate --specs --strict` проходит (6 спек).
 
-Оба исправлены в PR #2 (ветка `fix/office-foundation-ci-transaction`): коммит до отправки ответа через `TransactionalRoute` (решение D18 в `design.md`, задачи 7.1–7.3 в `tasks.md`), переменная в workflow, регрессионные тесты. Локально зелёные ruff, mypy, 62 unit и 117 integration тестов, 14 e2e.
-
-Проведено независимое ревью Phase 1 (verifier): 4 high, 8 medium, 9 low находок. Исправлены все high и существенная часть medium (см. `memory-bank/progress.md`).
-
-Change `office-foundation` архивирован: `openspec/changes/archive/2026-12-05-office-foundation/`. Его дельта-спеки сведены в главные спеки `openspec/specs/{event-log,identity-access,observability}/spec.md` (9, 10 и 7 требований), `openspec validate --specs --strict` проходит. Архив и главные спеки — в ветке `chore/archive-office-foundation`, мердж в `trunk` за человеком.
+Phase 3 (tools & sandbox) реализована: change `office-tools-sandbox` создан
+(18 решений, дельта-спеки по десяти capability, 76 задач), слои тулзов, песочницы, git-доставки,
+MCP и саб-агентов написаны; сборка исполнителя хода (`app/tools/wiring.py`) подключена к ходу
+в воркере и покрыта сквозным интеграционным тестом. Сквозные проверки (8.2), ревью
+безопасности (8.3), документация (8.4) и e2e-сценарий Phase 3 (8.5) закрыты: полный набор
+e2e проходит на чистой установке. Change не архивирован: ждёт ревью человека и зелёного CI.
+Документация Phase 3: `docs/TOOLS.md`, разделы в `docs/AGENT_RUNTIME.md` и
+`docs/ARCHITECTURE.md`.
 
 ## Текущий фокус
 
-PR с архивом `office-foundation` и главными спеками (ветка `chore/archive-office-foundation`), затем Phase 2 (agent runtime) по change `office-agent-runtime`.
+Раздел 9 закрыт: сквозной сценарий покрыт e2e по шагам (включая fallback-цепочку), сценарий
+из `docs/AGENT_RUNTIME.md` воспроизведён на чистой установке, чеклист безопасности пополнен
+пунктами 26–37, документация и рабочая память синхронизированы. Раздел 10 закрыт: рантайм
+показывает модель, которая ответила, а не только настроенную (решение D15).
 
-## Что уже сделано
+Phase 3 — tools & sandbox: все задачи change закрыты. Набор e2e проходит на чистой установке
+(29 сценариев), сценарий из `docs/TOOLS.md` воспроизведён, чеклист безопасности пополнен
+пунктами 38–60. Осталось ревью человека, зелёный CI и архивация change; затем change для
+Phase 4 (office core) по `docs/ROADMAP.md`.
+
+## Что уже сделано в Phase 1
 
 - План по восьми фазам и архитектура из 17 решений: `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`, `design.md`.
 - Три capability ядра в главных спеках `openspec/specs/`: `identity-access`, `event-log`, `observability`; 41 задача Phase 1 выполнена.
@@ -28,23 +46,124 @@ PR с архивом `office-foundation` и главными спеками (в�
 - Документация: `docs/DEVELOPMENT.md`, `docs/OPERATIONS.md`, `docs/EVENT_LOG.md`, `docs/ACCESS.md`, `docs/SECURITY.md`.
 - CI: `.github/workflows/ci.yml` (линт, типы, миграции + `alembic check`, тесты на Postgres-сервисе, e2e).
 
-## Следующий шаг
+## Что уже сделано в Phase 2
 
-Смержить PR с архивом `office-foundation` и главными спеками (мердж в `trunk` — человеком). Затем Phase 2: реализация по change `office-agent-runtime`.
+- Секреты и конфигурация: envelope-шифрование ключей провайдеров (`app/core/crypto.py`),
+  `BERRY_MASTER_KEY`, настройки `BERRY_AGENT_*`.
+- Реестр провайдеров и моделей: миграция `0005_model_providers`, сервисы, проверка base URL
+  (SSRF), назначения цепочек, маршруты API, права `provider.*`.
+- Рантайм: миграция `0006_agent_runtime`, сессии, сообщения, ходы, события потока, расход.
+- Адаптеры `openai_compatible` и `anthropic`, нормализация ошибок, собственный разбор SSE.
+- Agent loop: контекст и компактизация, fallback-цепочка, исполнение хода, отмена, таймауты,
+  учёт токенов и стоимости, наблюдаемость вызовов моделей.
+- Поток SSE сессии с курсором, хранение и очистка событий потока, очередь `agent` и пул ходов
+  воркера.
+- Фиктивный провайдер (`backend/scripts/fake_provider.py`) и eval-набор (`backend/evals/`,
+  `make eval`, шаг CI).
+- Основа UI: типы API, клиентские права, маршруты чата и поверхности провайдеров, форматирование
+  токенов и стоимости; инфраструктура e2e (сервис `fake-provider` в compose, хелперы посева).
+- UI Phase 2: `frontend/src/assistant/` (список сессий, переписка с догрузкой истории, клиент
+  потока на `fetch` с курсором и backoff, модель, токены, стоимость, отмена, режим чтения) и
+  `frontend/src/surfaces/model-providers/` (провайдеры, модели, цепочка, проверка подключения).
+- Раздел 9: сквозной сценарий по шагам в e2e, сценарий fallback-цепочки, ревью безопасности,
+  проверка сценария из `docs/AGENT_RUNTIME.md` на чистой установке.
+- Раздел 10: модель, которая ответила, читается из ответа провайдера и хранится рядом с
+  настроенной (ход, расход, API); чат показывает обслужившую модель и настроенную рядом.
+- Документация: `docs/AGENT_RUNTIME.md`, чеклист `docs/SECURITY.md` (пункты 26–37),
+  `docs/DEVELOPMENT.md` (фиктивный провайдер, eval-набор, требования e2e).
+
+## Что уже сделано в Phase 3
+
+- Change `office-tools-sandbox`: proposal, дизайн с 18 решениями (D1–D18), дельта-спеки по
+  десяти capability, 76 задач; `openspec validate office-tools-sandbox --strict` проходит.
+- Слой тулзов: `app/tools/contracts.py`, `catalog.py` (12 встроенных тулзов), `policy.py`,
+  `registry.py`, `executor.py`, `approvals.py`, `wiring.py` (сборка исполнителя хода);
+  режимы `disabled`/`allowed`/`approval_required`, обязательное подтверждение у
+  `shell_exec`, `git_push`, `git_open_pr` и всех тулзов MCP.
+- Песочница: `app/tools/sandbox/` (драйвер через CLI `docker`, менеджер, конфайнмент путей,
+  зеркало и worktree, уборка); периодическая задача `sandbox.cleanup`.
+- Git-доставка: `app/tools/git/` (сервис тулзов, провайдер GitHub, настройки репозитория,
+  учёт PR) и маршруты `app/api/routes/repositories.py`.
+- MCP: `app/tools/mcp/` (JSON-RPC 2.0, HTTP и stdio в песочнице, секреты через файл
+  `/run/berry`) и маршруты `app/api/routes/mcp_servers.py`; проверка подключения stdio вне
+  хода отвечает `mcp_stdio_requires_turn`.
+- Саб-агенты: `app/agent/subagents/` — дочерняя сессия, урезанный реестр (глубина 1),
+  песочница родительского хода, расход в сессии родителя.
+- Многошаговый ход: `app/agent/runtime.py`, `app/agent/context.py`, `app/agent/messages.py`;
+  лимит итераций `BERRY_AGENT_MAX_TOOL_ITERATIONS`, слияние сообщений и вызовов по `seq`,
+  сообщение роли `tool`.
+- Маршруты слоя: `app/api/routes/{tools,approvals}.py`; в сессиях агентов — `GET …/tool-calls`
+  и `GET …/sandbox`.
+- Права и области: `docs/ACCESS.md`; события: `app/tools/events.py` и `docs/EVENT_LOG.md`;
+  настройки: `docs/DEVELOPMENT.md` и `deploy/.env.example`; метрики: `docs/OPERATIONS.md`.
+- Frontend: `frontend/src/assistant/` (блоки вызовов тулзов, карточка approval, блок
+  саб-агента) и `frontend/src/surfaces/project-tools/` с маршрутом
+  `/workspaces/:workspaceId/projects/:projectId/tools`.
+- Документация: `docs/TOOLS.md`; разделы о многошаговом ходе, вызовах тулзов в контексте и
+  саб-агентах в `docs/AGENT_RUNTIME.md`; разделы о слоях тулзов, границе песочницы и потоке
+  данных хода в `docs/ARCHITECTURE.md`.
+
+## Расхождения с артефактами
+
+- Истёкший курсор потока: 409 `stream_cursor_expired` только при `cursor > 0`; курсор 0 — чтение
+  с начала.
+- `AGENT_QUEUE` перенесён в `app/worker/queue.py`, `CLEANUP_STREAM_JOB` — в `app/agent/stream.py`;
+  `PERIODIC_JOBS` содержит литерал `"agent.cleanup_stream"`.
+- `prepare_turn` и `prepare_turns` в тестах получили параметр `api_key`.
+- Фиктивный провайдер отключает встроенную телеметрию FastAPI: она несовместима с
+  opentelemetry-api 1.46.
+- Добавлен маршрут `GET .../agent-sessions/{id}/usage`: спек `agent-chat` требует показывать
+  модель, токены и стоимость каждого ответа, а API отдавал только итоги по сессии.
+- В dev-compose включён `BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS=true`: без него фиктивный
+  провайдер во внутренней сети compose недоступен (D9).
+- Экран провайдеров доступен только owner и admin (требование спека `model-providers`), хотя
+  чтение провайдеров через API открыто всем ролям.
+- Порядок e2e задан зависимостью проектов Playwright (`auth` → `chromium`): сценарий bootstrap
+  требует пустой установки, а остальные спеки создают владельца через API.
+- `make` передаёт корневой `.env` в Compose через `--env-file`: сам Compose читает `.env` из
+  каталога compose-файла, и без этого `make up` оставлял API без мастер-ключа.
+- Адаптеры отправляют заголовок `x-opencode-session` со стабильным идентификатором сессии
+  агента: шлюзы, которые маршрутизируют диалог по сессии (OpenCode Go), отклоняют запрос без
+  него (400 `MissingSessionID`). Заголовок уходит и при сжатии истории (решение D5).
+- Настроенный идентификатор модели — это запрос, а не факт: шлюз может обслужить другую модель.
+  Фактическая модель читается из ответа провайдера и хранится отдельно (решение D15): в чате
+  видно, кто ответил, и рядом — что было настроено.
+- Модуль `app/tools/wiring.py` появился в ходе сессии (задача 8.1, другая сессия в общем
+  worktree) и подключён к ходу в `app/worker/handlers.py` через `turn_wiring`: воркер передаёт
+  в `execute_turn` реестр и исполнитель. Сборка не поднимается для завершённого или отменённого
+  хода — такой ход исполняется с пустым реестром, и вызов тулза завершает ход отказом
+  `unexpected_tool_call`. Сборка покрыта интеграционным тестом
+  `tests/integration/test_tools_wiring.py`.
+- `GET /approvals` принимает `status=all` (все запросы проекта) сверх design D14, где указан
+  только `status=pending`; режим по умолчанию — `pending`.
+- Воркер управляет контейнерами песочницы через CLI `docker`: кроме сокета демона образ
+  воркера должен содержать `docker-cli`, иначе тулзы отвечают `sandbox_unavailable`. Проверено
+  на dev-стеке: без CLI уборка песочниц падала с «No such file or directory: 'docker'».
 
 ## Открытые вопросы
 
-- Исключение участника из workspace не отзывает его сессии: спека молчит, нужно решение — обрывать ли доступ сразу.
-- `member` в спеке описан как «работа с задачами и сессиями», а `session.read`/`session.revoke` есть только у owner/admin: уточнить, о каких сессиях речь (аутентификации или агентских).
-- `identity.login_failed` публикуется от имени системы: пользователь не видит собственную неудачную попытку. Решить, считать ли его субъектом.
-- Первый git-провайдер: GitHub как стартовое допущение, абстракция провайдера заложена.
-- Образ для браузерного e2e тестировщика: фиксируется в Phase 3.
-- Срок хранения событий: 90 дней обычные, 365 дней аудит; значения настраиваемые.
+- Нужен ли `LISTEN/NOTIFY` для мгновенного старта хода, если задержка до 0.5 с окажется
+  заметной (не меняет контракт).
+- Срок хранения `agent.usage_recorded` для метрик COO: 90 дней может оказаться мало (Phase 7).
+- Критерии приёмки качества ответов в eval-наборе уточняются, когда появятся тулзы и роли
+  (Phase 3–4); в Phase 2 набор проверяет инварианты рантайма.
+- Исключение участника из workspace не отзывает его сессии: спека молчит, нужно решение.
+- `identity.login_failed` публикуется от имени системы: пользователь не видит собственную
+  неудачную попытку.
+- Первый git-провайдер: GitHub как стартовое допущение.
 - Хостинг: VPS с Docker Compose как допущение.
+
+## Направления на будущее
+
+- Дизайн-система (Phase 6): целевое направление UI — 1-bit дизеринг (точки и пиксели, ограниченная
+  палитра); дополнительно нравится bitmap design. Сейчас не делаем: текущие токены
+  `frontend/src/design/` (нейтральная база, один акцент) остаются как есть до работы над
+  дизайн-системой. Зафиксировано также в `docs/ROADMAP.md` (Phase 6).
 
 ## Чего не делать
 
-- Не начинать Phase 2-8 до закрытия Phase 1 (ревью, зелёный CI, архив change).
 - Не менять требования в обход OpenSpec change.
 - Не добавлять зависимости и паттерны, которых нет в `design.md`.
 - Не пушить в `trunk`; мердж в `trunk` — только человеком.
+- Не править `backend/pyproject.toml` ради линтера: правка метаданных заставляет `uv run`
+  пересобирать пакет, а сеть в окружении недоступна.

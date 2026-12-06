@@ -11,7 +11,9 @@ const OWNER_PASSWORD = process.env.BERRY_E2E_OWNER_PASSWORD ?? 'owner-password-1
 const RESET_SQL =
   'TRUNCATE events, projection_checkpoints, projection_snapshots, workspace_activity, jobs, ' +
   'users, workspaces, memberships, projects, project_members, sessions, invites, ' +
-  'personal_access_tokens, login_attempts RESTART IDENTITY CASCADE';
+  'personal_access_tokens, login_attempts, model_assignment_targets, model_assignments, ' +
+  'provider_models, model_providers, agent_usage, agent_stream_events, agent_messages, ' +
+  'agent_turns, agent_sessions RESTART IDENTITY CASCADE';
 
 /**
  * Подготовка окружения перед прогоном: опциональный сброс БД и проверка владельца.

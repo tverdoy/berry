@@ -31,23 +31,104 @@
   - в workflow задан `BERRY_TEST_DATABASE_URL`: фикстура миграций брала локальный дефолт (порт 5433) и в CI не находила Postgres;
   - транзакция запроса коммитится до отправки ответа (`TransactionalRoute`, решение D18): teardown зависимости выполнялся уже после ответа, и клиент, читающий результат сразу после записи, получал 401 или 404;
   - регрессионные тесты проверяют, что сессия входа и выпущенное приглашение видны другим соединениям в момент отправки ответа, а скан-тест — что все маршруты используют `TransactionalRoute`.
-- Change `office-foundation` архивирован в `openspec/changes/archive/2026-12-05-office-foundation/`; дельта-спеки синхронизированы в главные спеки `openspec/specs/{event-log,identity-access,observability}/spec.md` (9, 10 и 7 требований), `openspec validate --specs --strict` проходит.
+- Change `office-foundation` архивирован в `openspec/changes/archive/2026-12-05-office-foundation/`; дельта-спеки синхронизированы в главные спеки `openspec/specs/{event-log,identity-access,observability}/spec.md` (9, 10 и 7 требований), `openspec validate --specs --strict` проходит. Архив и главные спеки смержены в `trunk` (PR #3, merge `ce9341b`).
+
+## Phase 2 — agent runtime (change `office-agent-runtime`, ветка `feat/office-agent-runtime`)
+
+- Разделы 1–7 закрыты (задачи 1.1–7.2): секреты и конфигурация, реестр провайдеров и моделей,
+  сессии и ходы, адаптеры моделей, agent loop, поток SSE и пул ходов воркера, фиктивный
+  провайдер и eval-набор.
+- Eval-набор: 10 сценариев на настоящем адаптере против фиктивного провайдера; каждый сценарий
+  работает в своём workspace и убирает данные за собой. `make eval` и шаг CI в
+  `backend-tests`.
+- Раздел 8 (UI чата и настроек) закрыт: `frontend/src/assistant/`,
+  `frontend/src/surfaces/model-providers/` и маршрут `GET .../agent-sessions/{id}/usage`.
+- Раздел 9 закрыт: сквозной сценарий покрыт e2e по шагам (включая отказ первой модели цепочки с
+  переходом на вторую), чеклист безопасности Phase 2 (пункты 26–37) со ссылками на тесты,
+  `docs/AGENT_RUNTIME.md` с проверенным на чистой установке сценарием, шаги CI для e2e с
+  агентом (воркер, фиктивный провайдер, мастер-ключ).
+- Инфраструктура e2e: сервис `fake-provider` в `deploy/compose.yaml`, `scripts/` в образе
+  backend, сброс новых таблиц в `frontend/e2e/global-setup.ts`, хелперы посева провайдера,
+  модели и назначения, порядок проектов Playwright через `dependencies`.
+- `make` передаёт корневой `.env` в Compose через `--env-file`: Compose читает `.env` из
+  каталога compose-файла, и без этого `make up` оставлял API без мастер-ключа.
+- Адаптеры отправляют заголовок `x-opencode-session` со стабильным идентификатором сессии
+  агента (решение D5): шлюзы вроде OpenCode Go отклоняют запрос без него. Проверено реальным
+  ходом через провайдера `OpenCode Go`.
+- Change `office-agent-runtime` архивирован в `openspec/changes/archive/2026-12-05-office-agent-runtime/`;
+  дельта-спеки синхронизированы в главные спеки
+  `openspec/specs/{agent-runtime,agent-chat,model-providers}/spec.md`, `identity-access` дополнен
+  требованиями Phase 2, `openspec validate --specs --strict` проходит (6 спек).
+- Раздел 10 закрыт: модель, которая ответила, читается из ответа провайдера (решение D15) и
+  хранится рядом с настроенной — в ходе (`agent_turns.served_model`), в расходе
+  (`agent_usage.served_model_identifier`) и в API; чат показывает обслужившую модель, а при
+  расхождении с настроенной — обе. Миграция `0007_served_model`.
+
+## Phase 3 — tools & sandbox (change `office-tools-sandbox`, ветка `feat/office-tools-sandbox`)
+
+- Change создан: proposal, дизайн с 18 решениями (D1–D18), дельта-спеки по десяти capability
+  (`tool-registry`, `tool-approvals`, `sandbox`, `git-delivery`, `mcp`, `subagents`,
+  `agent-runtime`, `agent-chat`, `identity-access`, `model-providers`); 76 задач.
+- Слой тулзов: `app/tools/contracts.py` (контракт слоя), `catalog.py` (12 встроенных тулзов),
+  `policy.py` (эффективный режим и переопределение проекта), `registry.py` (реестр хода,
+  сборка и урезание для саб-агента), `executor.py` (исполнитель вызовов: режим, аргументы,
+  подтверждение, запись, события), `approvals.py` (запрос, решение, ожидание, отмена).
+- Песочница: `app/tools/sandbox/` — драйвер через CLI `docker`, менеджер жизненного цикла,
+  конфайнмент путей рабочей копии, зеркало и worktree, уборка; периодическая задача
+  `sandbox.cleanup` в воркере.
+- Git-доставка: `app/tools/git/` — сервис git-тулзов, провайдер GitHub, настройки репозитория
+  проекта, учёт PR; маршруты `app/api/routes/repositories.py`.
+- MCP: `app/tools/mcp/` — собственный JSON-RPC-клиент (HTTP и stdio в песочнице), сервис
+  серверов и обнаружение тулзов; маршруты `app/api/routes/mcp_servers.py`.
+- Саб-агенты: `app/agent/subagents/` — дочерняя сессия, урезанный реестр (глубина 1),
+  песочница родительского хода, расход в сессии родителя.
+- Многошаговый ход: `app/agent/runtime.py` (цикл хода и лимит итераций), `app/agent/context.py`
+  (слияние сообщений и вызовов по `seq`, оценка контекста с вызовами), `app/agent/messages.py`
+  (сообщение роли `tool`).
+- Маршруты: `tools.py`, `approvals.py`, `repositories.py`, `mcp_servers.py`; в сессиях
+  агентов — `GET …/tool-calls` и `GET …/sandbox`.
+- Права и области тулзов, подтверждений, репозиториев и MCP — `docs/ACCESS.md`; события
+  (20 типов в `app/tools/events.py`) — `docs/EVENT_LOG.md`; настройки — `docs/DEVELOPMENT.md`
+  и `deploy/.env.example`; метрики — `docs/OPERATIONS.md`.
+- Frontend: `frontend/src/assistant/` (блоки вызовов тулзов, карточка approval, блок
+  саб-агента, новые типы событий потока) и `frontend/src/surfaces/project-tools/`
+  (репозиторий, политика тулзов, MCP-серверы) с маршрутом
+  `/workspaces/:workspaceId/projects/:projectId/tools`.
+- Сборка исполнителя хода: `app/tools/wiring.py` — реализации встроенных тулзов, менеджер
+  песочницы, сервис git, клиент MCP и реестр по политике проекта; воркер подключает её
+  одним вызовом `turn_wiring` к `execute_turn` (задача 8.1).
+- Задача 8.4 закрыта: `docs/TOOLS.md` (каталог, режимы, approval, песочница, git-доставка,
+  MCP, саб-агенты, коды ошибок, сценарий от чистой установки до PR), разделы о многошаговом
+  ходе, вызовах тулзов в контексте и саб-агентах в `docs/AGENT_RUNTIME.md`, разделы о слоях
+  тулзов, границе песочницы и потоке данных хода в `docs/ARCHITECTURE.md`, синхронизация
+  `memory-bank/`.
+- Задачи 8.2, 8.3 и 8.5 закрыты: полный набор проверок зелёный, чеклист `docs/SECURITY.md`
+  пополнен пунктами 38–60, e2e-сценарий Phase 3 прогнан на пересобранном dev-стеке.
+- Dev-стек пересобран под Phase 3: `sandbox-init`, `fake-git-host`, `fake-mcp`, сокет Docker и
+  `docker-cli` в образе воркера. Полный набор e2e проходит на чистой установке (29 сценариев),
+  сценарий из `docs/TOOLS.md` воспроизведён.
+- Форма репозитория на поверхности тулзов не показывается до ответа сервера и не теряет ввод
+  при перезагрузке настроек; покрыто двумя e2e-тестами в `frontend/e2e/tools.spec.ts`.
 
 ## В работе
 
-- PR с архивом `office-foundation` и главными спеками (ветка `chore/archive-office-foundation`); мердж в `trunk` — человеком.
+- Phase 3 (tools & sandbox): ревью человека, зелёный CI и архивация change.
 
 ## Дальше
 
-1. Смержить PR с архивом `office-foundation` и главными спеками.
-2. Phase 2 (agent runtime) по change `office-agent-runtime`.
-3. Держать `AGENTS.md` и `memory-bank/` в синхроте с реальным состоянием репо.
+1. Ревью человека по Phase 3 и зелёный CI.
+2. Архивировать change `office-tools-sandbox`.
+3. Создать change для Phase 4 (office core) по `docs/ROADMAP.md`.
+4. Держать `AGENTS.md` и `memory-bank/` в синхроте с реальным состоянием репо.
 
 ## Известные ограничения
 
-- Agent loop и реестр провайдеров появляются в Phase 2; продукт пока без агентов.
+- Полный набор e2e требует пустой БД (`make e2e`): без сброса сценарии с фиксированными
+  именами пользователей падают на 409. Проверка на чистой установке выполняется отдельной
+  базой: API и воркер поднимаются на неё, фронтенд — на отдельном порту.
+- Ротация мастер-ключа и внешний secrets-менеджер не поддерживаются (design D8).
+- Бюджеты, лимиты расхода и circuit breaker — Phase 5.
 - CI не был проверен до первого мерджа: задачи 1.4 и 6.1 отмечены по локальному прогону, фактическое закрытие — задачи 7.1–7.3.
-- Песочница, MCP и git-интеграция появляются в Phase 3.
 - Локально нет `psql`: Postgres поднимается в Docker (порт 5433).
 - Гонка в `useResource` исправлена без автоматического теста: на фронтенде только e2e-инфраструктура, добавление тест-раннера означало бы новую зависимость.
 - Открытые вопросы ревью (сессии при исключении участника, маркер eventual, субъект `login_failed`, «сессии» у роли member) вынесены в `activeContext.md`.

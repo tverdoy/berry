@@ -38,6 +38,18 @@ class Action(StrEnum):
     PROJECT_DELETE = "project.delete"
     TASK_CREATE = "task.create"
     EVENTS_READ = "events.read"
+    PROVIDER_READ = "provider.read"
+    PROVIDER_MANAGE = "provider.manage"
+    AGENT_SESSION_READ = "agent_session.read"
+    AGENT_SESSION_WRITE = "agent_session.write"
+    TOOL_READ = "tool.read"
+    TOOL_MANAGE = "tool.manage"
+    APPROVAL_READ = "approval.read"
+    APPROVAL_DECIDE = "approval.decide"
+    REPOSITORY_READ = "repository.read"
+    REPOSITORY_MANAGE = "repository.manage"
+    MCP_READ = "mcp.read"
+    MCP_MANAGE = "mcp.manage"
 
 
 _ALL_ROLES = frozenset(Role)
@@ -60,6 +72,22 @@ ROLE_PERMISSIONS: dict[Action, frozenset[Role]] = {
     Action.PROJECT_DELETE: _MANAGERS,
     Action.TASK_CREATE: frozenset({Role.OWNER, Role.ADMIN, Role.MEMBER}),
     Action.EVENTS_READ: _ALL_ROLES,
+    Action.PROVIDER_READ: _ALL_ROLES,
+    Action.PROVIDER_MANAGE: _MANAGERS,
+    Action.AGENT_SESSION_READ: _ALL_ROLES,
+    Action.AGENT_SESSION_WRITE: frozenset({Role.OWNER, Role.ADMIN, Role.MEMBER}),
+    # Phase 3: каталог тулзов и политика проекта (D13).
+    Action.TOOL_READ: _ALL_ROLES,
+    Action.TOOL_MANAGE: _MANAGERS,
+    # Ожидание и решение подтверждения опасного вызова (D13).
+    Action.APPROVAL_READ: _ALL_ROLES,
+    Action.APPROVAL_DECIDE: _MANAGERS,
+    # Настройки репозитория проекта: чтение — всем ролям, изменение — owner и admin (D13).
+    Action.REPOSITORY_READ: _ALL_ROLES,
+    Action.REPOSITORY_MANAGE: _MANAGERS,
+    # MCP-серверы проекта (D13).
+    Action.MCP_READ: _ALL_ROLES,
+    Action.MCP_MANAGE: _MANAGERS,
 }
 
 # Область прав personal access token, требуемая для действия.
@@ -79,6 +107,18 @@ ACTION_SCOPES: dict[Action, str] = {
     Action.PROJECT_DELETE: "projects:write",
     Action.TASK_CREATE: "tasks:write",
     Action.EVENTS_READ: "events:read",
+    Action.PROVIDER_READ: "providers:read",
+    Action.PROVIDER_MANAGE: "providers:write",
+    Action.AGENT_SESSION_READ: "agent_sessions:read",
+    Action.AGENT_SESSION_WRITE: "agent_sessions:write",
+    Action.TOOL_READ: "tools:read",
+    Action.TOOL_MANAGE: "tools:write",
+    Action.APPROVAL_READ: "approvals:read",
+    Action.APPROVAL_DECIDE: "approvals:write",
+    Action.REPOSITORY_READ: "repositories:read",
+    Action.REPOSITORY_MANAGE: "repositories:write",
+    Action.MCP_READ: "mcp:read",
+    Action.MCP_MANAGE: "mcp:write",
 }
 
 TOKEN_SCOPES: frozenset[str] = frozenset(ACTION_SCOPES.values())

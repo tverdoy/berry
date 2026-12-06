@@ -1,0 +1,465 @@
+"""Сборка исполнителя хода: сквозной ход с тулзами, саб-агентом и остановкой песочницы.
+
+Проверяется, что ход получает настоящий реестр и сервисы, песочница одна на ход и
+останавливается в любом исходе, а саб-агент работает в песочнице родителя (D1, D3, D5, D9).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+
+from app.agent.adapters import Done, TextDelta, ToolCall, Usage
+from app.agent.models import TURN_FAILED, TURN_SUCCEEDED, AgentSession, AgentTurn
+from app.agent.runtime import execute_turn
+from app.agent.turns import request_cancel
+from app.core.config import Settings
+from app.core.db import session_scope
+from app.identity.models import Workspace
+from app.tools.approvals import DECISION_APPROVE, decide_approval
+from app.tools.catalog import BUILTIN_SPECS
+from app.tools.contracts import (
+    SANDBOX_STOPPED,
+    TOOL_CALL_SUCCEEDED,
+    TOOL_MODE_ALLOWED,
+    TOOL_MODE_APPROVAL_REQUIRED,
+    TOOL_MODE_DISABLED,
+    ExecResult,
+    SandboxProcess,
+    SandboxSpec,
+    ToolRunContext,
+)
+from app.tools.events import (
+    SANDBOX_RUN_STARTED,
+    SANDBOX_RUN_STOPPED,
+    SUBAGENT_COMPLETED,
+    SUBAGENT_STARTED,
+    TOOL_APPROVAL_APPROVED,
+    TOOL_APPROVAL_REQUESTED,
+)
+from app.tools.models import (
+    AgentToolCall,
+    ProjectRepository,
+    ProjectToolPolicy,
+    SandboxRun,
+    ToolApproval,
+)
+from app.tools.sandbox.git import HostGitService
+from app.tools.wiring import REASON_TURN_FINISHED, build_turn_wiring, turn_wiring
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from tests.agent_helpers import (
+    ModelSpec,
+    RecordingFactory,
+    ScriptedAdapter,
+    prepare_turn,
+    read_journal,
+)
+
+FIRST_URL = "https://first.example.com/v1"
+APPROVAL_PENDING = "pending"
+
+
+class FakeDriver:
+    """Драйвер песочницы подменён: контейнер не создаётся, вызовы фиксируются."""
+
+    def __init__(self) -> None:
+        self.started: list[SandboxSpec] = []
+        self.stopped: list[str] = []
+        self.commands: list[str] = []
+        self.containers: list[str] = []
+
+    async def start(self, spec: SandboxSpec) -> str:
+        self.started.append(spec)
+        name = f"berry-sandbox-{spec.run_id}"
+        self.containers.append(name)
+        return name
+
+    async def exec(
+        self,
+        container_name: str,
+        command: str,
+        *,
+        timeout_seconds: float,
+        user: str | None = None,
+        stdin: bytes | None = None,
+    ) -> ExecResult:
+        self.commands.append(command)
+        return ExecResult(exit_code=0, stdout=f"вывод: {command}\n", duration_ms=1)
+
+    async def spawn(
+        self, container_name: str, command: str, *, user: str | None = None
+    ) -> SandboxProcess:
+        return SandboxProcess(
+            container_name=container_name,
+            command=command,
+            started_at=datetime.now(UTC),
+            pid=1,
+        )
+
+    async def stop(self, container_name: str) -> None:
+        self.stopped.append(container_name)
+        if container_name in self.containers:
+            self.containers.remove(container_name)
+
+    async def is_running(self, container_name: str) -> bool:
+        return container_name in self.containers
+
+    async def list_sandbox_containers(self) -> list[str]:
+        return list(self.containers)
+
+
+async def _make_remote(git: HostGitService, root: Path) -> Path:
+    """Локальный bare-репозиторий с одним коммитом."""
+
+    seed = root / "seed"
+    remote = root / "remote.git"
+    await git.run_git(["init", "-q", "-b", "main", str(seed)], cwd=root)
+    await git.run_git(["-C", str(seed), "config", "user.email", "seed@localhost"], cwd=seed)
+    await git.run_git(["-C", str(seed), "config", "user.name", "seed"], cwd=seed)
+    (seed / "README.md").write_text("основа", encoding="utf-8")
+    await git.run_git(["-C", str(seed), "add", "-A"], cwd=seed)
+    await git.run_git(["-C", str(seed), "commit", "-qm", "init"], cwd=seed)
+    await git.run_git(["init", "-q", "--bare", str(remote)], cwd=root)
+    await git.run_git(["-C", str(seed), "push", str(remote), "main:refs/heads/main"], cwd=seed)
+    return remote
+
+
+async def _add_repository(
+    db_session: AsyncSession, *, project_id: uuid.UUID, url: str
+) -> ProjectRepository:
+    """Настройки репозитория проекта."""
+
+    row = ProjectRepository(
+        project_id=project_id,
+        provider="github",
+        url=url,
+        default_branch="main",
+    )
+    db_session.add(row)
+    await db_session.flush()
+    await db_session.commit()
+    return row
+
+
+async def _owner_id(db_session: AsyncSession, workspace_id: uuid.UUID) -> uuid.UUID:
+    """Владелец workspace: он подтверждает вызовы тулзов."""
+
+    workspace = await db_session.get(Workspace, workspace_id)
+    assert workspace is not None
+    assert workspace.created_by is not None
+    return workspace.created_by
+
+
+async def _approve_pending(
+    *, workspace_id: uuid.UUID, turn_id: uuid.UUID, decided_by: uuid.UUID
+) -> int:
+    """Подтверждает ожидающий запрос хода: человек принимает решение, пока ход ждёт (D4)."""
+
+    for _ in range(400):
+        async with session_scope() as session:
+            rows = list(
+                (
+                    await session.execute(
+                        select(ToolApproval).where(
+                            ToolApproval.turn_id == turn_id,
+                            ToolApproval.status == APPROVAL_PENDING,
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for approval in rows:
+                await decide_approval(
+                    session,
+                    workspace_id=workspace_id,
+                    approval=approval,
+                    decision=DECISION_APPROVE,
+                    decided_by=decided_by,
+                )
+        if rows:
+            return len(rows)
+        await asyncio.sleep(0.05)
+    raise AssertionError("Запрос подтверждения не появился")
+
+
+async def _tool_calls(db_session: AsyncSession, session_id: uuid.UUID) -> list[AgentToolCall]:
+    db_session.expire_all()
+    result = await db_session.execute(
+        select(AgentToolCall)
+        .where(AgentToolCall.session_id == session_id)
+        .order_by(AgentToolCall.seq)
+    )
+    return list(result.scalars().all())
+
+
+async def _sandbox_runs(db_session: AsyncSession) -> list[SandboxRun]:
+    db_session.expire_all()
+    result = await db_session.execute(select(SandboxRun).order_by(SandboxRun.created_at))
+    return list(result.scalars().all())
+
+
+async def test_turn_runs_tools_and_subagent_and_stops_sandbox(
+    db_session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    tmp_path: Path,
+    request_context: None,
+) -> None:
+    """Сквозной ход: саб-агент, файл, команда с подтверждением и git (D1, D3, D5, D9).
+
+    Все вызовы идут в одну песочницу хода, которая останавливается в его конце.
+    """
+
+    setup = await prepare_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        models=[ModelSpec(base_url=FIRST_URL, supports_tools=True)],
+    )
+    root = tmp_path / "sandbox"
+    git = HostGitService(
+        sandbox_root=root,
+        author_name="berry-agent",
+        author_email="berry-agent@localhost",
+        allow_local_repos=True,
+    )
+    remote = await _make_remote(git, tmp_path)
+    await _add_repository(db_session, project_id=project_id, url=str(remote))
+    driver = FakeDriver()
+    settings = Settings(
+        sandbox_root=str(root),
+        sandbox_image="alpine:3.20",
+        git_allow_local_repos=True,
+        agent_approval_poll_seconds=0.05,
+    )
+    adapter = ScriptedAdapter(
+        [
+            ToolCall(
+                id="call_1",
+                name="subagent_spawn",
+                arguments={"task": "Перечисли файлы", "allowed_tools": ["fs_list"]},
+            ),
+            ToolCall(id="call_2", name="fs_read", arguments={"path": "README.md"}),
+            ToolCall(id="call_3", name="shell_exec", arguments={"command": "echo привет"}),
+            ToolCall(id="call_4", name="git_status", arguments={}),
+            Usage(10, 5, 0),
+            Done("tool_calls"),
+        ],
+        [
+            ToolCall(id="call_5", name="fs_list", arguments={"path": "."}),
+            Usage(3, 2, 0),
+            Done("tool_calls"),
+        ],
+        [TextDelta("Саб-агент: README.md"), Done("stop")],
+        [TextDelta("Готово"), Done("stop")],
+    )
+    approver = asyncio.create_task(
+        _approve_pending(
+            workspace_id=workspace_id,
+            turn_id=setup.turn_id,
+            decided_by=await _owner_id(db_session, workspace_id),
+        )
+    )
+
+    async with turn_wiring(
+        turn_id=setup.turn_id,
+        session_factory=session_factory,
+        driver=driver,
+        git=git,
+        settings=settings,
+    ) as wiring:
+        assert wiring is not None
+        result = await execute_turn(
+            turn_id=setup.turn_id,
+            job_id=setup.job_id,
+            factory=RecordingFactory({FIRST_URL: adapter}),
+            registry=wiring.registry,
+            executor_factory=wiring.executor_factory,
+        )
+    approved = await approver
+
+    assert result == TURN_SUCCEEDED
+    assert approved == 1
+    calls = await _tool_calls(db_session, setup.session_id)
+    assert [(call.name, call.status) for call in calls] == [
+        ("subagent_spawn", TOOL_CALL_SUCCEEDED),
+        ("fs_read", TOOL_CALL_SUCCEEDED),
+        ("shell_exec", TOOL_CALL_SUCCEEDED),
+        ("git_status", TOOL_CALL_SUCCEEDED),
+    ]
+    assert "основа" in (calls[1].result or "")
+    assert "вывод: echo привет" in (calls[2].result or "")
+    assert driver.commands == ["echo привет"]
+    # Связи вызовов с песочницей читаются сразу: следующая выборка сбрасывает объекты сессии.
+    call_links = [call.sandbox_run_id for call in calls]
+    # Саб-агент: дочерняя сессия, свой вызов тулза в песочнице родителя.
+    child = (
+        await db_session.execute(
+            select(AgentSession).where(AgentSession.parent_session_id == setup.session_id)
+        )
+    ).scalar_one()
+    assert calls[0].subagent_session_id == child.id
+    child_calls = await _tool_calls(db_session, child.id)
+    assert [(call.name, call.status, call.turn_id) for call in child_calls] == [
+        ("fs_list", TOOL_CALL_SUCCEEDED, setup.turn_id)
+    ]
+    child_links = [call.sandbox_run_id for call in child_calls]
+    # Песочница одна на ход: саб-агент её не останавливает, ход закрывает её сам.
+    runs = await _sandbox_runs(db_session)
+    assert len(runs) == 1
+    assert runs[0].status == SANDBOX_STOPPED
+    assert runs[0].reason == REASON_TURN_FINISHED
+    assert runs[0].session_id == setup.session_id
+    assert runs[0].turn_id == setup.turn_id
+    assert runs[0].finished_at is not None
+    assert driver.stopped == [runs[0].container_name]
+    assert driver.containers == []
+    # Вызовы, обращавшиеся к песочнице, связаны с ней; вызов саб-агента — нет (D2, D14).
+    assert call_links[0] is None
+    assert call_links[1:] == [runs[0].id] * 3
+    assert child_links == [runs[0].id]
+    types = [event.type for event in await read_journal(db_session)]
+    assert types.count(SANDBOX_RUN_STARTED) == 1
+    assert types.count(SANDBOX_RUN_STOPPED) == 1
+    assert types.count(TOOL_APPROVAL_REQUESTED) == 1
+    assert types.count(TOOL_APPROVAL_APPROVED) == 1
+    assert types.count(SUBAGENT_STARTED) == 1
+    assert types.count(SUBAGENT_COMPLETED) == 1
+
+
+async def test_sandbox_is_stopped_when_turn_ends_without_executor(
+    db_session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    tmp_path: Path,
+    request_context: None,
+) -> None:
+    """Песочница останавливается контекстом сборки, даже если исполнитель не создан (D1, D5)."""
+
+    setup = await prepare_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        models=[ModelSpec(base_url=FIRST_URL)],
+    )
+    root = tmp_path / "sandbox"
+    driver = FakeDriver()
+    settings = Settings(sandbox_root=str(root), sandbox_image="alpine:3.20")
+
+    async with turn_wiring(
+        turn_id=setup.turn_id,
+        session_factory=session_factory,
+        driver=driver,
+        settings=settings,
+    ) as wiring:
+        assert wiring is not None
+        sandbox = wiring.services.sandbox
+        assert sandbox is not None
+        info = await sandbox.ensure(
+            ToolRunContext(
+                workspace_id=workspace_id,
+                project_id=project_id,
+                session_id=setup.session_id,
+                turn_id=setup.turn_id,
+                tool_call_id=uuid.uuid4(),
+                services=wiring.services,
+            )
+        )
+        assert driver.containers == [info.container_name]
+        # Повторная попытка чужой задачи: ход завершается до сборки исполнителя.
+        result = await execute_turn(turn_id=setup.turn_id, job_id=setup.job_id, attempt=2)
+
+    assert result == TURN_FAILED
+    assert driver.stopped == [info.container_name]
+    runs = await _sandbox_runs(db_session)
+    assert len(runs) == 1
+    assert runs[0].status == SANDBOX_STOPPED
+    assert runs[0].reason == REASON_TURN_FINISHED
+
+
+async def test_wiring_is_not_built_for_cancelled_or_unknown_turn(
+    db_session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    tmp_path: Path,
+    request_context: None,
+) -> None:
+    """Отменённый до начала и неизвестный ход не получают ни реестра, ни сервисов."""
+
+    setup = await prepare_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        models=[ModelSpec(base_url=FIRST_URL)],
+    )
+    async with session_scope() as session:
+        turn = await session.get(AgentTurn, setup.turn_id)
+        assert turn is not None
+        await request_cancel(session, turn=turn)
+    driver = FakeDriver()
+    settings = Settings(sandbox_root=str(tmp_path / "sandbox"))
+
+    cancelled = await build_turn_wiring(
+        turn_id=setup.turn_id,
+        session_factory=session_factory,
+        driver=driver,
+        settings=settings,
+    )
+    unknown = await build_turn_wiring(
+        turn_id=uuid.uuid4(),
+        session_factory=session_factory,
+        driver=driver,
+        settings=settings,
+    )
+
+    assert cancelled is None
+    assert unknown is None
+    assert driver.started == []
+
+
+async def test_wiring_registry_follows_catalog_and_project_policy(
+    db_session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    tmp_path: Path,
+    request_context: None,
+) -> None:
+    """Реестр хода: весь каталог с реализациями и режимы по политике проекта (D3)."""
+
+    setup = await prepare_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        models=[ModelSpec(base_url=FIRST_URL)],
+    )
+    db_session.add(
+        ProjectToolPolicy(project_id=project_id, tool_name="fs_read", mode=TOOL_MODE_DISABLED)
+    )
+    await db_session.commit()
+    wiring = await build_turn_wiring(
+        turn_id=setup.turn_id,
+        session_factory=session_factory,
+        driver=FakeDriver(),
+        settings=Settings(sandbox_root=str(tmp_path / "sandbox")),
+    )
+    assert wiring is not None
+
+    assert set(wiring.registry.names()) == {spec.name for spec in BUILTIN_SPECS}
+    assert wiring.registry.mode("fs_read") == TOOL_MODE_DISABLED
+    assert wiring.registry.mode("shell_exec") == TOOL_MODE_APPROVAL_REQUIRED
+    assert wiring.registry.mode("fs_list") == TOOL_MODE_ALLOWED
+    disabled = wiring.registry.get("fs_read")
+    assert disabled is not None
+    assert disabled.builtin is not None
+    assert "fs_read" not in {item.name for item in wiring.registry.definitions()}
+
+    await wiring.aclose()

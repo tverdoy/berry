@@ -107,6 +107,111 @@ async with session_scope() as session:
 Таблица соответствует реестру `app/identity/events.py`; расхождение ловит тест
 `tests/unit/test_event_log_doc.py`.
 
+### Актуальные типы Phase 2
+
+| Тип | Класс хранения | Workspace | Описание |
+|---|---|---|---|
+| `provider.created` | `audit` | required | Создание провайдера моделей |
+| `provider.updated` | `audit` | required | Изменение провайдера моделей |
+| `provider.deleted` | `audit` | required | Удаление провайдера моделей |
+| `provider.model_created` | `audit` | required | Добавление модели провайдера |
+| `provider.model_updated` | `audit` | required | Изменение модели провайдера |
+| `provider.model_deleted` | `audit` | required | Удаление модели провайдера |
+| `model.assignment_updated` | `audit` | required | Изменение назначения моделей |
+| `agent.session_created` | `default` | required | Создание сессии агента |
+| `agent.session_archived` | `default` | required | Архивирование сессии агента |
+| `agent.message_added` | `default` | required | Добавление сообщения в сессию агента |
+| `agent.turn_started` | `default` | required | Начало хода агента |
+| `agent.turn_completed` | `default` | required | Успешное завершение хода агента |
+| `agent.turn_failed` | `default` | required | Отказ хода агента |
+| `agent.turn_cancelled` | `default` | required | Отмена хода агента |
+| `agent.context_compacted` | `default` | required | Сжатие истории сессии в summary |
+| `agent.usage_recorded` | `default` | required | Учёт токенов и стоимости вызова модели |
+
+Таблица соответствует реестру `app/agent/events.py`; вместе с типами Phase 1 её проверяет
+тот же тест `tests/unit/test_event_log_doc.py`.
+
+События провайдеров и назначений не содержат значение ключа: в журнал попадают только
+идентификаторы, названия, адрес, флаги и перечень изменённых полей.
+
+События рантайма не содержат текст сообщений и название сессии: в журнал попадают
+идентификаторы, роль, порядковый номер, модель, токены, стоимость, код причины и длина
+текста. Текст сообщений остаётся состоянием в `agent_messages`, а не записью журнала.
+
+### Актуальные типы Phase 3
+
+| Тип | Класс хранения | Workspace | Описание |
+|---|---|---|---|
+| `tool.call_started` | `default` | required | Начало вызова тулза |
+| `tool.call_completed` | `default` | required | Завершение вызова тулза |
+| `tool.approval_requested` | `audit` | required | Запрос подтверждения вызова тулза |
+| `tool.approval_approved` | `audit` | required | Подтверждение вызова тулза |
+| `tool.approval_denied` | `audit` | required | Отклонение вызова тулза |
+| `tool.approval_expired` | `audit` | required | Истечение срока ожидания подтверждения |
+| `tool.approval_cancelled` | `audit` | required | Отмена запроса подтверждения |
+| `tool.policy_updated` | `audit` | required | Изменение политики тулзов проекта |
+| `sandbox.run_started` | `default` | required | Запуск песочницы хода |
+| `sandbox.run_stopped` | `default` | required | Остановка песочницы хода |
+| `sandbox.run_failed` | `default` | required | Отказ песочницы хода |
+| `repository.configured` | `audit` | required | Настройка репозитория проекта |
+| `repository.updated` | `audit` | required | Изменение репозитория проекта |
+| `repository.removed` | `audit` | required | Удаление репозитория проекта |
+| `git.pull_request_opened` | `audit` | required | Открытие pull request |
+| `mcp.server_created` | `audit` | required | Создание MCP-сервера проекта |
+| `mcp.server_updated` | `audit` | required | Изменение MCP-сервера проекта |
+| `mcp.server_deleted` | `audit` | required | Удаление MCP-сервера проекта |
+| `subagent.started` | `default` | required | Запуск саб-агента |
+| `subagent.completed` | `default` | required | Завершение саб-агента |
+
+Таблица соответствует реестру `app/tools/events.py`; её проверяет тест
+`tests/unit/test_event_log_doc.py`.
+
+#### Payload типов Phase 3
+
+Все поля payload Phase 3 — идентификаторы, имена, статусы, длительности, длины и коды
+причин. Аргументы и результаты вызовов, текст задания саб-агента, значения токенов
+репозитория, заголовков и переменных окружения MCP в журнал не попадают: они лежат в
+таблицах состояния (`agent_tool_calls`, `tool_approvals`, `project_repositories`,
+`mcp_servers`) или в зашифрованном виде.
+
+| Тип | Поля payload |
+|---|---|
+| `tool.call_started` | `entity_type` (`tool_call`), `entity_id`, `session_id`, `turn_id`, `name`, `kind`, `iteration`, `position` |
+| `tool.call_completed` | `entity_type`, `entity_id`, `session_id`, `turn_id`, `name`, `kind`, `status`, `duration_ms`, `result_length`, `error_code` |
+| `tool.approval_requested` | `entity_type` (`tool_approval`), `entity_id`, `session_id`, `turn_id`, `tool_call_id`, `tool_name`, `status`, `expires_at` |
+| `tool.approval_approved`, `tool.approval_denied`, `tool.approval_expired`, `tool.approval_cancelled` | `entity_type`, `entity_id`, `session_id`, `turn_id`, `tool_call_id`, `tool_name`, `status`, `decided_by`, `comment_length` |
+| `tool.policy_updated` | `entity_type` (`project_tool_policy`), `entity_id`, `project_id`, `tool_name`, `mode`, `previous_mode` |
+| `sandbox.run_started` | `entity_type` (`sandbox_run`), `entity_id`, `session_id`, `turn_id`, `image`, `branch` |
+| `sandbox.run_stopped` | `entity_type`, `entity_id`, `session_id`, `turn_id`, `status`, `duration_ms`, `reason` |
+| `sandbox.run_failed` | `entity_type`, `entity_id`, `session_id`, `turn_id`, `error_code` |
+| `repository.configured` | `entity_type` (`project_repository`), `entity_id`, `project_id`, `provider`, `url`, `default_branch` |
+| `repository.updated` | `entity_type`, `entity_id`, `project_id`, `provider`, `url`, `default_branch`, `changed_fields` |
+| `repository.removed` | `entity_type`, `entity_id`, `project_id` |
+| `git.pull_request_opened` | `entity_type` (`pull_request`), `entity_id`, `project_id`, `session_id`, `turn_id`, `provider`, `repository`, `number`, `url`, `title_length`, `head_branch`, `base_branch` |
+| `mcp.server_created`, `mcp.server_updated` | `entity_type` (`mcp_server`), `entity_id`, `project_id`, `name`, `transport`, `enabled`, `requires_approval`, `timeout_seconds`, `changed_fields` |
+| `mcp.server_deleted` | `entity_type`, `entity_id`, `project_id`, `name` |
+| `subagent.started` | `entity_type` (`agent_session`), `entity_id`, `session_id`, `turn_id`, `task_length` |
+| `subagent.completed` | `entity_type`, `entity_id`, `session_id`, `turn_id`, `status`, `duration_ms`, `result_length`, `error_code` |
+
+#### Ключи идемпотентности типов Phase 3
+
+Ключ идемпотентности строится по идентификатору операции, поэтому повторная публикация
+того же состояния не создаёт вторую запись. Операции, которые могут повторяться для одной
+сущности (изменение политики тулзов, репозитория и MCP-сервера), содержат уникальный
+идентификатор изменения `{change_id}` (uuid4): без него второе изменение той же сущности
+совпало бы с первым ключом, и журнал потерял бы последующие изменения.
+
+| Операция | Ключ идемпотентности |
+|---|---|
+| Начало и завершение вызова тулза | `tool_call:{tool_call_id}:started`, `tool_call:{tool_call_id}:completed` |
+| Запрос подтверждения и его решение | `tool_approval:{approval_id}:requested`, `tool_approval:{approval_id}:approved`, `tool_approval:{approval_id}:denied`, `tool_approval:{approval_id}:expired`, `tool_approval:{approval_id}:cancelled` |
+| Изменение политики тулзов | `tool_policy:{policy_id}:updated:{change_id}` |
+| Запуск, остановка и отказ песочницы | `sandbox_run:{sandbox_run_id}:started`, `sandbox_run:{sandbox_run_id}:stopped`, `sandbox_run:{sandbox_run_id}:failed` |
+| Настройка, изменение и удаление репозитория | `repository:{repository_id}:configured`, `repository:{repository_id}:updated:{change_id}`, `repository:{repository_id}:removed` |
+| Открытие pull request | `pull_request:{pull_request_id}:opened` |
+| Создание, изменение и удаление MCP-сервера | `mcp_server:{server_id}:created`, `mcp_server:{server_id}:updated:{change_id}`, `mcp_server:{server_id}:deleted` |
+| Запуск и завершение саб-агента | `subagent:{subagent_session_id}:started`, `subagent:{subagent_session_id}:completed` |
+
 ## Чтение и подписка
 
 - `read_range(session, scope=..., types=..., since=..., until=..., after_seq=..., limit=...)` —
@@ -181,5 +286,8 @@ async with session_scope() as session:
 | История сущности через API упорядочена | `tests/integration/test_event_log_api_reads.py::test_entity_history_returns_ordered_events` |
 | Отставшая проекция помечается eventual | `tests/integration/test_event_log_api_reads.py::test_activity_marks_stale_projection_as_eventual` |
 | Журнал остаётся append-only после удержания | `tests/integration/test_event_log_retention.py::test_journal_stays_append_only_after_retention` |
+| Типы Phase 3 зарегистрированы и описаны в документе | `tests/unit/test_tools_events.py::test_every_phase3_type_is_registered`, `tests/unit/test_event_log_doc.py` |
+| Payload Phase 3 не содержит аргументов, результатов и секретов | `tests/unit/test_tools_events.py::test_arguments_results_and_secrets_do_not_reach_the_journal` |
+| Повторная публикация события Phase 3 не создаёт дубль | `tests/integration/test_tools_events.py::test_repeated_publish_creates_no_duplicate` |
 
 Запуск: `cd backend && uv run pytest tests/unit tests/integration`.
