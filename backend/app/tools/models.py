@@ -45,6 +45,9 @@ from app.tools.contracts import (
     TOOL_MODES,
 )
 
+# Таблицы движка нужны для внешнего ключа подтверждения версии плана (Phase 5).
+from app.workflow import models as workflow_models  # noqa: F401
+
 # Провайдеры git: первая реализация — GitHub (D7).
 GIT_PROVIDER_GITHUB = "github"
 
@@ -223,6 +226,10 @@ class ToolApproval(Base):
     )
     step_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("task_steps.id", ondelete="CASCADE"), nullable=True
+    )
+    # Подтверждение новой версии плана: версия, на которую оно ссылается (Phase 5).
+    plan_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workflow_versions.id", ondelete="CASCADE"), nullable=True
     )
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(

@@ -119,6 +119,11 @@ docker compose -f deploy/compose.yaml logs api | grep "<correlation_id>"
 | `office_questions_total` | `result` | вопросы ролей человеку по результату (`answered`, `expired`, `cancelled`) |
 | `office_question_wait_seconds` | — | сколько ход ждал ответа человека на вопрос |
 | `office_artifacts_total` | `kind` | артефакты задач по виду (`spec`, `report`, `diff`, `pull_request`, `link`, `file`) |
+| `workflow_runs_total` | `result` | прогоны планов по результату (`completed`, `failed`, `cancelled`) |
+| `workflow_node_attempts_total` | `node_type`, `result` | попытки нод по типу и результату (`succeeded`, `failed`, `cancelled`) |
+| `workflow_node_duration_seconds` | `node_type` | длительность попытки ноды |
+| `workflow_rework_total` | `node_key` | переходы по рёбрам `rework` и `human_reject` |
+| `workflow_budget_exhausted_total` | `reason` | остановки прогона из-за бюджета или лимита (`budget_exhausted`, `iteration_limit_reached`, `rework_limit_reached`, `circuit_breaker_open`) |
 | `process_cpu_seconds_total` | `mode` | CPU-время процесса |
 | `process_resident_memory_bytes` | — | пиковая резидентная память |
 | `process_open_fds` | — | открытые дескрипторы |
@@ -133,6 +138,10 @@ docker compose -f deploy/compose.yaml logs api | grep "<correlation_id>"
 `kind` различает встроенные тулзы (`builtin`), привязки MCP (`mcp`) и саб-агентов
 (`subagent`). Содержимое файлов, вывод команд, аргументы вызовов и секреты в метрики, логи
 и спаны не попадают.
+
+Попытка ноды движка пишет span `workflow.node`: в атрибутах только тип ноды, её ключ и номер
+попытки. Содержимое плана, значения payload попыток, сообщения и промпты в метрики, логи и
+спаны не попадают.
 
 Примеры запросов:
 

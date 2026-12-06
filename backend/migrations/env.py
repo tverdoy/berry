@@ -11,7 +11,8 @@ import app.events.models
 import app.identity.models
 import app.office.models
 import app.tools.models
-import app.worker.models  # noqa: F401
+import app.worker.models
+import app.workflow.models  # noqa: F401
 from alembic import context
 from app.core.config import get_settings
 from app.core.db import Base

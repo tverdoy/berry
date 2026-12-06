@@ -24,6 +24,10 @@ from app.observability.metrics import (
     record_sandbox_run,
     record_subagent,
     record_tool_call,
+    record_workflow_budget_exhausted,
+    record_workflow_node_attempt,
+    record_workflow_rework,
+    record_workflow_run,
     render_metrics,
     tool_metric_label,
 )
@@ -52,7 +56,15 @@ OFFICE_SERIES = (
     "office_artifacts_total",
 )
 
-ALL_SERIES = (*PHASE_THREE_SERIES, *OFFICE_SERIES)
+WORKFLOW_SERIES = (
+    "workflow_runs_total",
+    "workflow_node_attempts_total",
+    "workflow_node_duration_seconds",
+    "workflow_rework_total",
+    "workflow_budget_exhausted_total",
+)
+
+ALL_SERIES = (*PHASE_THREE_SERIES, *OFFICE_SERIES, *WORKFLOW_SERIES)
 
 
 def _record_all() -> None:
@@ -70,6 +82,10 @@ def _record_all() -> None:
     record_office_step(role="developer", result="succeeded", duration=12.0)
     record_office_question(result="answered", wait_seconds=30.0)
     record_office_artifact(kind="report")
+    record_workflow_run(result="completed")
+    record_workflow_node_attempt(node_type="agent", result="succeeded", duration=12.0)
+    record_workflow_rework(node_key="developer")
+    record_workflow_budget_exhausted(reason="budget_exhausted")
 
 
 def test_metrics_expose_phase_three_and_office_series() -> None:
@@ -103,6 +119,11 @@ def test_series_carry_expected_labels() -> None:
     assert "office_approval_wait_seconds_count" in text
     assert "office_question_wait_seconds_count" in text
     assert "office_step_duration_seconds_count" in text
+    assert 'workflow_runs_total{result="completed"}' in text
+    assert 'workflow_node_attempts_total{node_type="agent",result="succeeded"}' in text
+    assert 'workflow_rework_total{node_key="developer"}' in text
+    assert 'workflow_budget_exhausted_total{reason="budget_exhausted"}' in text
+    assert "workflow_node_duration_seconds_count" in text
 
 
 def test_tool_label_hides_mcp_server_and_tool_names() -> None:

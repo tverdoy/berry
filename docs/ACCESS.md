@@ -58,6 +58,8 @@ policy-слой (`app/identity/policy.py`); обработчики роли не
 | `artifact.read` | ✓ | ✓ | ✓ | ✓ | `artifacts:read` |
 | `notification.read` | ✓ | ✓ | ✓ | ✓ | `notifications:read` |
 | `notification.write` | ✓ | ✓ | ✓ | ✓ | `notifications:write` |
+| `workflow.read` | ✓ | ✓ | ✓ | ✓ | `workflows:read` |
+| `workflow.write` | ✓ | ✓ | ✓ | — | `workflows:write` |
 
 Правила, которые не выражаются таблицей:
 
@@ -86,6 +88,11 @@ policy-слой (`app/identity/policy.py`); обработчики роли не
 (`question.answer`) и отметка своих уведомлений прочитанными (`notification.write`) доступны
 owner, admin и member. Участник видит только свои уведомления. Приёмка задачи решается
 существующим правом `approval.decide`.
+
+Планы, прогоны и бюджет движка (Phase 5): чтение плана, версий, прогона и попыток
+(`workflow.read`) доступно всем ролям. Создание версии плана, перезапуск прогона и изменение
+бюджета (`workflow.write`) доступны owner, admin и member. Подтверждение новой версии плана
+требует существующего права `approval.decide`.
 
 ### Области прав personal access token (Phase 3)
 
@@ -124,6 +131,17 @@ owner, admin и member. Участник видит только свои уве
 Токен с областью `tasks:read` читает задачи проекта, но не создаёт их и не комментирует: для
 изменения нужна область `tasks:write`. Токен с областью `questions:read` видит вопросы ролей,
 но не отвечает на них: для ответа нужна область `questions:write`.
+
+### Области прав personal access token (Phase 5)
+
+| Действие | Область токена |
+|---|---|
+| `workflow.read` | `workflows:read` |
+| `workflow.write` | `workflows:write` |
+
+Токен с областью `workflows:read` читает план, версии, прогон и попытки задачи, но не создаёт
+версию плана, не перезапускает прогон и не меняет бюджет: для этого нужна область
+`workflows:write`.
 
 ## Аутентификация
 
@@ -191,6 +209,10 @@ owner, admin и member. Участник видит только свои уве
 `approval.expired`, `approval.cancelled`. Вид подтверждения (`tool_call` или
 `task_acceptance`) в событии есть, а аргументы вызова, описание результата приёмки
 и комментарий человека — нет: вместо комментария публикуется его длина.
+
+Решения человека по плану и бюджету (Phase 5) тоже относятся к классу `audit`:
+`workflow.version_approved`, `workflow.version_rejected`, `workflow.budget_changed`.
+Содержимое нод плана, значения payload попыток и описание изменений плана в события не попадают.
 
 Глобальные события доступа (вход, выход, отзыв сессии, выпуск и отзыв токена, неудачная попытка)
 не привязаны к workspace: они видны субъекту действия и пользователям с ролью `owner` хотя бы

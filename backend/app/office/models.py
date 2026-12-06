@@ -132,6 +132,9 @@ class TaskStep(Base):
     turn_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("agent_turns.id", ondelete="SET NULL"), nullable=True
     )
+    # Ссылка на попытку ноды движка soft: офис не импортирует слой движка (D1), поэтому
+    # внешнего ключа нет. Попытка удаляется вместе с задачей, как и шаг.
+    attempt_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     # Роль отправителя handoff; у шага, запущенного человеком, пусто.
     from_role: Mapped[str | None] = mapped_column(String(32), nullable=True)
     source: Mapped[str] = mapped_column(

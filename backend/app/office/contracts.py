@@ -81,10 +81,15 @@ APPROVAL_STATUSES = (
     APPROVAL_CANCELLED,
 )
 
-# Виды подтверждения: вызов тулза и приёмка задачи (D6).
+# Виды подтверждения: вызов тулза, приёмка задачи и смена версии плана (D6).
 APPROVAL_KIND_TOOL_CALL = "tool_call"
 APPROVAL_KIND_TASK_ACCEPTANCE = "task_acceptance"
-APPROVAL_KINDS = (APPROVAL_KIND_TOOL_CALL, APPROVAL_KIND_TASK_ACCEPTANCE)
+APPROVAL_KIND_PLAN_CHANGE = "plan_change"
+APPROVAL_KINDS = (
+    APPROVAL_KIND_TOOL_CALL,
+    APPROVAL_KIND_TASK_ACCEPTANCE,
+    APPROVAL_KIND_PLAN_CHANGE,
+)
 
 # Виды артефактов задачи (artifacts).
 ARTIFACT_SPEC = "spec"

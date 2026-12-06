@@ -167,6 +167,43 @@ def test_office_settings_out_of_range_are_rejected(overrides: dict[str, object])
         Settings(**overrides)  # type: ignore[arg-type]
 
 
+def test_workflow_defaults_match_design() -> None:
+    settings = Settings()
+
+    assert settings.workflow_budget_cost_usd == 5.0
+    assert settings.workflow_budget_tokens == 2_000_000
+    assert settings.workflow_max_iterations == 50
+    assert settings.workflow_max_rework == 5
+    assert settings.workflow_max_nodes == 20
+    assert settings.workflow_node_timeout_seconds == 1800
+    assert settings.workflow_lease_seconds == 60
+    assert settings.workflow_heartbeat_seconds == 15
+    assert settings.workflow_max_attempts == 3
+    assert settings.workflow_breaker_threshold == 3
+    assert settings.workflow_plan_approval_timeout_seconds == 3600
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"workflow_budget_cost_usd": 0.0},
+        {"workflow_budget_tokens": 0},
+        {"workflow_max_iterations": 0},
+        {"workflow_max_rework": 0},
+        {"workflow_max_nodes": 0},
+        {"workflow_node_timeout_seconds": 0},
+        {"workflow_lease_seconds": 0},
+        {"workflow_heartbeat_seconds": 0},
+        {"workflow_max_attempts": 0},
+        {"workflow_breaker_threshold": 0},
+        {"workflow_plan_approval_timeout_seconds": 0},
+    ],
+)
+def test_workflow_settings_out_of_range_are_rejected(overrides: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        Settings(**overrides)  # type: ignore[arg-type]
+
+
 def test_production_rejects_local_repositories() -> None:
     settings = Settings(
         environment="production",

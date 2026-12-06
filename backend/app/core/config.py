@@ -115,6 +115,20 @@ class Settings(BaseSettings):
     office_question_poll_seconds: float = Field(default=1.0, gt=0)
     office_acceptance_timeout_seconds: int = Field(default=3600, ge=1)
 
+    # Phase 5: движок workflow — бюджет прогона, лимиты, сроки и lease (D7, D8, D12).
+    # План может только снизить лимиты настроек; изменение бюджета человеком публикуется событием.
+    workflow_budget_cost_usd: float = Field(default=5.0, gt=0)
+    workflow_budget_tokens: int = Field(default=2_000_000, ge=1)
+    workflow_max_iterations: int = Field(default=50, ge=1)
+    workflow_max_rework: int = Field(default=5, ge=1)
+    workflow_max_nodes: int = Field(default=20, ge=1)
+    workflow_node_timeout_seconds: int = Field(default=1800, ge=1)
+    workflow_lease_seconds: int = Field(default=60, ge=1)
+    workflow_heartbeat_seconds: int = Field(default=15, ge=1)
+    workflow_max_attempts: int = Field(default=3, ge=1)
+    workflow_breaker_threshold: int = Field(default=3, ge=1)
+    workflow_plan_approval_timeout_seconds: int = Field(default=3600, ge=1)
+
     # Политика удержания event log.
     event_retention_days: int = 90
     audit_retention_days: int = 365

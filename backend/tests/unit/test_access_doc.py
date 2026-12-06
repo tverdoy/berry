@@ -45,8 +45,15 @@ def _audit_event_types() -> tuple[str, ...]:
     from app.identity.events import DEFINITIONS
     from app.office.events import DEFINITIONS as OFFICE_DEFINITIONS
     from app.tools.events import DEFINITIONS as TOOLS_DEFINITIONS
+    from app.workflow.events import DEFINITIONS as WORKFLOW_DEFINITIONS
 
-    definitions = [*DEFINITIONS, *AGENT_DEFINITIONS, *TOOLS_DEFINITIONS, *OFFICE_DEFINITIONS]
+    definitions = [
+        *DEFINITIONS,
+        *AGENT_DEFINITIONS,
+        *TOOLS_DEFINITIONS,
+        *OFFICE_DEFINITIONS,
+        *WORKFLOW_DEFINITIONS,
+    ]
     return tuple(
         definition.type for definition in definitions if definition.retention_class == "audit"
     )

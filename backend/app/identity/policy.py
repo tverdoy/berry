@@ -59,6 +59,9 @@ class Action(StrEnum):
     ARTIFACT_READ = "artifact.read"
     NOTIFICATION_READ = "notification.read"
     NOTIFICATION_WRITE = "notification.write"
+    # Phase 5: планы, версии, прогоны, попытки и бюджет движка (D14).
+    WORKFLOW_READ = "workflow.read"
+    WORKFLOW_WRITE = "workflow.write"
 
 
 _ALL_ROLES = frozenset(Role)
@@ -108,6 +111,11 @@ ROLE_PERMISSIONS: dict[Action, frozenset[Role]] = {
     Action.ARTIFACT_READ: _ALL_ROLES,
     Action.NOTIFICATION_READ: _ALL_ROLES,
     Action.NOTIFICATION_WRITE: _ALL_ROLES,
+    # Phase 5 (D14): чтение плана, версий, прогона и попыток доступно всем ролям; создание
+    # версии плана, перезапуск прогона и изменение бюджета — owner, admin и member.
+    # Подтверждение новой версии плана решается существующим approval.decide.
+    Action.WORKFLOW_READ: _ALL_ROLES,
+    Action.WORKFLOW_WRITE: frozenset({Role.OWNER, Role.ADMIN, Role.MEMBER}),
 }
 
 # Область прав personal access token, требуемая для действия.
@@ -147,6 +155,8 @@ ACTION_SCOPES: dict[Action, str] = {
     Action.ARTIFACT_READ: "artifacts:read",
     Action.NOTIFICATION_READ: "notifications:read",
     Action.NOTIFICATION_WRITE: "notifications:write",
+    Action.WORKFLOW_READ: "workflows:read",
+    Action.WORKFLOW_WRITE: "workflows:write",
 }
 
 TOKEN_SCOPES: frozenset[str] = frozenset(ACTION_SCOPES.values())

@@ -57,7 +57,7 @@ def test_approval_kinds_and_statuses_match_tool_layer() -> None:
     """Статусы подтверждений совпадают со слоем тулзов: расхождение ловится здесь."""
 
     assert contracts.APPROVAL_STATUSES == TOOL_APPROVAL_STATUSES
-    assert contracts.APPROVAL_KINDS == ("tool_call", "task_acceptance")
+    assert contracts.APPROVAL_KINDS == ("tool_call", "task_acceptance", "plan_change")
 
 
 def test_artifact_and_notification_kinds() -> None:

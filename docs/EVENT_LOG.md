@@ -270,6 +270,48 @@ async with session_scope() as session:
 Ключи остальных операций офиса задаются вместе с сервисами задач, шагов, handoff, вопросов,
 артефактов и уведомлений и описываются здесь по мере их появления.
 
+### Актуальные типы Phase 5
+
+| Тип | Класс хранения | Workspace | Описание |
+|---|---|---|---|
+| `workflow.plan_created` | `default` | required | Создание плана задачи |
+| `workflow.version_created` | `default` | required | Создание версии плана |
+| `workflow.version_approved` | `audit` | required | Подтверждение новой версии плана человеком |
+| `workflow.version_rejected` | `audit` | required | Отклонение новой версии плана человеком |
+| `workflow.run_started` | `default` | required | Запуск прогона плана |
+| `workflow.run_finished` | `default` | required | Завершение прогона |
+| `workflow.run_cancelled` | `default` | required | Отмена прогона |
+| `workflow.attempt_started` | `default` | required | Создание попытки ноды |
+| `workflow.attempt_finished` | `default` | required | Завершение попытки ноды |
+| `workflow.budget_changed` | `audit` | required | Изменение бюджета прогона человеком |
+| `workflow.budget_exhausted` | `default` | required | Исчерпание бюджета прогона |
+| `workflow.limits_reached` | `default` | required | Достижение лимита итераций или rework |
+
+Таблица соответствует реестру `app/workflow/events.py`; вместе с типами Phase 1–4 её проверяет
+тест `tests/unit/test_event_log_doc.py`.
+
+#### Payload типов Phase 5
+
+Модели payload движка запрещают лишние поля, поэтому публикация с содержимым отклоняется
+целиком. В журнал попадают идентификаторы, статусы, коды, счётчики и суммы.
+
+| Тип | Поля payload |
+|---|---|
+| `workflow.plan_created` | `entity_type` (`workflow_plan`), `entity_id`, `workspace_id`, `project_id`, `task_id` |
+| `workflow.version_created` | `entity_type` (`workflow_version`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `plan_id`, `version`, `status`, `node_count`, `edge_count`, `created_by_step_id`, `created_by_user_id`, `approval_id` |
+| `workflow.version_approved`, `workflow.version_rejected` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `plan_id`, `version`, `status`, `approval_id`, `decided_by`, `previous_version_id` |
+| `workflow.run_started` | `entity_type` (`workflow_run`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `plan_id`, `version_id`, `status`, `start_node_key`, `limits` |
+| `workflow.run_finished` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `plan_id`, `version_id`, `status`, `error_code`, `iterations`, `rework_count`, `spent_cost_usd`, `spent_tokens` |
+| `workflow.run_cancelled` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `plan_id`, `version_id`, `status`, `cancelled_by`, `iterations`, `rework_count` |
+| `workflow.attempt_started` | `entity_type` (`node_attempt`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `run_id`, `node_key`, `node_type`, `role_key`, `attempt`, `status`, `payload_size` |
+| `workflow.attempt_finished` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `run_id`, `node_key`, `node_type`, `attempt`, `status`, `outcome`, `error_code`, `duration_ms`, `payload_size` |
+| `workflow.budget_changed` | `entity_type` (`workflow_run`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `previous_limits`, `limits`, `spent_cost_usd`, `spent_tokens`, `changed_by` |
+| `workflow.budget_exhausted` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `reason`, `spent_cost_usd`, `spent_tokens`, `limits` |
+| `workflow.limits_reached` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `reason`, `iterations`, `rework_count`, `limits` |
+
+Содержимое нод плана, значения payload попыток и описания изменений плана в журнал не попадают:
+вместо них публикуются размеры (`node_count`, `edge_count`, `payload_size`).
+
 ## Чтение и подписка
 
 - `read_range(session, scope=..., types=..., since=..., until=..., after_seq=..., limit=...)` —
