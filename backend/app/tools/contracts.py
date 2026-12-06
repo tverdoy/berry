@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
@@ -357,6 +358,8 @@ class ToolRunContext:
     turn_id: uuid.UUID
     tool_call_id: uuid.UUID
     services: ToolServices = field(default_factory=ToolServices)
+    # Дедлайн хода: срок ожидания approval не выходит за него (D4).
+    deadline: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -403,3 +406,23 @@ class ToolExecutor(Protocol):
 
     async def aclose(self) -> None:
         """Освобождает ресурсы исполнителя."""
+
+
+@dataclass(frozen=True, slots=True)
+class TurnToolScope:
+    """Область хода для сборки исполнителя: проект, сессия, ход, реестр и дедлайн.
+
+    Дедлайн ограничивает срок ожидания approval: запрос подтверждения не живёт дольше
+    хода (D4). Реестр фиксирует набор тулзов, доступных ходу и его саб-агентам (D9).
+    """
+
+    workspace_id: uuid.UUID
+    project_id: uuid.UUID
+    session_id: uuid.UUID
+    turn_id: uuid.UUID
+    registry: ToolRegistry
+    deadline: datetime | None = None
+
+
+# Фабрика исполнителя хода: собирается на каждый ход из сервисов и реестра.
+ToolExecutorFactory = Callable[[TurnToolScope], ToolExecutor]
