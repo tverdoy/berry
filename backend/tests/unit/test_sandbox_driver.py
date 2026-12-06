@@ -1,0 +1,411 @@
+"""Драйвер песочницы: состав аргументов `docker`, обрезка вывода, таймаут, ошибки демона."""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+import pytest
+from app.tools.contracts import SandboxSpec
+from app.tools.sandbox.driver import (
+    CommandResult,
+    DockerSandboxDriver,
+    SandboxExecTimeoutError,
+    SandboxUnavailableError,
+    SpawnedProcess,
+)
+
+CONTAINER_PREFIX = "berry-sandbox-"
+
+
+class FakeProcess:
+    """Подменённый долгоживущий процесс контейнера."""
+
+    def __init__(self, pid: int = 4242) -> None:
+        self._pid = pid
+        self.terminated = False
+
+    @property
+    def pid(self) -> int | None:
+        return self._pid
+
+    @property
+    def stdin(self) -> asyncio.StreamWriter | None:
+        return None
+
+    @property
+    def stdout(self) -> asyncio.StreamReader | None:
+        return None
+
+    @property
+    def stderr(self) -> asyncio.StreamReader | None:
+        return None
+
+    async def wait(self) -> int:
+        return 0
+
+    def terminate(self) -> None:
+        self.terminated = True
+
+
+class FakeRunner:
+    """Запуск процесса подменён: аргументы, ввод и окружение фиксируются."""
+
+    def __init__(self, *results: CommandResult) -> None:
+        self.results = list(results)
+        self.calls: list[list[str]] = []
+        self.stdins: list[bytes | None] = []
+        self.timeouts: list[float | None] = []
+        self.envs: list[dict[str, str] | None] = []
+        self.spawned: list[list[str]] = []
+        self.process = FakeProcess()
+
+    async def run(
+        self,
+        args: Sequence[str],
+        *,
+        stdin: bytes | None = None,
+        timeout_seconds: float | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> CommandResult:
+        self.calls.append(list(args))
+        self.stdins.append(stdin)
+        self.timeouts.append(timeout_seconds)
+        self.envs.append(dict(env) if env is not None else None)
+        if self.results:
+            return self.results.pop(0)
+        return CommandResult(returncode=0)
+
+    async def spawn(
+        self, args: Sequence[str], *, env: Mapping[str, str] | None = None
+    ) -> SpawnedProcess:
+        self.spawned.append(list(args))
+        return self.process
+
+
+class FakeClock:
+    """Часы с заданными отсчётами: длительность команды задаётся тестом."""
+
+    def __init__(self, values: list[float]) -> None:
+        self._values = list(values)
+        self._index = 0
+
+    def __call__(self) -> float:
+        value = self._values[min(self._index, len(self._values) - 1)]
+        self._index += 1
+        return value
+
+
+def _spec(root: Path, run_id: uuid.UUID) -> SandboxSpec:
+    """Спецификация песочницы для проверки состава аргументов."""
+
+    workspace = root / "runs" / str(run_id) / "workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    mirror = root / "repos" / "project.git"
+    mirror.mkdir(parents=True, exist_ok=True)
+    return SandboxSpec(
+        image="alpine:3.20",
+        workspace_path=str(workspace),
+        mirror_path=str(mirror),
+        memory="512m",
+        cpus="2",
+        pids_limit=128,
+        user="1000:1000",
+        run_id=run_id,
+    )
+
+
+def _driver(runner: FakeRunner, *, output_max_bytes: int = 65536) -> DockerSandboxDriver:
+    return DockerSandboxDriver(runner=runner, output_max_bytes=output_max_bytes)
+
+
+async def test_start_contains_isolation_flags_and_labels(tmp_path: Path) -> None:
+    """Команда запуска содержит флаги изоляции, лимиты, метки и точки монтирования."""
+
+    runner = FakeRunner()
+    driver = _driver(runner)
+    run_id = uuid.uuid4()
+    spec = _spec(tmp_path, run_id)
+
+    name = await driver.start(spec)
+
+    assert name == f"{CONTAINER_PREFIX}{run_id.hex}"
+    args = runner.calls[0]
+    assert args[0].endswith("docker")
+    assert args[1:3] == ["run", "-d"]
+    assert "--network" in args
+    assert args[args.index("--network") + 1] == "none"
+    assert "--cap-drop" in args
+    assert args[args.index("--cap-drop") + 1] == "ALL"
+    assert "--security-opt" in args
+    assert args[args.index("--security-opt") + 1] == "no-new-privileges"
+    assert args[args.index("--memory") + 1] == "512m"
+    assert args[args.index("--cpus") + 1] == "2"
+    assert args[args.index("--pids-limit") + 1] == "128"
+    assert args[args.index("--user") + 1] == "1000:1000"
+    assert args.count("--tmpfs") == 2
+    assert "/tmp" in args  # noqa: S108 - путь tmpfs контейнера
+    assert "/run/berry" in args
+    assert "GIT_OPTIONAL_LOCKS=0" in args
+    assert "berry.sandbox=true" in args
+    assert f"berry.run_id={run_id.hex}" in args
+    assert f"{spec.workspace_path}:/workspace" in args
+    assert f"{spec.mirror_path}:{spec.mirror_path}:ro" in args
+    assert args[-4:] == ["alpine:3.20", "sh", "-c", "while true; do sleep 3600; done"]
+
+
+async def test_start_without_mirror_has_no_readonly_mount(tmp_path: Path) -> None:
+    """Без репозитория зеркало не монтируется."""
+
+    runner = FakeRunner()
+    driver = _driver(runner)
+    spec = _spec(tmp_path, uuid.uuid4())
+    spec = SandboxSpec(
+        image=spec.image,
+        workspace_path=spec.workspace_path,
+        mirror_path=None,
+    )
+
+    await driver.start(spec)
+
+    args = runner.calls[0]
+    assert not any(argument.endswith(":ro") for argument in args)
+
+
+async def test_container_name_is_deterministic_and_unique(tmp_path: Path) -> None:
+    """Имя контейнера детерминировано записью песочницы и уникально для неё."""
+
+    runner = FakeRunner()
+    driver = _driver(runner)
+    first_id = uuid.uuid4()
+    second_id = uuid.uuid4()
+
+    first = await driver.start(_spec(tmp_path, first_id))
+    second = await driver.start(_spec(tmp_path, first_id))
+    other = await driver.start(_spec(tmp_path, second_id))
+
+    assert first == second
+    assert first != other
+    assert first.startswith(CONTAINER_PREFIX)
+
+
+async def test_exec_command_shape(tmp_path: Path) -> None:
+    """Команда исполняется как `docker exec -i … timeout -k 5 <секунды> sh -c <команда>`."""
+
+    runner = FakeRunner()
+    driver = _driver(runner)
+    spec = _spec(tmp_path, uuid.uuid4())
+    name = await driver.start(spec)
+
+    await driver.exec(name, "echo привет", timeout_seconds=60.0, user="1000:1000")
+
+    args = runner.calls[-1]
+    assert args[1:3] == ["exec", "-i"]
+    assert args[args.index("--user") + 1] == "1000:1000"
+    assert args[args.index(name)] == name
+    assert args[args.index("timeout") + 1 : args.index("timeout") + 4] == ["-k", "5", "60"]
+    assert args[-3:] == ["sh", "-c", "echo привет"]
+
+
+async def test_exec_passes_stdin_to_the_command(tmp_path: Path) -> None:
+    """Ввод команды передаётся в контейнер."""
+
+    runner = FakeRunner()
+    driver = _driver(runner)
+    name = await driver.start(_spec(tmp_path, uuid.uuid4()))
+
+    await driver.exec(name, "cat", timeout_seconds=10.0, stdin=b"payload\n")
+
+    assert runner.stdins[-1] == b"payload\n"
+
+
+async def test_exec_truncates_output(tmp_path: Path) -> None:
+    """Вывод обрезается до лимита, а признак обрезки попадает в результат."""
+
+    runner = FakeRunner()
+    driver = _driver(runner, output_max_bytes=10)
+    name = await driver.start(_spec(tmp_path, uuid.uuid4()))
+    runner.results.append(CommandResult(returncode=0, stdout=b"x" * 100, stderr=b"y" * 50))
+
+    result = await driver.exec(name, "cat big", timeout_seconds=10.0)
+
+    assert result.stdout == "x" * 10
+    assert result.stderr == "y" * 10
+    assert result.truncated is True
+    assert result.exit_code == 0
+
+
+async def test_exec_reports_timeout(tmp_path: Path) -> None:
+    """Превышение срока команды прерывает её и даёт ошибку таймаута."""
+
+    runner = FakeRunner()
+    driver = _driver(runner)
+    name = await driver.start(_spec(tmp_path, uuid.uuid4()))
+    runner.results.append(CommandResult(returncode=124))
+
+    with pytest.raises(SandboxExecTimeoutError) as error:
+        await driver.exec(name, "sleep 100", timeout_seconds=1.0)
+
+    assert error.value.code == "sandbox_exec_timeout"
+
+
+async def test_exec_reports_busybox_timeout(tmp_path: Path) -> None:
+    """Busybox timeout возвращает 143: таймаут засчитывается по длительности команды."""
+
+    runner = FakeRunner()
+    driver = DockerSandboxDriver(runner=runner, clock=FakeClock([0.0, 5.0]))
+    name = await driver.start(_spec(tmp_path, uuid.uuid4()))
+    runner.results.append(CommandResult(returncode=143))
+
+    with pytest.raises(SandboxExecTimeoutError) as error:
+        await driver.exec(name, "sleep 100", timeout_seconds=2.0)
+
+    assert error.value.code == "sandbox_exec_timeout"
+
+
+async def test_signal_exit_before_deadline_is_not_timeout(tmp_path: Path) -> None:
+    """Команда, убитая сигналом до истечения срока, таймаутом не считается."""
+
+    runner = FakeRunner()
+    driver = DockerSandboxDriver(runner=runner, clock=FakeClock([0.0, 0.1]))
+    name = await driver.start(_spec(tmp_path, uuid.uuid4()))
+    runner.results.append(CommandResult(returncode=143))
+
+    result = await driver.exec(name, "kill -TERM $$", timeout_seconds=30.0)
+
+    assert result.exit_code == 143
+
+
+async def test_exec_reports_daemon_error(tmp_path: Path) -> None:
+    """Ошибка демона Docker оформляется как недоступность песочницы."""
+
+    runner = FakeRunner()
+    driver = _driver(runner)
+    name = await driver.start(_spec(tmp_path, uuid.uuid4()))
+    runner.results.append(
+        CommandResult(
+            returncode=1,
+            stderr=b"Cannot connect to the Docker daemon at unix:///var/run/docker.sock",
+        )
+    )
+
+    with pytest.raises(SandboxUnavailableError) as error:
+        await driver.exec(name, "echo", timeout_seconds=10.0)
+
+    assert error.value.code == "sandbox_unavailable"
+
+
+async def test_start_failure_is_unavailable(tmp_path: Path) -> None:
+    """Отказ демона при запуске контейнера — недоступность песочницы."""
+
+    runner = FakeRunner(
+        CommandResult(returncode=125, stderr=b"docker: Error response from daemon: no such image")
+    )
+    driver = _driver(runner)
+
+    with pytest.raises(SandboxUnavailableError) as error:
+        await driver.start(_spec(tmp_path, uuid.uuid4()))
+
+    assert error.value.code == "sandbox_unavailable"
+
+
+async def test_spawn_has_no_timeout_and_keeps_process(tmp_path: Path) -> None:
+    """Долгоживущий процесс запускается без таймаута."""
+
+    runner = FakeRunner()
+    driver = _driver(runner)
+    name = await driver.start(_spec(tmp_path, uuid.uuid4()))
+
+    process = await driver.spawn(name, "python -m server", user="1000:1000")
+
+    args = runner.spawned[-1]
+    assert args[1:3] == ["exec", "-i"]
+    assert "timeout" not in args
+    assert args[-3:] == ["sh", "-c", "python -m server"]
+    assert process.container_name == name
+    assert process.pid == 4242
+
+
+async def test_stop_removes_container(tmp_path: Path) -> None:
+    """Остановка удаляет контейнер."""
+
+    runner = FakeRunner()
+    driver = _driver(runner)
+    name = await driver.start(_spec(tmp_path, uuid.uuid4()))
+
+    await driver.stop(name)
+
+    assert runner.calls[-1][1:] == ["rm", "-f", name]
+
+
+async def test_stop_of_missing_container_is_not_an_error(tmp_path: Path) -> None:
+    """Остановка уже удалённого контейнера не считается ошибкой."""
+
+    runner = FakeRunner(CommandResult(returncode=1, stderr=b"Error: No such container: berry"))
+    driver = _driver(runner)
+
+    await driver.stop("berry-sandbox-missing")
+
+    assert runner.calls[-1][1:] == ["rm", "-f", "berry-sandbox-missing"]
+
+
+async def test_is_running_uses_inspect(tmp_path: Path) -> None:
+    """Проверка живости контейнера идёт через `docker inspect`."""
+
+    runner = FakeRunner(CommandResult(returncode=0, stdout=b"true\n"))
+    driver = _driver(runner)
+
+    assert await driver.is_running("berry-sandbox-x") is True
+    assert runner.calls[-1][1:] == ["inspect", "-f", "{{.State.Running}}", "berry-sandbox-x"]
+
+
+async def test_is_running_is_false_for_missing_container(tmp_path: Path) -> None:
+    """Отсутствующий контейнер считается неживым."""
+
+    runner = FakeRunner(CommandResult(returncode=1, stderr=b"Error: No such object: berry"))
+    driver = _driver(runner)
+
+    assert await driver.is_running("berry-sandbox-x") is False
+
+
+async def test_list_sandbox_containers_filters_by_label(tmp_path: Path) -> None:
+    """Список контейнеров песочницы берётся по метке."""
+
+    runner = FakeRunner(CommandResult(returncode=0, stdout=b"berry-sandbox-a\nberry-sandbox-b\n"))
+    driver = _driver(runner)
+
+    containers = await driver.list_sandbox_containers()
+
+    assert containers == ["berry-sandbox-a", "berry-sandbox-b"]
+    assert "label=berry.sandbox=true" in runner.calls[-1]
+
+
+async def test_secret_like_output_is_masked(tmp_path: Path) -> None:
+    """Значение секрета в выводе команды не попадает в результат."""
+
+    secret = "ghp_abcdefghijklmnopqrstuvwxyz0123"
+    runner = FakeRunner()
+    driver = _driver(runner)
+    name = await driver.start(_spec(tmp_path, uuid.uuid4()))
+    runner.results.append(CommandResult(returncode=0, stdout=secret.encode()))
+
+    result = await driver.exec(name, "cat token", timeout_seconds=10.0)
+
+    assert secret not in result.stdout
+    assert result.stdout == "[REDACTED]"
+
+
+async def test_host_path_maps_worker_root_to_host_root() -> None:
+    """Путь песочницы в воркере отображается в путь на хосте."""
+
+    driver = DockerSandboxDriver(
+        runner=FakeRunner(),
+        sandbox_root="/worker/sandbox",
+        host_root="/host/sandbox",
+    )
+
+    assert driver.host_path("/worker/sandbox/runs/1/workspace") == "/host/sandbox/runs/1/workspace"
+    assert driver.host_path("/worker/sandbox") == "/host/sandbox"
+    assert driver.host_path("/other/path") == "/other/path"

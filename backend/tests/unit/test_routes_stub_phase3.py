@@ -1,7 +1,9 @@
-"""Заглушки маршрутов Phase 3: пути, методы и ответ 501 (D14).
+"""Маршруты Phase 3: схема URL из design.md (D14).
 
-Другие воркеры перепишут обработчики, поэтому тест фиксирует схему URL: пути и методы
-из design.md (D14) не должны меняться.
+Тест фиксирует пути и методы: они не должны меняться при реализации обработчиков.
+Ответ 501 проверялся, пока маршруты были заглушками; реализованные маршруты
+проверяются своими тестами (tests/integration/test_tools_routes.py,
+tests/integration/test_mcp_servers_api.py и другие).
 """
 
 from __future__ import annotations
@@ -129,49 +131,6 @@ async def client(owner: Owner) -> AsyncIterator[httpx.AsyncClient]:
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as http_client:
         yield http_client
-
-
-async def test_read_stubs_return_not_implemented(client: httpx.AsyncClient, owner: Owner) -> None:
-    base = PROJECT_PREFIX.format(workspace_id=owner.workspace_id, project_id=owner.project_id)
-    for suffix in ("/tools", "/approvals", "/repository", "/mcp-servers", "/pull-requests"):
-        response = await client.get(f"{base}{suffix}")
-
-        assert response.status_code == 501, (suffix, response.text)
-
-
-async def test_session_stubs_return_not_implemented(
-    client: httpx.AsyncClient, owner: Owner
-) -> None:
-    base = PROJECT_PREFIX.format(workspace_id=owner.workspace_id, project_id=owner.project_id)
-    for suffix in ("tool-calls", "sandbox"):
-        response = await client.get(f"{base}/agent-sessions/{uuid.uuid4()}/{suffix}")
-
-        assert response.status_code == 501, (suffix, response.text)
-
-
-async def test_mutation_stubs_return_not_implemented(
-    client: httpx.AsyncClient, owner: Owner
-) -> None:
-    base = PROJECT_PREFIX.format(workspace_id=owner.workspace_id, project_id=owner.project_id)
-    cases = [
-        ("PUT", f"{base}/tools/fs_read", {"mode": "allowed"}),
-        ("POST", f"{base}/approvals/{uuid.uuid4()}/approve", {"comment": "ok"}),
-        ("POST", f"{base}/approvals/{uuid.uuid4()}/deny", {"comment": "no"}),
-        (
-            "PUT",
-            f"{base}/repository",
-            {"url": "https://example.com/r.git", "default_branch": "main"},
-        ),
-        ("DELETE", f"{base}/repository", None),
-        ("POST", f"{base}/mcp-servers", {"name": "srv", "transport": "http"}),
-        ("PATCH", f"{base}/mcp-servers/{uuid.uuid4()}", {"enabled": False}),
-        ("DELETE", f"{base}/mcp-servers/{uuid.uuid4()}", None),
-        ("POST", f"{base}/mcp-servers/{uuid.uuid4()}/check", None),
-    ]
-    for method, path, body in cases:
-        response = await client.request(method, path, json=body)
-
-        assert response.status_code == 501, (method, path, response.text)
 
 
 async def test_stub_denies_insufficient_role(

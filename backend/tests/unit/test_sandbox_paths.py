@@ -1,0 +1,163 @@
+"""Конфайнмент путей рабочей копии: пределы каталога, лимиты размера и нерегулярные файлы."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+from app.core.errors import NotFoundError
+from app.tools.sandbox.paths import (
+    MAX_READ_BYTES,
+    MAX_WRITE_BYTES,
+    FileTooLargeError,
+    NotARegularFileError,
+    PathOutsideWorkspaceError,
+    is_within_workspace,
+    list_directory,
+    read_text_file,
+    resolve_in_workspace,
+    write_text_file,
+)
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> Path:
+    """Рабочая копия песочницы с одним файлом."""
+
+    root = tmp_path / "workspace"
+    root.mkdir()
+    (root / "file.txt").write_text("содержимое", encoding="utf-8")
+    return root
+
+
+def test_path_inside_workspace_is_resolved(workspace: Path) -> None:
+    """Путь внутри рабочей копии приводится к реальному."""
+
+    resolved = resolve_in_workspace(workspace, "file.txt")
+
+    assert resolved == (workspace / "file.txt").resolve()
+    assert is_within_workspace(workspace, "file.txt") is True
+
+
+def test_parent_segments_outside_workspace_are_rejected(workspace: Path) -> None:
+    """`..` за пределы рабочей копии отклоняется."""
+
+    with pytest.raises(PathOutsideWorkspaceError) as error:
+        resolve_in_workspace(workspace, "../secret.txt")
+
+    assert error.value.code == "path_outside_workspace"
+
+
+def test_absolute_path_outside_workspace_is_rejected(workspace: Path) -> None:
+    """Абсолютный путь вне рабочей копии отклоняется."""
+
+    with pytest.raises(PathOutsideWorkspaceError):
+        resolve_in_workspace(workspace, "/etc/passwd")
+
+
+def test_symlink_outside_workspace_is_rejected(workspace: Path, tmp_path: Path) -> None:
+    """Символическая ссылка за пределы рабочей копии отклоняется."""
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("секрет", encoding="utf-8")
+    (workspace / "link.txt").symlink_to(outside)
+
+    with pytest.raises(PathOutsideWorkspaceError) as error:
+        resolve_in_workspace(workspace, "link.txt")
+
+    assert error.value.code == "path_outside_workspace"
+
+
+def test_symlinked_directory_outside_workspace_is_rejected(workspace: Path, tmp_path: Path) -> None:
+    """Каталог-симлинк за пределы рабочей копии отклоняется и при записи."""
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (workspace / "link").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(PathOutsideWorkspaceError):
+        write_text_file(workspace, "link/file.txt", "данные")
+
+
+def test_read_returns_file_content(workspace: Path) -> None:
+    """Чтение файла возвращает его содержимое."""
+
+    assert read_text_file(workspace, "file.txt") == "содержимое"
+
+
+def test_read_of_missing_file_is_not_found(workspace: Path) -> None:
+    """Отсутствующий файл — это не ошибка конфайнмента."""
+
+    with pytest.raises(NotFoundError):
+        read_text_file(workspace, "missing.txt")
+
+
+def test_read_of_directory_is_not_regular_file(workspace: Path) -> None:
+    """Каталог не является обычным файлом."""
+
+    (workspace / "dir").mkdir()
+
+    with pytest.raises(NotARegularFileError) as error:
+        read_text_file(workspace, "dir")
+
+    assert error.value.code == "not_a_regular_file"
+
+
+def test_read_of_fifo_is_not_regular_file(workspace: Path) -> None:
+    """Нерегулярный файл не читается."""
+
+    fifo = workspace / "pipe"
+    os.mkfifo(fifo)
+
+    with pytest.raises(NotARegularFileError) as error:
+        read_text_file(workspace, "pipe")
+
+    assert error.value.code == "not_a_regular_file"
+
+
+def test_read_of_large_file_is_rejected(workspace: Path) -> None:
+    """Чтение файла больше лимита отклоняется."""
+
+    (workspace / "big.bin").write_bytes(b"x" * (MAX_READ_BYTES + 1))
+
+    with pytest.raises(FileTooLargeError) as error:
+        read_text_file(workspace, "big.bin")
+
+    assert error.value.code == "file_too_large"
+
+
+def test_write_creates_file_in_workspace(workspace: Path) -> None:
+    """Запись создаёт файл в рабочей копии."""
+
+    written = write_text_file(workspace, "sub/dir/new.txt", "новые данные")
+
+    assert written.read_text(encoding="utf-8") == "новые данные"
+    assert (workspace / "sub" / "dir" / "new.txt").exists()
+
+
+def test_write_of_large_content_is_rejected(workspace: Path) -> None:
+    """Запись больше лимита отклоняется и файл не создаётся."""
+
+    with pytest.raises(FileTooLargeError) as error:
+        write_text_file(workspace, "big.bin", b"x" * (MAX_WRITE_BYTES + 1))
+
+    assert error.value.code == "file_too_large"
+    assert not (workspace / "big.bin").exists()
+
+
+def test_write_outside_workspace_is_rejected(workspace: Path, tmp_path: Path) -> None:
+    """Запись за пределы рабочей копии отклоняется."""
+
+    with pytest.raises(PathOutsideWorkspaceError):
+        write_text_file(workspace, str(tmp_path / "outside.txt"), "данные")
+
+    assert not (tmp_path / "outside.txt").exists()
+
+
+def test_list_directory_returns_entries(workspace: Path) -> None:
+    """Перечисление каталога возвращает его содержимое."""
+
+    entries = list_directory(workspace)
+
+    assert [entry.name for entry in entries] == ["file.txt"]
