@@ -49,10 +49,10 @@
 
 ## 6. Фиктивные сервисы, eval и инфраструктура
 
-- [ ] 6.1 Научить `backend/scripts/fake_provider.py` сценарию вызовов тулзов (блоки `<tool>имя {json}</tool>` исполняются по порядку) и проверить unit-тестом разбор сценария и порядок вызовов
-- [ ] 6.2 Реализовать `backend/scripts/fake_git_host.py` (GitHub-совместимые `GET /repos/{owner}/{repo}` и `POST /repos/{owner}/{repo}/pulls` с проверкой `Authorization`) и проверить тестом успешный ответ и отказ без токена
-- [ ] 6.3 Обновить `deploy/compose.yaml` (сокет Docker и каталог песочниц воркеру, `BERRY_SANDBOX_HOST_ROOT`, сервис фиктивного git-хоста), `.github/workflows/ci.yml` (тест песочницы на Docker, переменные e2e) и проверить `docker compose -f deploy/compose.yaml config`
-- [ ] 6.5 Реализовать `backend/scripts/fake_mcp_server.py` (JSON-RPC 2.0 по HTTP: `initialize`, `notifications/initialized`, `tools/list`, `tools/call`, заголовок `Mcp-Session-Id`) с тулзами для тестов, покрыть unit-тестом и добавить сервис в `deploy/compose.yaml`; проверить `docker compose -f deploy/compose.yaml config`
+- [x] 6.1 Научить `backend/scripts/fake_provider.py` сценарию вызовов тулзов (блоки `<tool>имя {json}</tool>` исполняются по порядку) и проверить unit-тестом разбор сценария и порядок вызовов
+- [x] 6.2 Реализовать `backend/scripts/fake_git_host.py` (GitHub-совместимые `GET /repos/{owner}/{repo}` и `POST /repos/{owner}/{repo}/pulls` с проверкой `Authorization`) и проверить тестом успешный ответ и отказ без токена
+- [x] 6.3 Обновить `deploy/compose.yaml` (сокет Docker и каталог песочниц воркеру, `BERRY_SANDBOX_HOST_ROOT`, сервис фиктивного git-хоста), `.github/workflows/ci.yml` (тест песочницы на Docker, переменные e2e) и проверить `docker compose -f deploy/compose.yaml config`
+- [x] 6.5 Реализовать `backend/scripts/fake_mcp_server.py` (JSON-RPC 2.0 по HTTP: `initialize`, `notifications/initialized`, `tools/list`, `tools/call`, заголовок `Mcp-Session-Id`) с тулзами для тестов, покрыть unit-тестом и добавить сервис в `deploy/compose.yaml`; проверить `docker compose -f deploy/compose.yaml config`
 - [ ] 6.4 Дополнить eval-набор сценариями вызова тулза, approval и вызова тулза фиктивного MCP-сервера на фиктивном провайдере и проверить `make eval`
 
 ## 7. Frontend
