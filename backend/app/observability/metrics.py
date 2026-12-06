@@ -155,15 +155,50 @@ AGENT_TOOL_CALL_DURATION = Histogram(
     ("tool", "kind"),
     buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0),
 )
-AGENT_APPROVALS = Counter(
-    "agent_approvals_total",
-    "Решения по запросам подтверждения опасного вызова",
+# Phase 4: офис — задачи, шаги, вопросы, подтверждения и артефакты (D11).
+# Подтверждения приходят из единой сущности: метка kind различает вызов тулза и приёмку
+# задачи. Тексты задач, вопросов, ответов и значения payload handoff в метрики не попадают.
+OFFICE_TASKS = Counter(
+    "office_tasks_total",
+    "Задачи офиса по результату",
     ("result",),
 )
-AGENT_APPROVAL_WAIT = Histogram(
-    "agent_approval_wait_seconds",
-    "Ожидание решения человека по запросу подтверждения",
+OFFICE_TASK_STEPS = Counter(
+    "office_task_steps_total",
+    "Шаги задач по роли и результату",
+    ("role", "result"),
+)
+OFFICE_STEP_DURATION = Histogram(
+    "office_step_duration_seconds",
+    "Длительность шага задачи",
+    ("role",),
+    buckets=(0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0),
+)
+OFFICE_QUESTIONS = Counter(
+    "office_questions_total",
+    "Вопросы ролей человеку по результату",
+    ("result",),
+)
+OFFICE_QUESTION_WAIT = Histogram(
+    "office_question_wait_seconds",
+    "Ожидание ответа человека на вопрос роли",
     buckets=(1.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0),
+)
+OFFICE_APPROVALS = Counter(
+    "office_approvals_total",
+    "Решения по подтверждениям офиса",
+    ("kind", "result"),
+)
+OFFICE_APPROVAL_WAIT = Histogram(
+    "office_approval_wait_seconds",
+    "Ожидание решения человека по подтверждению",
+    ("kind",),
+    buckets=(1.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0),
+)
+OFFICE_ARTIFACTS = Counter(
+    "office_artifacts_total",
+    "Артефакты задач по виду",
+    ("kind",),
 )
 SANDBOX_RUNS = Counter(
     "sandbox_runs_total",
@@ -235,9 +270,27 @@ def record_tool_call(*, tool: str, kind: str, result: str, duration: float) -> N
     AGENT_TOOL_CALL_DURATION.labels(tool=label, kind=kind).observe(duration)
 
 
-def record_approval(*, result: str, wait_seconds: float) -> None:
-    AGENT_APPROVALS.labels(result=result).inc()
-    AGENT_APPROVAL_WAIT.observe(wait_seconds)
+def record_office_task(*, result: str) -> None:
+    OFFICE_TASKS.labels(result=result).inc()
+
+
+def record_office_step(*, role: str, result: str, duration: float) -> None:
+    OFFICE_TASK_STEPS.labels(role=role, result=result).inc()
+    OFFICE_STEP_DURATION.labels(role=role).observe(duration)
+
+
+def record_office_question(*, result: str, wait_seconds: float) -> None:
+    OFFICE_QUESTIONS.labels(result=result).inc()
+    OFFICE_QUESTION_WAIT.observe(wait_seconds)
+
+
+def record_approval(*, kind: str, result: str, wait_seconds: float) -> None:
+    OFFICE_APPROVALS.labels(kind=kind, result=result).inc()
+    OFFICE_APPROVAL_WAIT.labels(kind=kind).observe(wait_seconds)
+
+
+def record_office_artifact(*, kind: str) -> None:
+    OFFICE_ARTIFACTS.labels(kind=kind).inc()
 
 
 def record_sandbox_run(*, result: str, duration: float) -> None:

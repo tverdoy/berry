@@ -50,6 +50,15 @@ class Action(StrEnum):
     REPOSITORY_MANAGE = "repository.manage"
     MCP_READ = "mcp.read"
     MCP_MANAGE = "mcp.manage"
+    # Phase 4: задачи, роли, вопросы, артефакты и уведомления офиса (D12).
+    TASK_READ = "task.read"
+    TASK_WRITE = "task.write"
+    QUESTION_READ = "question.read"
+    QUESTION_ANSWER = "question.answer"
+    ROLE_READ = "role.read"
+    ARTIFACT_READ = "artifact.read"
+    NOTIFICATION_READ = "notification.read"
+    NOTIFICATION_WRITE = "notification.write"
 
 
 _ALL_ROLES = frozenset(Role)
@@ -88,6 +97,17 @@ ROLE_PERMISSIONS: dict[Action, frozenset[Role]] = {
     # MCP-серверы проекта (D13).
     Action.MCP_READ: _ALL_ROLES,
     Action.MCP_MANAGE: _MANAGERS,
+    # Phase 4 (D12): чтение задач, вопросов, каталога ролей, артефактов и своих уведомлений
+    # доступно всем ролям; комментарий, запуск шага, отмена задачи и ответ на вопрос —
+    # owner, admin и member. Приёмка задачи решается существующим approval.decide.
+    Action.TASK_READ: _ALL_ROLES,
+    Action.TASK_WRITE: frozenset({Role.OWNER, Role.ADMIN, Role.MEMBER}),
+    Action.QUESTION_READ: _ALL_ROLES,
+    Action.QUESTION_ANSWER: frozenset({Role.OWNER, Role.ADMIN, Role.MEMBER}),
+    Action.ROLE_READ: _ALL_ROLES,
+    Action.ARTIFACT_READ: _ALL_ROLES,
+    Action.NOTIFICATION_READ: _ALL_ROLES,
+    Action.NOTIFICATION_WRITE: _ALL_ROLES,
 }
 
 # Область прав personal access token, требуемая для действия.
@@ -119,6 +139,14 @@ ACTION_SCOPES: dict[Action, str] = {
     Action.REPOSITORY_MANAGE: "repositories:write",
     Action.MCP_READ: "mcp:read",
     Action.MCP_MANAGE: "mcp:write",
+    Action.TASK_READ: "tasks:read",
+    Action.TASK_WRITE: "tasks:write",
+    Action.QUESTION_READ: "questions:read",
+    Action.QUESTION_ANSWER: "questions:write",
+    Action.ROLE_READ: "roles:read",
+    Action.ARTIFACT_READ: "artifacts:read",
+    Action.NOTIFICATION_READ: "notifications:read",
+    Action.NOTIFICATION_WRITE: "notifications:write",
 }
 
 TOKEN_SCOPES: frozenset[str] = frozenset(ACTION_SCOPES.values())

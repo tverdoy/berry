@@ -43,6 +43,15 @@ SPEC_MATRIX: dict[Action, set[Role]] = {
     Action.REPOSITORY_MANAGE: {Role.OWNER, Role.ADMIN},
     Action.MCP_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
     Action.MCP_MANAGE: {Role.OWNER, Role.ADMIN},
+    # Phase 4 (D12): чтение — всем ролям, запись — owner, admin и member.
+    Action.TASK_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    Action.TASK_WRITE: {Role.OWNER, Role.ADMIN, Role.MEMBER},
+    Action.QUESTION_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    Action.QUESTION_ANSWER: {Role.OWNER, Role.ADMIN, Role.MEMBER},
+    Action.ROLE_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    Action.ARTIFACT_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    Action.NOTIFICATION_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    Action.NOTIFICATION_WRITE: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
 }
 
 READ_ACTIONS = {
@@ -56,7 +65,16 @@ READ_ACTIONS = {
     Action.APPROVAL_READ,
     Action.REPOSITORY_READ,
     Action.MCP_READ,
+    Action.TASK_READ,
+    Action.QUESTION_READ,
+    Action.ROLE_READ,
+    Action.ARTIFACT_READ,
+    Action.NOTIFICATION_READ,
 }
+
+# Отметка своих уведомлений прочитанными — личное состояние участника, поэтому она
+# доступна и viewer: прав на задачи и вопросы это не даёт (D10).
+VIEWER_WRITE_ACTIONS = {Action.NOTIFICATION_WRITE}
 
 
 ALL_ACTIONS: list[Action] = list(Action)
@@ -76,7 +94,7 @@ def test_matrix_covers_every_action() -> None:
 
 def test_viewer_is_read_only() -> None:
     for action in Action:
-        if action in READ_ACTIONS:
+        if action in READ_ACTIONS or action in VIEWER_WRITE_ACTIONS:
             assert role_allows(Role.VIEWER, action)
         else:
             assert not role_allows(Role.VIEWER, action)
@@ -136,6 +154,42 @@ def test_phase_three_token_scopes() -> None:
     # Токен с областью чтения тулзов не выполняет управление политикой.
     assert not scope_allows(frozenset({"tools:read"}), Action.TOOL_MANAGE)
     assert not scope_allows(frozenset({"approvals:read"}), Action.APPROVAL_DECIDE)
+
+
+def test_office_read_actions_are_open_to_every_role() -> None:
+    for role in Role:
+        assert role_allows(role, Action.TASK_READ)
+        assert role_allows(role, Action.QUESTION_READ)
+        assert role_allows(role, Action.ROLE_READ)
+        assert role_allows(role, Action.ARTIFACT_READ)
+        assert role_allows(role, Action.NOTIFICATION_READ)
+
+
+def test_office_write_actions_belong_to_owner_admin_and_member() -> None:
+    for role in (Role.OWNER, Role.ADMIN, Role.MEMBER):
+        assert role_allows(role, Action.TASK_WRITE)
+        assert role_allows(role, Action.QUESTION_ANSWER)
+    for role in (Role.VIEWER,):
+        assert not role_allows(role, Action.TASK_WRITE)
+        assert not role_allows(role, Action.QUESTION_ANSWER)
+    # Приёмка задачи решается существующим правом: member и viewer её не решают.
+    for role in (Role.MEMBER, Role.VIEWER):
+        assert not role_allows(role, Action.APPROVAL_DECIDE)
+
+
+def test_office_token_scopes() -> None:
+    assert ACTION_SCOPES[Action.TASK_READ] == "tasks:read"
+    assert ACTION_SCOPES[Action.TASK_WRITE] == "tasks:write"
+    assert ACTION_SCOPES[Action.QUESTION_READ] == "questions:read"
+    assert ACTION_SCOPES[Action.QUESTION_ANSWER] == "questions:write"
+    assert ACTION_SCOPES[Action.ROLE_READ] == "roles:read"
+    assert ACTION_SCOPES[Action.ARTIFACT_READ] == "artifacts:read"
+    assert ACTION_SCOPES[Action.NOTIFICATION_READ] == "notifications:read"
+    assert ACTION_SCOPES[Action.NOTIFICATION_WRITE] == "notifications:write"
+    # Токен на чтение задач не комментирует их, токен на чтение вопросов не отвечает.
+    assert not scope_allows(frozenset({"tasks:read"}), Action.TASK_WRITE)
+    assert not scope_allows(frozenset({"questions:read"}), Action.QUESTION_ANSWER)
+    assert scope_allows(frozenset({"tasks:write"}), Action.TASK_CREATE)
 
 
 def test_repository_read_scope_is_separate_from_write() -> None:

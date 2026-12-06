@@ -18,6 +18,12 @@ from app.agent.turns import request_cancel
 from app.core.config import Settings
 from app.core.db import session_scope
 from app.identity.models import Workspace
+from app.office.events import (
+    APPROVAL_APPROVED as EVENT_APPROVAL_APPROVED,
+)
+from app.office.events import (
+    APPROVAL_REQUESTED as EVENT_APPROVAL_REQUESTED,
+)
 from app.tools.approvals import DECISION_APPROVE, decide_approval
 from app.tools.catalog import BUILTIN_SPECS
 from app.tools.contracts import (
@@ -36,8 +42,6 @@ from app.tools.events import (
     SANDBOX_RUN_STOPPED,
     SUBAGENT_COMPLETED,
     SUBAGENT_STARTED,
-    TOOL_APPROVAL_APPROVED,
-    TOOL_APPROVAL_REQUESTED,
 )
 from app.tools.models import (
     AgentToolCall,
@@ -327,8 +331,8 @@ async def test_turn_runs_tools_and_subagent_and_stops_sandbox(
     types = [event.type for event in await read_journal(db_session)]
     assert types.count(SANDBOX_RUN_STARTED) == 1
     assert types.count(SANDBOX_RUN_STOPPED) == 1
-    assert types.count(TOOL_APPROVAL_REQUESTED) == 1
-    assert types.count(TOOL_APPROVAL_APPROVED) == 1
+    assert types.count(EVENT_APPROVAL_REQUESTED) == 1
+    assert types.count(EVENT_APPROVAL_APPROVED) == 1
     assert types.count(SUBAGENT_STARTED) == 1
     assert types.count(SUBAGENT_COMPLETED) == 1
 

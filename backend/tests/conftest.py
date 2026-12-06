@@ -10,7 +10,8 @@ from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import app.agent  # регистрация типов событий agent runtime и провайдеров
-import app.identity  # noqa: F401 - регистрация реальных типов событий identity
+import app.identity
+import app.office  # noqa: F401 - регистрация типов событий офиса и таблиц Phase 4
 import pytest
 import pytest_asyncio
 import sqlalchemy.ext.asyncio as sa_asyncio
@@ -50,8 +51,9 @@ TRUNCATE_TABLES = (
     "users, workspaces, memberships, projects, project_members, sessions, invites, "
     "personal_access_tokens, login_attempts, model_assignment_targets, model_assignments, "
     "provider_models, model_providers, agent_usage, agent_stream_events, agent_messages, "
-    "agent_turns, agent_sessions, agent_tool_calls, tool_approvals, project_tool_policies, "
-    "sandbox_runs, project_repositories, pull_requests, mcp_servers"
+    "agent_turns, agent_sessions, agent_tool_calls, approvals, project_tool_policies, "
+    "sandbox_runs, project_repositories, pull_requests, mcp_servers, tasks, task_steps, "
+    "task_comments, questions, artifacts, notifications"
 )
 
 

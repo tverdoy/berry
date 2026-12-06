@@ -108,6 +108,13 @@ class Settings(BaseSettings):
     mcp_timeout_seconds: int = Field(default=30, ge=1)
     mcp_result_max_bytes: int = Field(default=65536, ge=1)
 
+    # Phase 4: офис — лимит шагов задачи и сроки ожидания человека (D3, D5).
+    # Срок вопроса и приёмки дополнительно ограничен дедлайном хода: действует минимум из двух.
+    office_max_steps_per_task: int = Field(default=20, ge=1)
+    office_question_timeout_seconds: int = Field(default=600, ge=1)
+    office_question_poll_seconds: float = Field(default=1.0, gt=0)
+    office_acceptance_timeout_seconds: int = Field(default=3600, ge=1)
+
     # Политика удержания event log.
     event_retention_days: int = 90
     audit_retention_days: int = 365

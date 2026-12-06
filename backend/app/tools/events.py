@@ -1,4 +1,7 @@
-"""Типы событий event log для вызовов тулзов, approval, песощницы, git, MCP и саб-агентов.
+"""Типы событий event log для вызовов тулзов, политики, песочницы, git, MCP и саб-агентов.
+
+Подтверждения вызовов и приёмки задач живут в app/office/events.py: у офиса единая
+сущность подтверждений и одна семья событий approval.* (D6).
 
 Payload — только идентификаторы, имена, статусы, длительности, длины и коды причин.
 Аргументы и результаты вызовов, текст задания саб-агента, значения токенов и другие
@@ -13,11 +16,6 @@ from app.events.registry import EventDefinition, register
 
 TOOL_CALL_STARTED = "tool.call_started"
 TOOL_CALL_COMPLETED = "tool.call_completed"
-TOOL_APPROVAL_REQUESTED = "tool.approval_requested"
-TOOL_APPROVAL_APPROVED = "tool.approval_approved"
-TOOL_APPROVAL_DENIED = "tool.approval_denied"
-TOOL_APPROVAL_EXPIRED = "tool.approval_expired"
-TOOL_APPROVAL_CANCELLED = "tool.approval_cancelled"
 TOOL_POLICY_UPDATED = "tool.policy_updated"
 SANDBOX_RUN_STARTED = "sandbox.run_started"
 SANDBOX_RUN_STOPPED = "sandbox.run_stopped"
@@ -56,30 +54,6 @@ class ToolCallCompletedPayload(BaseModel):
     # Длина результата вместо самого результата (D10).
     result_length: int = Field(default=0, ge=0)
     error_code: str | None = None
-
-
-class ToolApprovalRequestedPayload(BaseModel):
-    entity_type: str = "tool_approval"
-    entity_id: str
-    session_id: str
-    turn_id: str
-    tool_call_id: str
-    tool_name: str
-    status: str
-    expires_at: str
-
-
-class ToolApprovalResolvedPayload(BaseModel):
-    entity_type: str = "tool_approval"
-    entity_id: str
-    session_id: str
-    turn_id: str
-    tool_call_id: str
-    tool_name: str
-    status: str
-    decided_by: str | None = None
-    # Длина комментария человека вместо самого комментария (D10).
-    comment_length: int = Field(default=0, ge=0)
 
 
 class ToolPolicyUpdatedPayload(BaseModel):
@@ -219,36 +193,6 @@ DEFINITIONS: tuple[EventDefinition, ...] = (
         type=TOOL_CALL_COMPLETED,
         payload_model=ToolCallCompletedPayload,
         description="Завершение вызова тулза",
-    ),
-    EventDefinition(
-        type=TOOL_APPROVAL_REQUESTED,
-        payload_model=ToolApprovalRequestedPayload,
-        retention_class="audit",
-        description="Запрос подтверждения вызова тулза",
-    ),
-    EventDefinition(
-        type=TOOL_APPROVAL_APPROVED,
-        payload_model=ToolApprovalResolvedPayload,
-        retention_class="audit",
-        description="Подтверждение вызова тулза",
-    ),
-    EventDefinition(
-        type=TOOL_APPROVAL_DENIED,
-        payload_model=ToolApprovalResolvedPayload,
-        retention_class="audit",
-        description="Отклонение вызова тулза",
-    ),
-    EventDefinition(
-        type=TOOL_APPROVAL_EXPIRED,
-        payload_model=ToolApprovalResolvedPayload,
-        retention_class="audit",
-        description="Истечение срока ожидания подтверждения",
-    ),
-    EventDefinition(
-        type=TOOL_APPROVAL_CANCELLED,
-        payload_model=ToolApprovalResolvedPayload,
-        retention_class="audit",
-        description="Отмена запроса подтверждения",
     ),
     EventDefinition(
         type=TOOL_POLICY_UPDATED,

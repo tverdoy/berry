@@ -996,7 +996,7 @@ async def test_expired_approval_fails_turn_with_approval_timeout(
     assert calls[0].error_code == "approval_timeout"
     failed = await read_journal(db_session, event_type="agent.turn_failed")
     assert failed[0].payload["error_code"] == "approval_timeout"
-    assert len(await read_journal(db_session, event_type="tool.approval_expired")) == 1
+    assert len(await read_journal(db_session, event_type="approval.expired")) == 1
 
 
 async def test_approval_deadline_does_not_exceed_turn_deadline(

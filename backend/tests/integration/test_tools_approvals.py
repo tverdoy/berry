@@ -25,6 +25,21 @@ from app.core.db import session_scope
 from app.core.errors import ConflictError
 from app.events.models import Event
 from app.identity.models import Workspace
+from app.office.events import (
+    APPROVAL_APPROVED as EVENT_APPROVAL_APPROVED,
+)
+from app.office.events import (
+    APPROVAL_CANCELLED as EVENT_APPROVAL_CANCELLED,
+)
+from app.office.events import (
+    APPROVAL_DENIED as EVENT_APPROVAL_DENIED,
+)
+from app.office.events import (
+    APPROVAL_EXPIRED as EVENT_APPROVAL_EXPIRED,
+)
+from app.office.events import (
+    APPROVAL_REQUESTED as EVENT_APPROVAL_REQUESTED,
+)
 from app.tools.approvals import (
     DECISION_APPROVE,
     DECISION_DENY,
@@ -45,13 +60,6 @@ from app.tools.contracts import (
     TOOL_KIND_BUILTIN,
     ApprovalExpired,
     ToolCancelled,
-)
-from app.tools.events import (
-    TOOL_APPROVAL_APPROVED,
-    TOOL_APPROVAL_CANCELLED,
-    TOOL_APPROVAL_DENIED,
-    TOOL_APPROVAL_EXPIRED,
-    TOOL_APPROVAL_REQUESTED,
 )
 from app.tools.models import AgentToolCall, ToolApproval
 from sqlalchemy import select
@@ -159,7 +167,7 @@ async def test_approval_is_created_with_events(
     assert stored is not None
     assert stored.arguments == ARGUMENTS
 
-    events = await _journal(db_session, TOOL_APPROVAL_REQUESTED)
+    events = await _journal(db_session, EVENT_APPROVAL_REQUESTED)
     assert len(events) == 1
     assert events[0].payload["tool_name"] == "shell_exec"
     assert "arguments" not in events[0].payload
@@ -208,7 +216,7 @@ async def test_approval_records_decision_and_publishes_event(
     assert decided.comment == "можно"
     assert decided.decided_at is not None
 
-    events = await _journal(db_session, TOOL_APPROVAL_APPROVED)
+    events = await _journal(db_session, EVENT_APPROVAL_APPROVED)
     assert len(events) == 1
     assert events[0].payload["status"] == APPROVAL_APPROVED
     assert events[0].payload["comment_length"] == len("можно")
@@ -253,7 +261,7 @@ async def test_denial_is_recorded(
 
     assert decided.status == APPROVAL_DENIED
     assert decided.comment == "не нужно"
-    events = await _journal(db_session, TOOL_APPROVAL_DENIED)
+    events = await _journal(db_session, EVENT_APPROVAL_DENIED)
     assert len(events) == 1
     assert events[0].payload["status"] == APPROVAL_DENIED
 
@@ -324,7 +332,7 @@ async def test_expired_approval_is_published(
     await db_session.commit()
 
     assert expired.status == APPROVAL_EXPIRED
-    assert len(await _journal(db_session, TOOL_APPROVAL_EXPIRED)) == 1
+    assert len(await _journal(db_session, EVENT_APPROVAL_EXPIRED)) == 1
 
 
 async def test_cancelled_approval_is_published(
@@ -353,7 +361,7 @@ async def test_cancelled_approval_is_published(
     await db_session.commit()
 
     assert cancelled.status == APPROVAL_CANCELLED
-    assert len(await _journal(db_session, TOOL_APPROVAL_CANCELLED)) == 1
+    assert len(await _journal(db_session, EVENT_APPROVAL_CANCELLED)) == 1
 
 
 async def test_pending_approvals_are_cancelled_with_turn(

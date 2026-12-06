@@ -32,6 +32,22 @@ from app.core.db import get_session_factory
 from app.core.errors import ConflictError, NotFoundError, ValidationError
 from app.events.publisher import publish
 from app.observability.metrics import record_approval
+from app.office.contracts import APPROVAL_KIND_TOOL_CALL
+from app.office.events import (
+    APPROVAL_APPROVED as EVENT_APPROVAL_APPROVED,
+)
+from app.office.events import (
+    APPROVAL_CANCELLED as EVENT_APPROVAL_CANCELLED,
+)
+from app.office.events import (
+    APPROVAL_DENIED as EVENT_APPROVAL_DENIED,
+)
+from app.office.events import (
+    APPROVAL_EXPIRED as EVENT_APPROVAL_EXPIRED,
+)
+from app.office.events import (
+    APPROVAL_REQUESTED as EVENT_APPROVAL_REQUESTED,
+)
 from app.tools.contracts import (
     APPROVAL_APPROVED,
     APPROVAL_CANCELLED,
@@ -40,13 +56,6 @@ from app.tools.contracts import (
     APPROVAL_PENDING,
     ApprovalExpired,
     ToolCancelled,
-)
-from app.tools.events import (
-    TOOL_APPROVAL_APPROVED,
-    TOOL_APPROVAL_CANCELLED,
-    TOOL_APPROVAL_DENIED,
-    TOOL_APPROVAL_EXPIRED,
-    TOOL_APPROVAL_REQUESTED,
 )
 from app.tools.models import ToolApproval
 
@@ -57,10 +66,10 @@ DECISIONS = (DECISION_APPROVE, DECISION_DENY)
 
 # Событие event log по итоговому статусу запроса.
 _RESOLVED_EVENTS: dict[str, str] = {
-    APPROVAL_APPROVED: TOOL_APPROVAL_APPROVED,
-    APPROVAL_DENIED: TOOL_APPROVAL_DENIED,
-    APPROVAL_EXPIRED: TOOL_APPROVAL_EXPIRED,
-    APPROVAL_CANCELLED: TOOL_APPROVAL_CANCELLED,
+    APPROVAL_APPROVED: EVENT_APPROVAL_APPROVED,
+    APPROVAL_DENIED: EVENT_APPROVAL_DENIED,
+    APPROVAL_EXPIRED: EVENT_APPROVAL_EXPIRED,
+    APPROVAL_CANCELLED: EVENT_APPROVAL_CANCELLED,
 }
 
 # Суффикс ключа идемпотентности события решения.
@@ -110,6 +119,7 @@ async def create_approval(
     )
     moment = now or datetime.now(UTC)
     approval = ToolApproval(
+        kind=APPROVAL_KIND_TOOL_CALL,
         session_id=session_id,
         turn_id=turn_id,
         tool_call_id=tool_call_id,
@@ -123,9 +133,11 @@ async def create_approval(
     await session.flush()
     await publish(
         session,
-        event_type=TOOL_APPROVAL_REQUESTED,
+        event_type=EVENT_APPROVAL_REQUESTED,
         payload={
             "entity_id": str(approval.id),
+            "kind": approval.kind,
+            "workspace_id": str(workspace_id),
             "session_id": str(session_id),
             "turn_id": str(turn_id),
             "tool_call_id": str(tool_call_id),
@@ -133,7 +145,7 @@ async def create_approval(
             "status": APPROVAL_PENDING,
             "expires_at": approval.expires_at.isoformat(),
         },
-        idempotency_key=f"tool_approval:{approval.id}:requested",
+        idempotency_key=f"approval:{approval.id}:requested",
         workspace_id=workspace_id,
     )
     await append_event(
@@ -144,6 +156,7 @@ async def create_approval(
         data=dict(
             approval_requested_data(
                 approval_id=approval.id,
+                kind=approval.kind,
                 tool_call_id=tool_call_id,
                 turn_id=turn_id,
                 tool_name=tool_name,
@@ -274,13 +287,21 @@ async def wait_for_decision(
     while True:
         approval = await _load(factory, approval_id)
         if approval.status in (APPROVAL_APPROVED, APPROVAL_DENIED):
-            record_approval(result=approval.status, wait_seconds=time.monotonic() - started)
+            record_approval(
+                kind=approval.kind, result=approval.status, wait_seconds=time.monotonic() - started
+            )
             return approval
         if approval.status == APPROVAL_EXPIRED:
-            record_approval(result=APPROVAL_EXPIRED, wait_seconds=time.monotonic() - started)
+            record_approval(
+                kind=approval.kind, result=APPROVAL_EXPIRED, wait_seconds=time.monotonic() - started
+            )
             raise ApprovalExpired("Срок ожидания подтверждения истёк")
         if approval.status == APPROVAL_CANCELLED:
-            record_approval(result=APPROVAL_CANCELLED, wait_seconds=time.monotonic() - started)
+            record_approval(
+                kind=approval.kind,
+                result=APPROVAL_CANCELLED,
+                wait_seconds=time.monotonic() - started,
+            )
             raise ToolCancelled("Запрос подтверждения отменён")
         now = datetime.now(UTC)
         if now >= approval.expires_at:
@@ -294,14 +315,22 @@ async def wait_for_decision(
                 # Решение или отмена приняты раньше истечения срока: возвращаем их, а не отказ.
                 decided = await _load(factory, approval_id)
                 if decided.status in (APPROVAL_APPROVED, APPROVAL_DENIED):
-                    record_approval(result=decided.status, wait_seconds=time.monotonic() - started)
+                    record_approval(
+                        kind=decided.kind,
+                        result=decided.status,
+                        wait_seconds=time.monotonic() - started,
+                    )
                     return decided
                 if decided.status == APPROVAL_CANCELLED:
                     record_approval(
-                        result=APPROVAL_CANCELLED, wait_seconds=time.monotonic() - started
+                        kind=decided.kind,
+                        result=APPROVAL_CANCELLED,
+                        wait_seconds=time.monotonic() - started,
                     )
                     raise ToolCancelled("Запрос подтверждения отменён")
-            record_approval(result=APPROVAL_EXPIRED, wait_seconds=time.monotonic() - started)
+            record_approval(
+                kind=approval.kind, result=APPROVAL_EXPIRED, wait_seconds=time.monotonic() - started
+            )
             raise ApprovalExpired("Срок ожидания подтверждения истёк")
         if await _turn_cancelled(factory, turn_id):
             await _cancel_in_own_transaction(
@@ -310,7 +339,11 @@ async def wait_for_decision(
                 workspace_id=workspace_id,
                 now=now,
             )
-            record_approval(result=APPROVAL_CANCELLED, wait_seconds=time.monotonic() - started)
+            record_approval(
+                kind=approval.kind,
+                result=APPROVAL_CANCELLED,
+                wait_seconds=time.monotonic() - started,
+            )
             raise ToolCancelled("Ход отменён во время ожидания подтверждения")
         await asyncio.sleep(interval)
 
@@ -468,15 +501,17 @@ async def _publish_resolved(
         event_type=event_type,
         payload={
             "entity_id": str(approval.id),
+            "kind": approval.kind,
+            "workspace_id": str(workspace_id),
             "session_id": str(approval.session_id),
             "turn_id": str(approval.turn_id),
-            "tool_call_id": str(approval.tool_call_id),
+            "tool_call_id": str(approval.tool_call_id) if approval.tool_call_id else None,
             "tool_name": approval.tool_name,
             "status": approval.status,
             "decided_by": str(approval.decided_by) if approval.decided_by is not None else None,
             "comment_length": len(comment),
         },
-        idempotency_key=f"tool_approval:{approval.id}:{suffix}",
+        idempotency_key=f"approval:{approval.id}:{suffix}",
         workspace_id=workspace_id,
     )
     await append_event(
@@ -487,6 +522,7 @@ async def _publish_resolved(
         data=dict(
             approval_resolved_data(
                 approval_id=approval.id,
+                kind=approval.kind,
                 tool_call_id=approval.tool_call_id,
                 turn_id=approval.turn_id,
                 tool_name=approval.tool_name,

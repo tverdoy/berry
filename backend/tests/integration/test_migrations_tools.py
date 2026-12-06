@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 NEW_TABLES = (
     "agent_tool_calls",
-    "tool_approvals",
+    "approvals",
     "project_tool_policies",
     "sandbox_runs",
     "project_repositories",

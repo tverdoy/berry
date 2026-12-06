@@ -144,11 +144,6 @@ async with session_scope() as session:
 |---|---|---|---|
 | `tool.call_started` | `default` | required | Начало вызова тулза |
 | `tool.call_completed` | `default` | required | Завершение вызова тулза |
-| `tool.approval_requested` | `audit` | required | Запрос подтверждения вызова тулза |
-| `tool.approval_approved` | `audit` | required | Подтверждение вызова тулза |
-| `tool.approval_denied` | `audit` | required | Отклонение вызова тулза |
-| `tool.approval_expired` | `audit` | required | Истечение срока ожидания подтверждения |
-| `tool.approval_cancelled` | `audit` | required | Отмена запроса подтверждения |
 | `tool.policy_updated` | `audit` | required | Изменение политики тулзов проекта |
 | `sandbox.run_started` | `default` | required | Запуск песочницы хода |
 | `sandbox.run_stopped` | `default` | required | Остановка песочницы хода |
@@ -171,15 +166,13 @@ async with session_scope() as session:
 Все поля payload Phase 3 — идентификаторы, имена, статусы, длительности, длины и коды
 причин. Аргументы и результаты вызовов, текст задания саб-агента, значения токенов
 репозитория, заголовков и переменных окружения MCP в журнал не попадают: они лежат в
-таблицах состояния (`agent_tool_calls`, `tool_approvals`, `project_repositories`,
+таблицах состояния (`agent_tool_calls`, `approvals`, `project_repositories`,
 `mcp_servers`) или в зашифрованном виде.
 
 | Тип | Поля payload |
 |---|---|
 | `tool.call_started` | `entity_type` (`tool_call`), `entity_id`, `session_id`, `turn_id`, `name`, `kind`, `iteration`, `position` |
 | `tool.call_completed` | `entity_type`, `entity_id`, `session_id`, `turn_id`, `name`, `kind`, `status`, `duration_ms`, `result_length`, `error_code` |
-| `tool.approval_requested` | `entity_type` (`tool_approval`), `entity_id`, `session_id`, `turn_id`, `tool_call_id`, `tool_name`, `status`, `expires_at` |
-| `tool.approval_approved`, `tool.approval_denied`, `tool.approval_expired`, `tool.approval_cancelled` | `entity_type`, `entity_id`, `session_id`, `turn_id`, `tool_call_id`, `tool_name`, `status`, `decided_by`, `comment_length` |
 | `tool.policy_updated` | `entity_type` (`project_tool_policy`), `entity_id`, `project_id`, `tool_name`, `mode`, `previous_mode` |
 | `sandbox.run_started` | `entity_type` (`sandbox_run`), `entity_id`, `session_id`, `turn_id`, `image`, `branch` |
 | `sandbox.run_stopped` | `entity_type`, `entity_id`, `session_id`, `turn_id`, `status`, `duration_ms`, `reason` |
@@ -204,13 +197,78 @@ async with session_scope() as session:
 | Операция | Ключ идемпотентности |
 |---|---|
 | Начало и завершение вызова тулза | `tool_call:{tool_call_id}:started`, `tool_call:{tool_call_id}:completed` |
-| Запрос подтверждения и его решение | `tool_approval:{approval_id}:requested`, `tool_approval:{approval_id}:approved`, `tool_approval:{approval_id}:denied`, `tool_approval:{approval_id}:expired`, `tool_approval:{approval_id}:cancelled` |
 | Изменение политики тулзов | `tool_policy:{policy_id}:updated:{change_id}` |
 | Запуск, остановка и отказ песочницы | `sandbox_run:{sandbox_run_id}:started`, `sandbox_run:{sandbox_run_id}:stopped`, `sandbox_run:{sandbox_run_id}:failed` |
 | Настройка, изменение и удаление репозитория | `repository:{repository_id}:configured`, `repository:{repository_id}:updated:{change_id}`, `repository:{repository_id}:removed` |
 | Открытие pull request | `pull_request:{pull_request_id}:opened` |
 | Создание, изменение и удаление MCP-сервера | `mcp_server:{server_id}:created`, `mcp_server:{server_id}:updated:{change_id}`, `mcp_server:{server_id}:deleted` |
 | Запуск и завершение саб-агента | `subagent:{subagent_session_id}:started`, `subagent:{subagent_session_id}:completed` |
+
+### Актуальные типы Phase 4
+
+| Тип | Класс хранения | Workspace | Описание |
+|---|---|---|---|
+| `task.created` | `default` | required | Создание задачи проекта |
+| `task.status_changed` | `default` | required | Переход статуса задачи |
+| `task.comment_added` | `default` | required | Комментарий к задаче |
+| `task.cancelled` | `default` | required | Отмена задачи человеком |
+| `task.step_started` | `default` | required | Запуск шага задачи |
+| `task.step_finished` | `default` | required | Завершение шага задачи |
+| `handoff.created` | `default` | required | Передача задачи другой роли |
+| `question.asked` | `default` | required | Вопрос роли человеку |
+| `question.answered` | `default` | required | Ответ человека на вопрос роли |
+| `question.expired` | `default` | required | Истечение срока ожидания ответа |
+| `question.cancelled` | `default` | required | Отмена вопроса |
+| `approval.requested` | `audit` | required | Запрос подтверждения |
+| `approval.approved` | `audit` | required | Подтверждение |
+| `approval.denied` | `audit` | required | Отклонение |
+| `approval.expired` | `audit` | required | Истечение срока ожидания подтверждения |
+| `approval.cancelled` | `audit` | required | Отмена подтверждения |
+| `artifact.created` | `default` | required | Создание артефакта задачи |
+| `notification.created` | `default` | required | Уведомление участнику |
+
+Таблица соответствует реестру `app/office/events.py`; вместе с типами Phase 1–3 её проверяет
+тест `tests/unit/test_event_log_doc.py`.
+
+Подтверждения вызовов тулзов и приёмка задач — одна семья `approval.*`: вид подтверждения
+(`kind`: `tool_call` или `task_acceptance`) обязателен, а `tool_call_id` и `tool_name`
+у приёмки отсутствуют. Типы `tool.approval_*` больше не публикуются.
+
+#### Payload типов Phase 4
+
+Модели payload офиса запрещают лишние поля, поэтому публикация с текстом отклоняется целиком.
+В журнал попадают идентификаторы, статусы, роли, сроки, длительности и длины.
+
+| Тип | Поля payload |
+|---|---|
+| `task.created` | `entity_type` (`task`), `entity_id`, `workspace_id`, `project_id`, `status`, `created_by`, `title_length` |
+| `task.status_changed` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `previous_status`, `status`, `current_role` |
+| `task.comment_added` | `entity_type` (`task_comment`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `author_id`, `content_length` |
+| `task.cancelled` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `previous_status`, `status`, `cancelled_by` |
+| `task.step_started` | `entity_type` (`task_step`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `seq`, `role_key`, `from_role`, `source` |
+| `task.step_finished` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `seq`, `role_key`, `status`, `error_code`, `duration_ms` |
+| `handoff.created` | `entity_type` (`handoff`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `from_step_id`, `to_step_id`, `from_role`, `to_role`, `payload_size` |
+| `question.asked` | `entity_type` (`question`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `step_id`, `session_id`, `turn_id`, `status`, `expires_at` |
+| `question.answered` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `step_id`, `session_id`, `turn_id`, `status`, `answered_by`, `answer_length` |
+| `question.expired`, `question.cancelled` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `step_id`, `session_id`, `turn_id`, `status` |
+| `approval.requested` | `entity_type` (`approval`), `entity_id`, `kind`, `workspace_id`, `session_id`, `turn_id`, `tool_call_id`, `tool_name`, `task_id`, `step_id`, `status`, `expires_at` |
+| `approval.approved`, `approval.denied`, `approval.expired`, `approval.cancelled` | `entity_type`, `entity_id`, `kind`, `workspace_id`, `session_id`, `turn_id`, `tool_call_id`, `tool_name`, `task_id`, `step_id`, `status`, `decided_by`, `comment_length` |
+| `artifact.created` | `entity_type` (`artifact`), `entity_id`, `workspace_id`, `task_id`, `step_id`, `kind`, `content_length` |
+| `notification.created` | `entity_type` (`notification`), `entity_id`, `workspace_id`, `user_id`, `kind`, `task_id`, `question_id`, `approval_id` |
+
+Тексты названия и описания задачи, комментария, вопроса, ответа, описание результата приёмки,
+значения payload handoff и содержимое артефактов в журнал не попадают: вместо них публикуются
+длины и размеры (`title_length`, `content_length`, `answer_length`, `comment_length`,
+`payload_size`).
+
+#### Ключи идемпотентности типов Phase 4
+
+| Операция | Ключ идемпотентности |
+|---|---|
+| Запрос подтверждения и его решение | `approval:{approval_id}:requested`, `approval:{approval_id}:approved`, `approval:{approval_id}:denied`, `approval:{approval_id}:expired`, `approval:{approval_id}:cancelled` |
+
+Ключи остальных операций офиса задаются вместе с сервисами задач, шагов, handoff, вопросов,
+артефактов и уведомлений и описываются здесь по мере их появления.
 
 ## Чтение и подписка
 
@@ -289,5 +347,7 @@ async with session_scope() as session:
 | Типы Phase 3 зарегистрированы и описаны в документе | `tests/unit/test_tools_events.py::test_every_phase3_type_is_registered`, `tests/unit/test_event_log_doc.py` |
 | Payload Phase 3 не содержит аргументов, результатов и секретов | `tests/unit/test_tools_events.py::test_arguments_results_and_secrets_do_not_reach_the_journal` |
 | Повторная публикация события Phase 3 не создаёт дубль | `tests/integration/test_tools_events.py::test_repeated_publish_creates_no_duplicate` |
+| Типы Phase 4 зарегистрированы и описаны в документе | `tests/unit/test_office_events.py::test_every_office_type_is_registered`, `tests/unit/test_event_log_doc.py` |
+| Payload офиса отклоняет тексты задачи, вопроса, ответа, описания результата и значения payload handoff | `tests/unit/test_office_events.py` |
 
 Запуск: `cd backend && uv run pytest tests/unit tests/integration`.

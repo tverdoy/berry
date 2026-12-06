@@ -103,8 +103,8 @@ docker compose -f deploy/compose.yaml logs api | grep "<correlation_id>"
 | `agent_fallbacks_total` | `provider_type`, `model` | переходы на следующую модель цепочки |
 | `agent_tool_calls_total` | `tool`, `kind`, `result` | вызовы тулзов агента (`success`, `error`) |
 | `agent_tool_call_duration_seconds` | `tool`, `kind` | длительность вызова тулза |
-| `agent_approvals_total` | `result` | решения по запросам подтверждения (`approved`, `denied`, `expired`, `cancelled`) |
-| `agent_approval_wait_seconds` | — | сколько ход ждал решения человека |
+| `office_approvals_total` | `kind`, `result` | решения по подтверждениям: вид `tool_call` или `task_acceptance`, результат `approved`, `denied`, `expired`, `cancelled` |
+| `office_approval_wait_seconds` | `kind` | сколько ход ждал решения человека |
 | `sandbox_runs_total` | `result` | запуски песочницы (`success`, `error`, `orphaned`) |
 | `sandbox_run_duration_seconds` | — | длительность работы песочницы |
 | `sandbox_exec_total` | `result` | команды в песочнице (`success`, `error`, `timeout`) |
@@ -113,6 +113,12 @@ docker compose -f deploy/compose.yaml logs api | grep "<correlation_id>"
 | `mcp_call_duration_seconds` | `transport` | длительность вызова MCP-сервера |
 | `agent_subagents_total` | `result` | порождённые саб-агенты (`success`, `error`, `cancelled`) |
 | `git_pull_requests_total` | `result` | открытые pull request'ы (`success`, `error`) |
+| `office_tasks_total` | `result` | задачи офиса по результату (`done`, `cancelled`, `blocked`) |
+| `office_task_steps_total` | `role`, `result` | шаги задач по роли и результату (`succeeded`, `failed`, `cancelled`) |
+| `office_step_duration_seconds` | `role` | длительность шага задачи |
+| `office_questions_total` | `result` | вопросы ролей человеку по результату (`answered`, `expired`, `cancelled`) |
+| `office_question_wait_seconds` | — | сколько ход ждал ответа человека на вопрос |
+| `office_artifacts_total` | `kind` | артефакты задач по виду (`spec`, `report`, `diff`, `pull_request`, `link`, `file`) |
 | `process_cpu_seconds_total` | `mode` | CPU-время процесса |
 | `process_resident_memory_bytes` | — | пиковая резидентная память |
 | `process_open_fds` | — | открытые дескрипторы |

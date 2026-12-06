@@ -2,6 +2,7 @@
 
 Payload событий тулзов не содержит аргументов, результатов, текста задания саб-агента и
 секретов: в журнал попадают только идентификаторы, статусы, длительности и длины (D10).
+Подтверждения вызовов и приёмка задач живут в `app/office/events.py` (D6).
 """
 
 from __future__ import annotations
@@ -23,8 +24,6 @@ from app.tools.events import (
     SANDBOX_RUN_STARTED,
     SUBAGENT_COMPLETED,
     SUBAGENT_STARTED,
-    TOOL_APPROVAL_APPROVED,
-    TOOL_APPROVAL_REQUESTED,
     TOOL_CALL_COMPLETED,
     TOOL_CALL_STARTED,
     TOOL_POLICY_UPDATED,
@@ -34,11 +33,6 @@ from app.tools.events import (
 PHASE3_TYPES = (
     TOOL_CALL_STARTED,
     TOOL_CALL_COMPLETED,
-    TOOL_APPROVAL_REQUESTED,
-    TOOL_APPROVAL_APPROVED,
-    "tool.approval_denied",
-    "tool.approval_expired",
-    "tool.approval_cancelled",
     TOOL_POLICY_UPDATED,
     SANDBOX_RUN_STARTED,
     "sandbox.run_stopped",
@@ -146,33 +140,11 @@ def test_arguments_results_and_secrets_do_not_reach_the_journal() -> None:
     assert "секретный вывод" not in str(payload)
 
 
-def test_approval_payload_keeps_only_length_of_comment() -> None:
-    """Комментарий человека остаётся в таблице состояния, в журнал попадает длина."""
-
-    _, payload = validate_event(
-        event_type=TOOL_APPROVAL_REQUESTED,
-        payload={
-            "entity_id": str(uuid.uuid4()),
-            "session_id": str(uuid.uuid4()),
-            "turn_id": str(uuid.uuid4()),
-            "tool_call_id": str(uuid.uuid4()),
-            "tool_name": "git_push",
-            "status": "pending",
-            "expires_at": "2026-12-06T12:00:00+00:00",
-        },
-        workspace_id=uuid.uuid4(),
-    )
-
-    assert payload["entity_type"] == "tool_approval"
-    assert payload["status"] == "pending"
-
-
 def test_audit_and_default_retention_classes() -> None:
-    """Класс хранения совпадает с D10: решения людей и настройки — аудит."""
+    """Класс хранения совпадает с D10: настройки и решения людей — аудит."""
 
     audit = {definition.type for definition in DEFINITIONS if definition.retention_class == "audit"}
 
-    assert TOOL_APPROVAL_REQUESTED in audit
     assert TOOL_POLICY_UPDATED in audit
     assert MCP_SERVER_CREATED in audit
     assert GIT_PULL_REQUEST_OPENED in audit

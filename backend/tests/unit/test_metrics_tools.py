@@ -1,7 +1,8 @@
-"""Метрики Phase 3: тулзы, approval, песочница, MCP, саб-агенты и PR (D12).
+"""Метрики Phase 3 и офиса Phase 4: тулзы, подтверждения, песочница, MCP, саб-агенты, PR.
 
 Эндпоинт /metrics отдаёт новые серии, а метка tool ограничена служебными значениями:
-имена MCP-серверов и их тулзов в метрики не попадают.
+имена MCP-серверов и их тулзов в метрики не попадают. Подтверждения вызовов и приёмка задач
+считаются одной серией с меткой kind (D11).
 """
 
 from __future__ import annotations
@@ -14,6 +15,10 @@ from app.observability.metrics import (
     TOOL_KIND_SUBAGENT,
     record_approval,
     record_mcp_call,
+    record_office_artifact,
+    record_office_question,
+    record_office_step,
+    record_office_task,
     record_pull_request,
     record_sandbox_exec,
     record_sandbox_run,
@@ -26,8 +31,6 @@ from app.observability.metrics import (
 PHASE_THREE_SERIES = (
     "agent_tool_calls_total",
     "agent_tool_call_duration_seconds",
-    "agent_approvals_total",
-    "agent_approval_wait_seconds",
     "sandbox_runs_total",
     "sandbox_run_duration_seconds",
     "sandbox_exec_total",
@@ -38,43 +41,68 @@ PHASE_THREE_SERIES = (
     "git_pull_requests_total",
 )
 
+OFFICE_SERIES = (
+    "office_tasks_total",
+    "office_task_steps_total",
+    "office_step_duration_seconds",
+    "office_questions_total",
+    "office_question_wait_seconds",
+    "office_approvals_total",
+    "office_approval_wait_seconds",
+    "office_artifacts_total",
+)
+
+ALL_SERIES = (*PHASE_THREE_SERIES, *OFFICE_SERIES)
+
 
 def _record_all() -> None:
     """Записывает по одному событию каждого типа: серии появляются в выводе."""
 
     record_tool_call(tool="fs_read", kind=TOOL_KIND_BUILTIN, result="success", duration=0.1)
-    record_approval(result="approved", wait_seconds=12.5)
+    record_approval(kind="tool_call", result="approved", wait_seconds=12.5)
+    record_approval(kind="task_acceptance", result="denied", wait_seconds=5.0)
     record_sandbox_run(result="success", duration=30.0)
     record_sandbox_exec(result="success", duration=0.5)
     record_mcp_call(transport="http", result="success", duration=1.5)
     record_subagent(result="success")
     record_pull_request(result="success")
+    record_office_task(result="done")
+    record_office_step(role="developer", result="succeeded", duration=12.0)
+    record_office_question(result="answered", wait_seconds=30.0)
+    record_office_artifact(kind="report")
 
 
-def test_metrics_expose_phase_three_series() -> None:
+def test_metrics_expose_phase_three_and_office_series() -> None:
     _record_all()
 
     body, content_type = render_metrics()
 
     assert content_type.startswith("text/plain")
     text = body.decode("utf-8")
-    for series in PHASE_THREE_SERIES:
+    for series in ALL_SERIES:
         assert series in text, series
 
 
-def test_phase_three_series_carry_expected_labels() -> None:
+def test_series_carry_expected_labels() -> None:
     _record_all()
 
     text = render_metrics()[0].decode("utf-8")
 
     assert 'agent_tool_calls_total{kind="builtin",result="success",tool="fs_read"}' in text
-    assert 'agent_approvals_total{result="approved"}' in text
     assert 'sandbox_runs_total{result="success"}' in text
     assert 'sandbox_exec_total{result="success"}' in text
     assert 'mcp_calls_total{result="success",transport="http"}' in text
     assert 'agent_subagents_total{result="success"}' in text
     assert 'git_pull_requests_total{result="success"}' in text
-    assert "agent_approval_wait_seconds_count" in text
+    assert 'office_tasks_total{result="done"}' in text
+    assert 'office_task_steps_total{result="succeeded",role="developer"}' in text
+    assert 'office_questions_total{result="answered"}' in text
+    assert 'office_approvals_total{kind="tool_call",result="approved"}' in text
+    assert 'office_approvals_total{kind="task_acceptance",result="denied"}' in text
+    assert 'office_artifacts_total{kind="report"}' in text
+    assert "office_approval_wait_seconds_count" in text
+    assert "office_question_wait_seconds_count" in text
+    assert "office_step_duration_seconds_count" in text
 
 
 def test_tool_label_hides_mcp_server_and_tool_names() -> None:
@@ -98,8 +126,8 @@ def test_tool_label_for_builtin_tool_keeps_its_name() -> None:
     assert tool_metric_label(tool="subagent_spawn", kind=TOOL_KIND_SUBAGENT) == "subagent"
 
 
-async def test_metrics_endpoint_serves_phase_three_series() -> None:
-    """Эндпоинт /metrics отдаёт новые серии Phase 3."""
+async def test_metrics_endpoint_serves_phase_three_and_office_series() -> None:
+    """Эндпоинт /metrics отдаёт серии Phase 3 и офиса."""
 
     _record_all()
     app = create_app()
@@ -110,5 +138,5 @@ async def test_metrics_endpoint_serves_phase_three_series() -> None:
 
     assert response.status_code == 200
     body = response.text
-    for series in PHASE_THREE_SERIES:
+    for series in ALL_SERIES:
         assert series in body, series

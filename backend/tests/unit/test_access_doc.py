@@ -39,19 +39,14 @@ def test_access_doc_matches_policy_matrix() -> None:
 
 
 def _audit_event_types() -> tuple[str, ...]:
-    """Все типы событий класса аудита: identity, agent runtime и Phase 3 (app.tools.events)."""
+    """Все типы событий класса аудита: identity, agent runtime, тулзы и офис."""
 
     from app.agent.events import DEFINITIONS as AGENT_DEFINITIONS
     from app.identity.events import DEFINITIONS
+    from app.office.events import DEFINITIONS as OFFICE_DEFINITIONS
+    from app.tools.events import DEFINITIONS as TOOLS_DEFINITIONS
 
-    definitions = [*DEFINITIONS, *AGENT_DEFINITIONS]
-    try:
-        from app.tools.events import DEFINITIONS as TOOLS_DEFINITIONS
-    except ImportError:
-        # Модуль событий Phase 3 ещё не создан: проверяются доступные типы.
-        pass
-    else:
-        definitions.extend(TOOLS_DEFINITIONS)
+    definitions = [*DEFINITIONS, *AGENT_DEFINITIONS, *TOOLS_DEFINITIONS, *OFFICE_DEFINITIONS]
     return tuple(
         definition.type for definition in definitions if definition.retention_class == "audit"
     )

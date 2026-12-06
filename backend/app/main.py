@@ -19,14 +19,19 @@ from app.api.routes import (
     activity,
     agent_sessions,
     approvals,
+    artifacts,
     auth,
     diagnostics,
     events,
     mcp_servers,
     members,
+    notifications,
     projects,
     providers,
+    questions,
     repositories,
+    roles,
+    tasks,
     tokens,
     tools,
     workspaces,
@@ -144,6 +149,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(agent_sessions.router, prefix="/api")
     app.include_router(tools.router, prefix="/api")
     app.include_router(approvals.router, prefix="/api")
+    # Маршруты офиса (Phase 4): заглушки заменяются задачами 3.5, 4.2, 6.2, 7.3 и группой 2.
+    app.include_router(tasks.router, prefix="/api")
+    app.include_router(questions.router, prefix="/api")
+    app.include_router(artifacts.router, prefix="/api")
+    app.include_router(roles.router, prefix="/api")
+    app.include_router(notifications.router, prefix="/api")
     app.include_router(repositories.router, prefix="/api")
     app.include_router(mcp_servers.router, prefix="/api")
     app.include_router(tokens.router, prefix="/api")

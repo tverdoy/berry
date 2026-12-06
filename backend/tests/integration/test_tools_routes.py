@@ -19,6 +19,7 @@ from app.agent.models import (
 )
 from app.events.models import Event
 from app.identity.models import Project, User, Workspace
+from app.office.events import APPROVAL_APPROVED as EVENT_APPROVAL_APPROVED
 from app.tools.contracts import (
     APPROVAL_APPROVED,
     APPROVAL_PENDING,
@@ -28,7 +29,7 @@ from app.tools.contracts import (
     TOOL_MODE_APPROVAL_REQUIRED,
     ToolSpec,
 )
-from app.tools.events import TOOL_APPROVAL_APPROVED, TOOL_POLICY_UPDATED
+from app.tools.events import TOOL_POLICY_UPDATED
 from app.tools.models import AgentToolCall, ProjectToolPolicy, ToolApproval
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -188,7 +189,7 @@ async def test_owner_approves_request(
     assert body["decided_by"] == str(team.owner.user_id)
 
     events = (
-        (await db_session.execute(select(Event).where(Event.type == TOOL_APPROVAL_APPROVED)))
+        (await db_session.execute(select(Event).where(Event.type == EVENT_APPROVAL_APPROVED)))
         .scalars()
         .all()
     )

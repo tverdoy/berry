@@ -24,11 +24,13 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
+from app.office.contracts import APPROVAL_KIND_TOOL_CALL, APPROVAL_KINDS
 from app.tools.contracts import (
     APPROVAL_PENDING,
     APPROVAL_STATUSES,
@@ -171,20 +173,27 @@ class AgentToolCall(Base):
 
 
 class ToolApproval(Base):
-    """Запрос подтверждения опасного вызова: решение человека и срок ожидания.
+    """Подтверждение офиса: вызов тулза или приёмка задачи (D6).
 
-    Один вызов тулза — не более одного запроса: `tool_call_id` уникален (D4).
-    Создание запроса помечает `requested_at`, решение — `decided_at` и
-    `decided_by`. Аргументы и комментарий хранятся в состоянии, но в события не
-    попадают (D4, D10).
+    Один вызов тулза — не более одного подтверждения: `tool_call_id` уникален
+    частичным индексом. У подтверждения приёмки вызова нет: его поля — задача,
+    шаг и описание результата. Создание помечает `requested_at`, решение —
+    `decided_at` и `decided_by`. Аргументы, описание результата и комментарий
+    хранятся в состоянии, но в события не попадают (D4, D10).
     """
 
-    __tablename__ = "tool_approvals"
+    __tablename__ = "approvals"
     __table_args__ = (
-        CheckConstraint(_in_clause("status", APPROVAL_STATUSES), name="tool_approvals_status"),
-        UniqueConstraint("tool_call_id", name="uq_tool_approvals_tool_call_id"),
-        Index("ix_tool_approvals_session_id", "session_id"),
-        Index("ix_tool_approvals_status", "status"),
+        CheckConstraint(_in_clause("status", APPROVAL_STATUSES), name="approvals_status"),
+        CheckConstraint(_in_clause("kind", APPROVAL_KINDS), name="approvals_kind"),
+        Index(
+            "uq_approvals_tool_call_id",
+            "tool_call_id",
+            unique=True,
+            postgresql_where=text("tool_call_id IS NOT NULL"),
+        ),
+        Index("ix_approvals_session_id", "session_id"),
+        Index("ix_approvals_status", "status"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -194,13 +203,28 @@ class ToolApproval(Base):
     turn_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("agent_turns.id", ondelete="CASCADE"), nullable=False
     )
-    tool_call_id: Mapped[uuid.UUID] = mapped_column(
+    tool_call_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("agent_tool_calls.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
     )
-    tool_name: Mapped[str] = mapped_column(String(128), nullable=False)
-    arguments: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    tool_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    arguments: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    # Вид подтверждения: вызов тулза или приёмка задачи (D6).
+    kind: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default=APPROVAL_KIND_TOOL_CALL,
+        server_default=APPROVAL_KIND_TOOL_CALL,
+    )
+    # Приёмка задачи: задача, шаг и описание результата.
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=True
+    )
+    step_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("task_steps.id", ondelete="CASCADE"), nullable=True
+    )
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default=APPROVAL_PENDING, server_default=APPROVAL_PENDING
     )

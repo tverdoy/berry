@@ -50,6 +50,14 @@ policy-слой (`app/identity/policy.py`); обработчики роли не
 | `repository.manage` | ✓ | ✓ | — | — | `repositories:write` |
 | `mcp.read` | ✓ | ✓ | ✓ | ✓ | `mcp:read` |
 | `mcp.manage` | ✓ | ✓ | — | — | `mcp:write` |
+| `task.read` | ✓ | ✓ | ✓ | ✓ | `tasks:read` |
+| `task.write` | ✓ | ✓ | ✓ | — | `tasks:write` |
+| `question.read` | ✓ | ✓ | ✓ | ✓ | `questions:read` |
+| `question.answer` | ✓ | ✓ | ✓ | — | `questions:write` |
+| `role.read` | ✓ | ✓ | ✓ | ✓ | `roles:read` |
+| `artifact.read` | ✓ | ✓ | ✓ | ✓ | `artifacts:read` |
+| `notification.read` | ✓ | ✓ | ✓ | ✓ | `notifications:read` |
+| `notification.write` | ✓ | ✓ | ✓ | ✓ | `notifications:write` |
 
 Правила, которые не выражаются таблицей:
 
@@ -71,6 +79,14 @@ policy-слой (`app/identity/policy.py`); обработчики роли не
 управление MCP-серверами (`mcp.manage`) остаются у `owner` и `admin`. Чтение вызовов тулзов,
 саб-агентов и песочницы сессии покрывается существующим `agent_session.read`.
 
+Задачи, роли, вопросы, артефакты и уведомления офиса (Phase 4): чтение задач и комментариев
+(`task.read`), вопросов (`question.read`), каталога ролей (`role.read`), артефактов
+(`artifact.read`) и своих уведомлений (`notification.read`) доступно всем ролям. Комментарий
+к задаче, запуск шага и отмена задачи (`task.write`), ответ на вопрос роли
+(`question.answer`) и отметка своих уведомлений прочитанными (`notification.write`) доступны
+owner, admin и member. Участник видит только свои уведомления. Приёмка задачи решается
+существующим правом `approval.decide`.
+
 ### Области прав personal access token (Phase 3)
 
 Каждое действие требует ровно одну область; область чтения отделена от области записи, поэтому
@@ -91,6 +107,23 @@ policy-слой (`app/identity/policy.py`); обработчики роли не
 (`GET /repository`), область `repositories:write` — их изменение и удаление (`PUT /repository`,
 `DELETE /repository`). Токен с областью `repositories:read` читает настройки, но не меняет их:
 для изменения нужна область `repositories:write`.
+
+### Области прав personal access token (Phase 4)
+
+| Действие | Область токена |
+|---|---|
+| `task.read` | `tasks:read` |
+| `task.write`, `task.create` | `tasks:write` |
+| `question.read` | `questions:read` |
+| `question.answer` | `questions:write` |
+| `role.read` | `roles:read` |
+| `artifact.read` | `artifacts:read` |
+| `notification.read` | `notifications:read` |
+| `notification.write` | `notifications:write` |
+
+Токен с областью `tasks:read` читает задачи проекта, но не создаёт их и не комментирует: для
+изменения нужна область `tasks:write`. Токен с областью `questions:read` видит вопросы ролей,
+но не отвечает на них: для ответа нужна область `questions:write`.
 
 ## Аутентификация
 
@@ -147,12 +180,17 @@ policy-слой (`app/identity/policy.py`); обработчики роли не
 `provider.updated`, `provider.deleted`, `provider.model_created`, `provider.model_updated`,
 `provider.model_deleted`, `model.assignment_updated`. Значение ключа провайдера в них не публикуется.
 
-События тулзов, подтверждений, репозитория, PR и MCP-серверов (Phase 3) тоже относятся к классу
-`audit`: `tool.approval_requested`, `tool.approval_approved`, `tool.approval_denied`,
-`tool.approval_expired`, `tool.approval_cancelled`, `tool.policy_updated`,
-`repository.configured`, `repository.updated`, `repository.removed`, `git.pull_request_opened`,
-`mcp.server_created`, `mcp.server_updated`, `mcp.server_deleted`. Аргументы и результаты
-вызовов тулзов, текст задания саб-агента и значения секретов в события не попадают.
+События тулзов, репозитория, PR и MCP-серверов (Phase 3) тоже относятся к классу `audit`:
+`tool.policy_updated`, `repository.configured`, `repository.updated`, `repository.removed`,
+`git.pull_request_opened`, `mcp.server_created`, `mcp.server_updated`, `mcp.server_deleted`.
+Аргументы и результаты вызовов тулзов, текст задания саб-агента и значения секретов
+в события не попадают.
+
+Подтверждения вызовов тулзов и приёмка задач (Phase 4) — одна семья событий `approval.*`
+класса `audit`: `approval.requested`, `approval.approved`, `approval.denied`,
+`approval.expired`, `approval.cancelled`. Вид подтверждения (`tool_call` или
+`task_acceptance`) в событии есть, а аргументы вызова, описание результата приёмки
+и комментарий человека — нет: вместо комментария публикуется его длина.
 
 Глобальные события доступа (вход, выход, отзыв сессии, выпуск и отзыв токена, неудачная попытка)
 не привязаны к workspace: они видны субъекту действия и пользователям с ролью `owner` хотя бы

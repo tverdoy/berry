@@ -24,6 +24,12 @@ from app.agent.models import (
 from app.core.errors import ConflictError
 from app.events.models import Event
 from app.identity.models import Workspace
+from app.office.events import (
+    APPROVAL_APPROVED as EVENT_APPROVAL_APPROVED,
+)
+from app.office.events import (
+    APPROVAL_DENIED as EVENT_APPROVAL_DENIED,
+)
 from app.tools.approvals import (
     DECISION_APPROVE,
     DECISION_DENY,
@@ -36,7 +42,6 @@ from app.tools.contracts import (
     TOOL_CALL_PENDING_APPROVAL,
     TOOL_KIND_BUILTIN,
 )
-from app.tools.events import TOOL_APPROVAL_APPROVED, TOOL_APPROVAL_DENIED
 from app.tools.models import AgentToolCall, ToolApproval
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -153,7 +158,7 @@ async def _decisions(db_session: AsyncSession) -> list[Event]:
     """События журнала о решении: их должно быть ровно одно."""
 
     result = await db_session.execute(
-        select(Event).where(Event.type.in_([TOOL_APPROVAL_APPROVED, TOOL_APPROVAL_DENIED]))
+        select(Event).where(Event.type.in_([EVENT_APPROVAL_APPROVED, EVENT_APPROVAL_DENIED]))
     )
     return list(result.scalars().all())
 
@@ -170,7 +175,7 @@ async def _stream(db_session: AsyncSession) -> list[dict[str, object]]:
 def _event_type(status: str) -> str:
     """Тип события аудита по итоговому статусу запроса."""
 
-    return TOOL_APPROVAL_APPROVED if status == APPROVAL_APPROVED else TOOL_APPROVAL_DENIED
+    return EVENT_APPROVAL_APPROVED if status == APPROVAL_APPROVED else EVENT_APPROVAL_DENIED
 
 
 async def test_parallel_approve_and_deny_resolve_approval_once(
@@ -262,7 +267,7 @@ async def test_parallel_approvals_resolve_approval_once(
 
     events = await _decisions(db_session)
     assert len(events) == 1
-    assert events[0].type == TOOL_APPROVAL_APPROVED
+    assert events[0].type == EVENT_APPROVAL_APPROVED
 
 
 async def test_parallel_service_decisions_conflict(

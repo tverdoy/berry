@@ -33,13 +33,19 @@ CURRENCY_USD = "USD"
 MAX_CHAIN_LENGTH = 5
 SCOPE_WORKSPACE = "workspace"
 SCOPE_PROJECT = "project"
+# Назначение на роль проекта: уточняет назначение проекта и workspace (D8).
+SCOPE_ROLE = "role"
 
 SESSION_ACTIVE = "active"
 SESSION_ARCHIVED = "archived"
 # Вид сессии: основная или дочерняя сессия саб-агента (D9).
 SESSION_KIND_MAIN = "main"
 SESSION_KIND_SUBAGENT = "subagent"
-SESSION_KINDS = (SESSION_KIND_MAIN, SESSION_KIND_SUBAGENT)
+# Сессия роли офиса: шаг задачи исполняется в собственной сессии (D4).
+SESSION_KIND_ROLE = "role"
+SESSION_KINDS = (SESSION_KIND_MAIN, SESSION_KIND_SUBAGENT, SESSION_KIND_ROLE)
+# Ограничение вида сессии собирается из списка видов: набор один.
+SESSION_KIND_CHECK = "kind IN (" + ", ".join(f"'{value}'" for value in SESSION_KINDS) + ")"
 MESSAGE_ROLE_USER = "user"
 MESSAGE_ROLE_ASSISTANT = "assistant"
 MESSAGE_ROLE_SUMMARY = "summary"
@@ -62,6 +68,10 @@ STREAM_APPROVAL_REQUESTED = "approval_requested"
 STREAM_APPROVAL_RESOLVED = "approval_resolved"
 STREAM_SUBAGENT_STARTED = "subagent_started"
 STREAM_SUBAGENT_COMPLETED = "subagent_completed"
+# Типы событий потока Phase 4: вопрос человеку, ответ на него и открытие поверхности (D11).
+STREAM_QUESTION_ASKED = "question_asked"
+STREAM_QUESTION_ANSWERED = "question_answered"
+STREAM_SURFACE_OPEN = "surface_open"
 STREAM_EVENT_TYPES = (
     STREAM_TURN_STARTED,
     STREAM_DELTA,
@@ -74,6 +84,9 @@ STREAM_EVENT_TYPES = (
     STREAM_APPROVAL_RESOLVED,
     STREAM_SUBAGENT_STARTED,
     STREAM_SUBAGENT_COMPLETED,
+    STREAM_QUESTION_ASKED,
+    STREAM_QUESTION_ANSWERED,
+    STREAM_SURFACE_OPEN,
 )
 # Ограничение типа события потока собирается из списка типов: набор один.
 STREAM_EVENT_TYPE_CHECK = (
@@ -160,16 +173,20 @@ class ProviderModel(Base):
 
 
 class ModelAssignment(Base):
-    """Назначение цепочки моделей: на workspace или на отдельный project.
+    """Назначение цепочки моделей: на workspace, на project или на роль проекта.
 
-    Назначение проекта переопределяет назначение workspace; при его отсутствии ходы
-    проекта используют цепочку workspace (D6).
+    Назначение проекта переопределяет назначение workspace; назначение роли проекта
+    переопределяет назначение проекта. Роль без назначения откатывается к проекту,
+    затем к workspace (D6, D8).
     """
 
     __tablename__ = "model_assignments"
     __table_args__ = (
         CheckConstraint(
-            "(project_id IS NULL) = (scope = 'workspace')", name="model_assignments_scope"
+            "scope IN ('workspace', 'project', 'role')"
+            " AND (project_id IS NULL) = (scope = 'workspace')"
+            " AND (role_key IS NOT NULL) = (scope = 'role')",
+            name="model_assignments_scope",
         ),
         Index(
             "uq_model_assignments_workspace",
@@ -181,7 +198,14 @@ class ModelAssignment(Base):
             "uq_model_assignments_project",
             "project_id",
             unique=True,
-            postgresql_where=text("project_id IS NOT NULL"),
+            postgresql_where=text("project_id IS NOT NULL AND role_key IS NULL"),
+        ),
+        Index(
+            "uq_model_assignments_role",
+            "project_id",
+            "role_key",
+            unique=True,
+            postgresql_where=text("role_key IS NOT NULL"),
         ),
     )
 
@@ -193,6 +217,8 @@ class ModelAssignment(Base):
         UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=True
     )
     scope: Mapped[str] = mapped_column(String(16), nullable=False)
+    # Ключ роли офиса: заполняется только при scope = role (D8).
+    role_key: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -236,7 +262,7 @@ class AgentSession(Base):
     __tablename__ = "agent_sessions"
     __table_args__ = (
         CheckConstraint("status IN ('active', 'archived')", name="agent_sessions_status"),
-        CheckConstraint("kind IN ('main', 'subagent')", name="agent_sessions_kind"),
+        CheckConstraint(SESSION_KIND_CHECK, name="agent_sessions_kind"),
         Index("ix_agent_sessions_workspace_id", "workspace_id"),
         Index("ix_agent_sessions_project_id", "project_id"),
     )
@@ -262,6 +288,13 @@ class AgentSession(Base):
         UUID(as_uuid=True), ForeignKey("agent_sessions.id", ondelete="SET NULL"), nullable=True
     )
     parent_turn_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    # Сессия роли офиса: роль, задача и шаг (D4). Ссылка на шаг soft: внешний ключ
+    # создал бы цикл с task_steps.session_id, и Alembic перестал бы сверять ограничения.
+    role_key: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=True
+    )
+    step_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
     )

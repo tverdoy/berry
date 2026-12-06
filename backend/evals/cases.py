@@ -30,6 +30,15 @@ from app.agent.runtime import execute_turn
 from app.agent.turns import request_cancel
 from app.core.config import Settings, get_settings
 from app.core.db import session_scope
+from app.office.events import (
+    APPROVAL_APPROVED as EVENT_APPROVAL_APPROVED,
+)
+from app.office.events import (
+    APPROVAL_DENIED as EVENT_APPROVAL_DENIED,
+)
+from app.office.events import (
+    APPROVAL_REQUESTED as EVENT_APPROVAL_REQUESTED,
+)
 from app.tools.approvals import DECISION_APPROVE, DECISION_DENY
 from app.tools.contracts import (
     APPROVAL_APPROVED,
@@ -42,9 +51,6 @@ from app.tools.contracts import (
 from app.tools.events import (
     SANDBOX_RUN_STARTED,
     SANDBOX_RUN_STOPPED,
-    TOOL_APPROVAL_APPROVED,
-    TOOL_APPROVAL_DENIED,
-    TOOL_APPROVAL_REQUESTED,
     TOOL_CALL_COMPLETED,
     TOOL_CALL_STARTED,
 )
@@ -473,8 +479,8 @@ async def approval_approved_runs_command(harness: Harness) -> None:
     approvals = await harness.approvals(turn.turn_id)
     _expect([item.status for item in approvals] == [APPROVAL_APPROVED], "Запрос не подтверждён")
     journal_types = [event.type for event in await harness.events()]
-    _expect(journal_types.count(TOOL_APPROVAL_REQUESTED) == 1, "Нет события запроса подтверждения")
-    _expect(journal_types.count(TOOL_APPROVAL_APPROVED) == 1, "Нет события подтверждения")
+    _expect(journal_types.count(EVENT_APPROVAL_REQUESTED) == 1, "Нет события запроса подтверждения")
+    _expect(journal_types.count(EVENT_APPROVAL_APPROVED) == 1, "Нет события подтверждения")
 
 
 async def approval_denied_blocks_command(harness: Harness) -> None:
@@ -502,7 +508,7 @@ async def approval_denied_blocks_command(harness: Harness) -> None:
     approvals = await harness.approvals(turn.turn_id)
     _expect([item.status for item in approvals] == [APPROVAL_DENIED], "Запрос не отклонён")
     journal_types = [event.type for event in await harness.events()]
-    _expect(journal_types.count(TOOL_APPROVAL_DENIED) == 1, "Нет события отклонения")
+    _expect(journal_types.count(EVENT_APPROVAL_DENIED) == 1, "Нет события отклонения")
 
 
 async def mcp_tool_call_requires_approval(harness: Harness) -> None:

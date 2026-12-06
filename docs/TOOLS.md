@@ -126,10 +126,10 @@ PUT /api/workspaces/{workspace_id}/projects/{project_id}/tools/{tool_name}
 
 Перед исполнением тулза в режиме `approval_required` исполнитель:
 
-1. создаёт запись `tool_approvals` со статусом `pending`; срок — минимум из
+1. создаёт запись `approvals` со статусом `pending`; срок — минимум из
    `BERRY_AGENT_APPROVAL_TIMEOUT_SECONDS` (600 с) и дедлайна хода, поэтому ожидание
    никогда не длится дольше хода;
-2. публикует событие аудита `tool.approval_requested` и событие потока сессии
+2. публикует событие аудита `approval.requested` и событие потока сессии
    `approval_requested`;
 3. опрашивает решение раз в `BERRY_AGENT_APPROVAL_POLL_SECONDS` (1 с), проверяя отмену
    хода.
@@ -150,7 +150,7 @@ POST /api/workspaces/{workspace_id}/projects/{project_id}/approvals/{id}/deny   
 - Истечение срока переводит запрос в `expired` и завершает ход отказом
   `approval_timeout`.
 - Отмена хода и любое другое завершение хода с ожидающим запросом переводят его в
-  `cancelled` с событием `tool.approval_cancelled`.
+  `cancelled` с событием `approval.cancelled`.
 
 В журнал событий попадают идентификаторы, имя тулза, статус, срок, кто решил и длина
 комментария — без аргументов вызова и без результата. Сами аргументы и комментарий
@@ -480,7 +480,7 @@ curl -s -b cookies.txt \
 Ожидаемый результат: пока ждёт решения, `shell_exec` в статусе `pending_approval`; после
 подтверждения — `succeeded`, как и `fs_write`, `git_commit` и `git_open_pr`; в списке PR —
 ветка `agent/<session8>/<turn8>` и адрес PR; в журнале событий — `tool.call_started`,
-`tool.approval_requested`, `tool.approval_approved`, `git.pull_request_opened`.
+`approval.requested`, `approval.approved`, `git.pull_request_opened`.
 
 Сценарий проверяется e2e-прогоном `frontend/e2e/tools.spec.ts` (задачи 8.4 и 8.5): владелец
 настраивает репозиторий и MCP-сервер, подтверждает опасные вызовы и открывает pull request,

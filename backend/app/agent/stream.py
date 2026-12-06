@@ -99,11 +99,13 @@ class ApprovalRequestedData(TypedDict):
     """Данные события запроса подтверждения (D11)."""
 
     approval_id: str
-    tool_call_id: str
+    kind: str
     turn_id: str
-    tool_name: str
     status: str
     expires_at: str
+    # У подтверждения приёмки задачи вызова тулза нет (D6).
+    tool_call_id: NotRequired[str]
+    tool_name: NotRequired[str]
     decided_at: NotRequired[str]
     decided_by: NotRequired[str]
     comment: NotRequired[str]
@@ -117,13 +119,48 @@ class ApprovalResolvedData(TypedDict):
     """
 
     approval_id: str
-    tool_call_id: str
+    kind: str
     turn_id: str
-    tool_name: str
     status: str
+    tool_call_id: NotRequired[str]
+    tool_name: NotRequired[str]
     decided_at: NotRequired[str]
     decided_by: NotRequired[str]
     comment: NotRequired[str]
+
+
+class QuestionAskedData(TypedDict):
+    """Данные события вопроса человеку: текст вопроса нужен карточке в чате (D11)."""
+
+    question_id: str
+    turn_id: str
+    task_id: str
+    step_id: str
+    question: str
+    status: str
+    expires_at: str
+    context: NotRequired[str]
+
+
+class QuestionAnsweredData(TypedDict):
+    """Данные события ответа на вопрос: ответ виден только в потоке сессии (D11)."""
+
+    question_id: str
+    turn_id: str
+    task_id: str
+    step_id: str
+    answer: str
+    status: str
+    answered_by: NotRequired[str]
+    answered_at: NotRequired[str]
+
+
+class SurfaceOpenData(TypedDict):
+    """Данные события открытия поверхности: адрес deep-link текущего проекта (D14)."""
+
+    surface: str
+    path: str
+    params: NotRequired[dict[str, Any]]
 
 
 class SubagentStartedData(TypedDict):
@@ -212,31 +249,37 @@ def tool_call_completed_data(
 def approval_requested_data(
     *,
     approval_id: Identifier,
-    tool_call_id: Identifier,
+    kind: str,
     turn_id: Identifier,
-    tool_name: str,
     status: str,
     expires_at: str,
+    tool_call_id: Identifier | None = None,
+    tool_name: str | None = None,
 ) -> ApprovalRequestedData:
     """Данные события запроса подтверждения: аргументы вызова не попадают."""
 
-    return {
+    data: ApprovalRequestedData = {
         "approval_id": str(approval_id),
-        "tool_call_id": str(tool_call_id),
+        "kind": kind,
         "turn_id": str(turn_id),
-        "tool_name": tool_name,
         "status": status,
         "expires_at": expires_at,
     }
+    if tool_call_id is not None:
+        data["tool_call_id"] = str(tool_call_id)
+    if tool_name is not None:
+        data["tool_name"] = tool_name
+    return data
 
 
 def approval_resolved_data(
     *,
     approval_id: Identifier,
-    tool_call_id: Identifier,
+    kind: str,
     turn_id: Identifier,
-    tool_name: str,
     status: str,
+    tool_call_id: Identifier | None = None,
+    tool_name: str | None = None,
     decided_at: str | None = None,
     decided_by: str | None = None,
     comment: str | None = None,
@@ -245,17 +288,89 @@ def approval_resolved_data(
 
     data: ApprovalResolvedData = {
         "approval_id": str(approval_id),
-        "tool_call_id": str(tool_call_id),
+        "kind": kind,
         "turn_id": str(turn_id),
-        "tool_name": tool_name,
         "status": status,
     }
+    if tool_call_id is not None:
+        data["tool_call_id"] = str(tool_call_id)
+    if tool_name is not None:
+        data["tool_name"] = tool_name
     if decided_at is not None:
         data["decided_at"] = decided_at
     if decided_by is not None:
         data["decided_by"] = decided_by
     if comment is not None:
         data["comment"] = comment
+    return data
+
+
+def question_asked_data(
+    *,
+    question_id: Identifier,
+    turn_id: Identifier,
+    task_id: Identifier,
+    step_id: Identifier,
+    question: str,
+    status: str,
+    expires_at: str,
+    context: str | None = None,
+) -> QuestionAskedData:
+    """Данные события вопроса: текст вопроса нужен карточке, в журнал он не попадает."""
+
+    data: QuestionAskedData = {
+        "question_id": str(question_id),
+        "turn_id": str(turn_id),
+        "task_id": str(task_id),
+        "step_id": str(step_id),
+        "question": question,
+        "status": status,
+        "expires_at": expires_at,
+    }
+    if context is not None:
+        data["context"] = context
+    return data
+
+
+def question_answered_data(
+    *,
+    question_id: Identifier,
+    turn_id: Identifier,
+    task_id: Identifier,
+    step_id: Identifier,
+    answer: str,
+    status: str,
+    answered_by: str | None = None,
+    answered_at: str | None = None,
+) -> QuestionAnsweredData:
+    """Данные события ответа: ответ виден в потоке сессии, в журнале — только длина."""
+
+    data: QuestionAnsweredData = {
+        "question_id": str(question_id),
+        "turn_id": str(turn_id),
+        "task_id": str(task_id),
+        "step_id": str(step_id),
+        "answer": answer,
+        "status": status,
+    }
+    if answered_by is not None:
+        data["answered_by"] = answered_by
+    if answered_at is not None:
+        data["answered_at"] = answered_at
+    return data
+
+
+def surface_open_data(
+    *,
+    surface: str,
+    path: str,
+    params: dict[str, Any] | None = None,
+) -> SurfaceOpenData:
+    """Данные события открытия поверхности: адрес deep-link без секретов."""
+
+    data: SurfaceOpenData = {"surface": surface, "path": path}
+    if params is not None:
+        data["params"] = params
     return data
 
 

@@ -144,6 +144,29 @@ def test_phase_three_defaults_match_design() -> None:
     assert settings.mcp_result_max_bytes == 65536
 
 
+def test_office_defaults_match_design() -> None:
+    settings = Settings()
+
+    assert settings.office_max_steps_per_task == 20
+    assert settings.office_question_timeout_seconds == 600
+    assert settings.office_question_poll_seconds == 1.0
+    assert settings.office_acceptance_timeout_seconds == 3600
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"office_max_steps_per_task": 0},
+        {"office_question_timeout_seconds": 0},
+        {"office_question_poll_seconds": 0.0},
+        {"office_acceptance_timeout_seconds": 0},
+    ],
+)
+def test_office_settings_out_of_range_are_rejected(overrides: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        Settings(**overrides)  # type: ignore[arg-type]
+
+
 def test_production_rejects_local_repositories() -> None:
     settings = Settings(
         environment="production",
