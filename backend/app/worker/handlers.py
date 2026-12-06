@@ -27,6 +27,7 @@ from app.tools.executor import cancel_open_tool_calls
 from app.tools.models import SandboxRun
 from app.tools.sandbox.cleanup import REASON_ORPHANED, cleanup_orphaned_sandboxes
 from app.tools.sandbox.driver import DockerSandboxDriver
+from app.tools.wiring import turn_wiring
 from app.worker.models import Job
 from app.worker.queue import register_handler
 
@@ -76,14 +77,26 @@ async def run_turn_handler(session: AsyncSession, job: Job) -> None:
     """Ход агента: исполняется в собственных коротких транзакциях (D1, D3).
 
     Транзакция задачи освобождается до вызова модели: ход может длиться минуты, а
-    соединение пула не должно простаивать всё это время.
+    соединение пула не должно простаивать всё это время. Сборка хода (`app.tools.wiring`)
+    даёт реестр тулзов и исполнитель; её контекст закрывает песочницу и транспорты MCP
+    в любом исходе хода, в том числе когда исполнитель не был создан (D1, D5).
     """
 
     turn_id = uuid.UUID(str(job.payload["turn_id"]))
     job_id = job.id
     attempt = job.attempts
     await session.commit()
-    await execute_turn(turn_id=turn_id, job_id=job_id, attempt=attempt)
+    async with turn_wiring(turn_id=turn_id) as wiring:
+        if wiring is None:
+            await execute_turn(turn_id=turn_id, job_id=job_id, attempt=attempt)
+            return
+        await execute_turn(
+            turn_id=turn_id,
+            job_id=job_id,
+            attempt=attempt,
+            registry=wiring.registry,
+            executor_factory=wiring.executor_factory,
+        )
 
 
 async def cleanup_stream_handler(session: AsyncSession, _: Job) -> None:
