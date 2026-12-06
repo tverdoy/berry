@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import tempfile
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
 from app.agent.models import (
     MESSAGE_ROLE_ASSISTANT,
     MESSAGE_ROLE_SUMMARY,
+    MESSAGE_ROLE_TOOL,
     MESSAGE_ROLE_USER,
     STREAM_DELTA,
+    STREAM_TOOL_CALL_COMPLETED,
+    STREAM_TOOL_CALL_STARTED,
     STREAM_TURN_CANCELLED,
     STREAM_TURN_COMPLETED,
     STREAM_TURN_STARTED,
@@ -22,10 +28,35 @@ from app.agent.models import (
 )
 from app.agent.runtime import execute_turn
 from app.agent.turns import request_cancel
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.db import session_scope
+from app.tools.approvals import DECISION_APPROVE, DECISION_DENY
+from app.tools.contracts import (
+    APPROVAL_APPROVED,
+    APPROVAL_DENIED,
+    SANDBOX_STOPPED,
+    TOOL_CALL_DENIED,
+    TOOL_CALL_SUCCEEDED,
+    TOOL_KIND_MCP,
+)
+from app.tools.events import (
+    SANDBOX_RUN_STARTED,
+    SANDBOX_RUN_STOPPED,
+    TOOL_APPROVAL_APPROVED,
+    TOOL_APPROVAL_DENIED,
+    TOOL_APPROVAL_REQUESTED,
+    TOOL_CALL_COMPLETED,
+    TOOL_CALL_STARTED,
+)
+from app.tools.wiring import REASON_TURN_FINISHED, turn_wiring
 
-from evals.harness import EvalModel, EvalTurn, Harness
+from evals.harness import (
+    EVAL_MCP_TOKEN,
+    EvalModel,
+    EvalSandboxDriver,
+    EvalTurn,
+    Harness,
+)
 
 Check = Callable[[Harness], Awaitable[None]]
 
@@ -321,6 +352,197 @@ async def secrets_stay_out_of_events(harness: Harness) -> None:
         _expect(key not in provider.encrypted_key, "Ключ провайдера хранится в открытом виде")
 
 
+@contextmanager
+def _sandbox_root() -> Iterator[Path]:
+    """Каталог песочниц сценария: свой на каждый прогон, удаляется вместе с ним."""
+
+    with tempfile.TemporaryDirectory(prefix="berry-eval-") as root:
+        yield Path(root) / "sandbox"
+
+
+async def _run_with_tools(turn: EvalTurn, *, driver: EvalSandboxDriver, sandbox_root: Path) -> str:
+    """Ход со сборкой тулзов: фиктивный драйвер песочницы, реестр и сервисы (D1, D3, D5)."""
+
+    settings = Settings(
+        sandbox_root=str(sandbox_root),
+        sandbox_image="alpine:3.20",
+        agent_approval_poll_seconds=0.05,
+    )
+    async with turn_wiring(turn_id=turn.turn_id, driver=driver, settings=settings) as wiring:
+        if wiring is None:
+            raise AssertionError("Сборка хода не собрана")
+        return await execute_turn(
+            turn_id=turn.turn_id,
+            job_id=turn.job_id,
+            registry=wiring.registry,
+            executor_factory=wiring.executor_factory,
+        )
+
+
+def _tool_model(harness: Harness) -> EvalModel:
+    """Модель прогона с поддержкой вызовов тулзов."""
+
+    return EvalModel(model_id=harness.profile.model_id, supports_tools=True)
+
+
+async def tool_call_runs_in_sandbox_and_is_recorded(harness: Harness) -> None:
+    """Вызов тулза исполняется в песочнице хода, пишется в состояние и события (D2, D3, D5)."""
+
+    turn = await harness.prepare_turn(
+        models=[_tool_model(harness)],
+        content=(
+            'Запиши и прочитай файл <tool>fs_write {"path": "note.txt", "content": "привет"}'
+            '</tool><tool>fs_read {"path": "note.txt"}</tool>'
+        ),
+    )
+    driver = EvalSandboxDriver()
+    with _sandbox_root() as root:
+        result = await _run_with_tools(turn, driver=driver, sandbox_root=root)
+    _expect(result == TURN_SUCCEEDED, f"Ход завершился со статусом {result}")
+
+    calls = await harness.tool_calls(turn.session_id)
+    _expect(
+        [(call.name, call.status) for call in calls]
+        == [("fs_write", TOOL_CALL_SUCCEEDED), ("fs_read", TOOL_CALL_SUCCEEDED)],
+        f"Вызовы тулзов: {[(call.name, call.status) for call in calls]}",
+    )
+    _expect(calls[1].result == "привет", f"Результат чтения: {calls[1].result}")
+
+    events = await harness.stream_events(turn.session_id)
+    types = [event.type for event in events]
+    _expect(
+        types.count(STREAM_TOOL_CALL_STARTED) == 2,
+        f"Событий начала вызова: {types.count(STREAM_TOOL_CALL_STARTED)}",
+    )
+    _expect(
+        types.count(STREAM_TOOL_CALL_COMPLETED) == 2,
+        f"Событий завершения вызова: {types.count(STREAM_TOOL_CALL_COMPLETED)}",
+    )
+    messages = await harness.messages(turn.session_id)
+    _expect(
+        any(item.role == MESSAGE_ROLE_TOOL for item in messages),
+        "В истории нет сообщения с результатами тулзов",
+    )
+
+    runs = await harness.sandbox_runs()
+    _expect(len(runs) == 1, f"Песочниц хода: {len(runs)}, ожидалась одна")
+    _expect(runs[0].status == SANDBOX_STOPPED, f"Статус песочницы: {runs[0].status}")
+    _expect(
+        runs[0].reason == REASON_TURN_FINISHED,
+        f"Причина остановки: {runs[0].reason}",
+    )
+    _expect(runs[0].turn_id == turn.turn_id, "Песочница принадлежит чужому ходу")
+    _expect(
+        driver.stopped == [runs[0].container_name],
+        f"Остановленные контейнеры: {driver.stopped}",
+    )
+
+    journal = await harness.events()
+    journal_types = [event.type for event in journal]
+    _expect(journal_types.count(SANDBOX_RUN_STARTED) == 1, "Нет события запуска песочницы")
+    _expect(journal_types.count(SANDBOX_RUN_STOPPED) == 1, "Нет события остановки песочницы")
+    _expect(journal_types.count(TOOL_CALL_STARTED) == 2, "Нет событий начала вызова")
+    _expect(journal_types.count(TOOL_CALL_COMPLETED) == 2, "Нет событий завершения вызова")
+    _expect(
+        all("привет" not in str(event.payload) for event in journal),
+        "Содержимое файла попало в событие",
+    )
+
+
+async def approval_approved_runs_command(harness: Harness) -> None:
+    """Команда исполняется только после подтверждения человеком (D3, D4)."""
+
+    turn = await harness.prepare_turn(
+        models=[_tool_model(harness)],
+        content='Выполни команду <tool>shell_exec {"command": "echo eval"}</tool>',
+    )
+    driver = EvalSandboxDriver()
+    with _sandbox_root() as root:
+        running = asyncio.create_task(_run_with_tools(turn, driver=driver, sandbox_root=root))
+        decided = await harness.decide_pending(turn.turn_id, DECISION_APPROVE)
+        result = await running
+    _expect(decided == 1, f"Решений по запросам: {decided}, ожидалось одно")
+    _expect(result == TURN_SUCCEEDED, f"Ход завершился со статусом {result}")
+
+    calls = await harness.tool_calls(turn.session_id)
+    _expect(
+        [(call.name, call.status) for call in calls] == [("shell_exec", TOOL_CALL_SUCCEEDED)],
+        f"Вызовы тулзов: {[(call.name, call.status) for call in calls]}",
+    )
+    _expect(driver.commands == ["echo eval"], f"Команды песочницы: {driver.commands}")
+    approvals = await harness.approvals(turn.turn_id)
+    _expect([item.status for item in approvals] == [APPROVAL_APPROVED], "Запрос не подтверждён")
+    journal_types = [event.type for event in await harness.events()]
+    _expect(journal_types.count(TOOL_APPROVAL_REQUESTED) == 1, "Нет события запроса подтверждения")
+    _expect(journal_types.count(TOOL_APPROVAL_APPROVED) == 1, "Нет события подтверждения")
+
+
+async def approval_denied_blocks_command(harness: Harness) -> None:
+    """Отклонённая команда не исполняется, а ход продолжается с ошибкой тулза (D3, D4)."""
+
+    turn = await harness.prepare_turn(
+        models=[_tool_model(harness)],
+        content='Выполни команду <tool>shell_exec {"command": "echo eval"}</tool>',
+    )
+    driver = EvalSandboxDriver()
+    with _sandbox_root() as root:
+        running = asyncio.create_task(_run_with_tools(turn, driver=driver, sandbox_root=root))
+        decided = await harness.decide_pending(turn.turn_id, DECISION_DENY)
+        result = await running
+    _expect(decided == 1, f"Решений по запросам: {decided}, ожидалось одно")
+    _expect(result == TURN_SUCCEEDED, f"Ход завершился со статусом {result}")
+
+    calls = await harness.tool_calls(turn.session_id)
+    _expect(
+        [(call.name, call.status, call.error_code) for call in calls]
+        == [("shell_exec", TOOL_CALL_DENIED, "approval_denied")],
+        f"Вызовы тулзов: {[(call.name, call.status) for call in calls]}",
+    )
+    _expect(driver.commands == [], f"Команды песочницы: {driver.commands}")
+    approvals = await harness.approvals(turn.turn_id)
+    _expect([item.status for item in approvals] == [APPROVAL_DENIED], "Запрос не отклонён")
+    journal_types = [event.type for event in await harness.events()]
+    _expect(journal_types.count(TOOL_APPROVAL_DENIED) == 1, "Нет события отклонения")
+
+
+async def mcp_tool_call_requires_approval(harness: Harness) -> None:
+    """Тулз MCP-сервера вызывается после подтверждения, секрет в события не попадает (D8)."""
+
+    url = harness.profile.mcp_url
+    if url is None:
+        raise AssertionError("Фиктивный MCP-сервер прогона не запущен")
+    await harness.add_mcp_server(
+        url=url,
+        name="eval-mcp",
+        headers={"Authorization": f"Bearer {EVAL_MCP_TOKEN}"},
+    )
+    turn = await harness.prepare_turn(
+        models=[_tool_model(harness)],
+        content=('Вызови тулз сервера <tool>mcp__eval-mcp__echo {"text": "из eval"}</tool>'),
+    )
+    driver = EvalSandboxDriver()
+    with _sandbox_root() as root:
+        running = asyncio.create_task(_run_with_tools(turn, driver=driver, sandbox_root=root))
+        decided = await harness.decide_pending(turn.turn_id, DECISION_APPROVE)
+        result = await running
+    _expect(decided == 1, f"Решений по запросам: {decided}, ожидалось одно")
+    _expect(result == TURN_SUCCEEDED, f"Ход завершился со статусом {result}")
+
+    calls = await harness.tool_calls(turn.session_id)
+    _expect(
+        [(call.name, call.kind, call.status) for call in calls]
+        == [("mcp__eval-mcp__echo", TOOL_KIND_MCP, TOOL_CALL_SUCCEEDED)],
+        f"Вызовы тулзов: {[(call.name, call.kind, call.status) for call in calls]}",
+    )
+    _expect("из eval" in (calls[0].result or ""), f"Результат вызова: {calls[0].result}")
+    _expect(calls[0].mcp_server_id is not None, "Вызов не связан с MCP-сервером")
+    journal = await harness.events()
+    _expect(
+        all(EVAL_MCP_TOKEN not in str(event.payload) for event in journal),
+        "Секрет MCP-сервера попал в событие",
+    )
+
+
 CASES: tuple[Case, ...] = (
     Case(
         "stream_matches_message",
@@ -377,5 +599,29 @@ CASES: tuple[Case, ...] = (
         "secrets_stay_out_of_events",
         "ключ провайдера не попадает в события и шифруется at rest",
         secrets_stay_out_of_events,
+    ),
+    Case(
+        "tool_call_runs_in_sandbox_and_is_recorded",
+        "вызов тулза исполняется в песочнице хода и пишется в состояние и события",
+        tool_call_runs_in_sandbox_and_is_recorded,
+        fake_only=True,
+    ),
+    Case(
+        "approval_approved_runs_command",
+        "команда исполняется после подтверждения человеком",
+        approval_approved_runs_command,
+        fake_only=True,
+    ),
+    Case(
+        "approval_denied_blocks_command",
+        "отклонённая команда не исполняется, ход продолжается",
+        approval_denied_blocks_command,
+        fake_only=True,
+    ),
+    Case(
+        "mcp_tool_call_requires_approval",
+        "тулз фиктивного MCP-сервера вызывается после подтверждения",
+        mcp_tool_call_requires_approval,
+        fake_only=True,
     ),
 )

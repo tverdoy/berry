@@ -296,6 +296,8 @@ async def test_turn_runs_tools_and_subagent_and_stops_sandbox(
     assert "основа" in (calls[1].result or "")
     assert "вывод: echo привет" in (calls[2].result or "")
     assert driver.commands == ["echo привет"]
+    # Связи вызовов с песочницей читаются сразу: следующая выборка сбрасывает объекты сессии.
+    call_links = [call.sandbox_run_id for call in calls]
     # Саб-агент: дочерняя сессия, свой вызов тулза в песочнице родителя.
     child = (
         await db_session.execute(
@@ -307,6 +309,7 @@ async def test_turn_runs_tools_and_subagent_and_stops_sandbox(
     assert [(call.name, call.status, call.turn_id) for call in child_calls] == [
         ("fs_list", TOOL_CALL_SUCCEEDED, setup.turn_id)
     ]
+    child_links = [call.sandbox_run_id for call in child_calls]
     # Песочница одна на ход: саб-агент её не останавливает, ход закрывает её сам.
     runs = await _sandbox_runs(db_session)
     assert len(runs) == 1
@@ -317,6 +320,10 @@ async def test_turn_runs_tools_and_subagent_and_stops_sandbox(
     assert runs[0].finished_at is not None
     assert driver.stopped == [runs[0].container_name]
     assert driver.containers == []
+    # Вызовы, обращавшиеся к песочнице, связаны с ней; вызов саб-агента — нет (D2, D14).
+    assert call_links[0] is None
+    assert call_links[1:] == [runs[0].id] * 3
+    assert child_links == [runs[0].id]
     types = [event.type for event in await read_journal(db_session)]
     assert types.count(SANDBOX_RUN_STARTED) == 1
     assert types.count(SANDBOX_RUN_STOPPED) == 1

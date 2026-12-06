@@ -9,6 +9,7 @@ ASGI-транспорт. stdio-сервер — подменённый мене�
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 import sys
@@ -89,6 +90,13 @@ for line in sys.stdin:
 """
 
 
+# Срок ожидания завершения процесса при закрытии канала, как в настоящем канале.
+CHANNEL_CLOSE_TIMEOUT = 5.0
+
+# Сессия хода для проверки кэша stdio-клиента: у вызовов одного хода она общая.
+TURN_SESSION_ID = uuid.uuid4()
+
+
 @dataclass(slots=True)
 class ExecCall:
     """Выполненная команда песочницы: команда, пользователь и stdin."""
@@ -122,6 +130,9 @@ class LocalChannel:
             writer.close()
         if self._process.returncode is None:
             self._process.terminate()
+            # Как в настоящем канале: закрытие дожидается завершения процесса.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._process.wait(), timeout=CHANNEL_CLOSE_TIMEOUT)
 
 
 class FakeSandbox:
@@ -196,6 +207,12 @@ class FakeSandbox:
             if process.returncode is None:
                 process.terminate()
         self._processes.clear()
+
+    @property
+    def processes(self) -> list[asyncio.subprocess.Process]:
+        """Запущенные процессы серверов: по ним видно, что прежний ход закрыт."""
+
+        return list(self._processes)
 
     def _prepare(self, command: str) -> str:
         """Отображает путь песочницы и отвечает за uid владельца файла."""
@@ -564,3 +581,63 @@ async def _ctx(project_id: uuid.UUID, sandbox: FakeSandbox | None = None) -> Too
         tool_call_id=uuid.uuid4(),
         services=ToolServices(sandbox=sandbox),
     )
+
+
+def _turn_ctx(project_id: uuid.UUID, sandbox: FakeSandbox, *, turn_id: uuid.UUID) -> ToolRunContext:
+    """Контекст вызова заданного хода: исполнитель создаёт новый объект на каждый вызов."""
+
+    return ToolRunContext(
+        workspace_id=uuid.uuid4(),
+        project_id=project_id,
+        session_id=TURN_SESSION_ID,
+        turn_id=turn_id,
+        tool_call_id=uuid.uuid4(),
+        services=ToolServices(sandbox=sandbox),
+    )
+
+
+async def test_stdio_process_lives_for_the_turn(
+    db_session: AsyncSession,
+    project_id: uuid.UUID,
+    sandbox_root: Path,
+    fake_sandbox: FakeSandbox,
+) -> None:
+    """Процесс stdio-сервера один на ход, а для другого хода прежний закрывается (D8)."""
+
+    script = sandbox_root.parent / "stdio_server.py"
+    script.write_text(STDIO_SERVER_SOURCE, encoding="utf-8")
+    await create_server(
+        db_session,
+        project_id=project_id,
+        name="local",
+        transport=MCP_TRANSPORT_STDIO,
+        command=f"{sys.executable} {script}",
+    )
+    await db_session.commit()
+    turn_id = uuid.uuid4()
+    service = McpToolService(
+        project_id=project_id, ctx=_turn_ctx(project_id, fake_sandbox, turn_id=turn_id)
+    )
+
+    bindings = await service.discover(db_session)
+    first = await service.call(
+        bindings[0], {"text": "первый"}, _turn_ctx(project_id, fake_sandbox, turn_id=turn_id)
+    )
+    second = await service.call(
+        bindings[0], {"text": "второй"}, _turn_ctx(project_id, fake_sandbox, turn_id=turn_id)
+    )
+
+    # Новый объект контекста того же хода не запускает новый процесс сервера.
+    assert len(fake_sandbox.channel_calls) == 1
+    assert first.content == "первый"
+    assert second.content == "второй"
+
+    other = await service.call(
+        bindings[0], {"text": "третий"}, _turn_ctx(project_id, fake_sandbox, turn_id=uuid.uuid4())
+    )
+
+    assert len(fake_sandbox.channel_calls) == 2
+    assert other.content == "третий"
+    # Процесс прежнего хода закрыт: в песочнице не копятся серверы.
+    assert fake_sandbox.processes[0].returncode is not None
+    await service.aclose()

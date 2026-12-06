@@ -138,6 +138,7 @@ class TurnToolExecutor:
                 kind=binding.kind,
                 error_code=ERROR_TOOL_DISABLED,
                 message=f"Тулз {request.name} отключён в проекте",
+                mcp_server_id=binding.mcp_server_id,
             )
         problem = validate_arguments(request.arguments, binding.spec.parameters)
         if problem is not None:
@@ -146,6 +147,7 @@ class TurnToolExecutor:
                 kind=binding.kind,
                 error_code=ERROR_INVALID_ARGUMENTS,
                 message=problem,
+                mcp_server_id=binding.mcp_server_id,
             )
         call_id = await self._start_call(
             request=request,
@@ -192,11 +194,14 @@ class TurnToolExecutor:
         kind: str,
         error_code: str,
         message: str,
+        mcp_server_id: uuid.UUID | None = None,
     ) -> ToolOutcome:
         """Записывает вызов, который не был исполнен: тулз неизвестен, отключён или
         аргументы не проходят схему (D3)."""
 
-        call_id = await self._create_call(request=request, kind=kind, status=TOOL_CALL_RUNNING)
+        call_id = await self._create_call(
+            request=request, kind=kind, status=TOOL_CALL_RUNNING, mcp_server_id=mcp_server_id
+        )
         content = await self._sanitize(message)
         await self._finish_call(
             call_id=call_id,
@@ -216,10 +221,21 @@ class TurnToolExecutor:
             is_error=True,
             error_code=error_code,
             duration_ms=0,
+            mcp_server_id=mcp_server_id,
         )
 
-    async def _create_call(self, *, request: ToolCallRequest, kind: str, status: str) -> uuid.UUID:
-        """Создаёт запись вызова и публикует событие начала (D2, D10)."""
+    async def _create_call(
+        self,
+        *,
+        request: ToolCallRequest,
+        kind: str,
+        status: str,
+        mcp_server_id: uuid.UUID | None = None,
+    ) -> uuid.UUID:
+        """Создаёт запись вызова и публикует событие начала (D2, D10).
+
+        Связь вызова с MCP-сервером нужна ответу API о вызовах сессии (D14).
+        """
 
         async with session_scope() as session:
             call = AgentToolCall(
@@ -232,6 +248,7 @@ class TurnToolExecutor:
                 kind=kind,
                 arguments=request.arguments,
                 status=status,
+                mcp_server_id=mcp_server_id,
                 started_at=datetime.now(UTC),
             )
             session.add(call)
@@ -275,7 +292,12 @@ class TurnToolExecutor:
         """Записывает начало вызова тулза (D2)."""
 
         status = TOOL_CALL_PENDING_APPROVAL if approval_required else TOOL_CALL_RUNNING
-        return await self._create_call(request=request, kind=binding.kind, status=status)
+        return await self._create_call(
+            request=request,
+            kind=binding.kind,
+            status=status,
+            mcp_server_id=binding.mcp_server_id,
+        )
 
     async def _await_approval(
         self, *, request: ToolCallRequest, binding: ToolBinding, call_id: uuid.UUID
@@ -361,6 +383,7 @@ class TurnToolExecutor:
                 error_code=ERROR_APPROVAL_DENIED,
                 duration_ms=0,
                 approval_id=approval.id,
+                mcp_server_id=binding.mcp_server_id,
             )
         return None
 

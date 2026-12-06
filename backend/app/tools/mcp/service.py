@@ -312,6 +312,18 @@ async def delete_server(session: AsyncSession, *, server: McpServer) -> None:
     await session.flush()
 
 
+def _same_turn(left: ToolRunContext | None, right: ToolRunContext | None) -> bool:
+    """Один ли ход у двух контекстов вызова (D8).
+
+    Сравниваются идентификаторы сессии и хода, а не объекты: исполнитель создаёт
+    новый контекст на каждый вызов тулза.
+    """
+
+    if left is None or right is None:
+        return left is None and right is None
+    return (left.session_id, left.turn_id) == (right.session_id, right.turn_id)
+
+
 class McpToolService(McpService):
     """MCP-сервис хода: обнаружение тулзов серверов проекта и вызов по привязке.
 
@@ -490,13 +502,21 @@ class McpToolService(McpService):
         return McpClient(transport, timeout=timeout)
 
     async def _stdio_client(self, server: McpServer, ctx: ToolRunContext | None) -> McpClient:
-        """Клиент stdio-сервера: процесс в песочнице живёт до конца хода."""
+        """Клиент stdio-сервера: процесс в песочнице живёт до конца хода (D8).
+
+        Исполнитель создаёт новый объект контекста на каждый вызов тулза, поэтому
+        кэш сравнивается по идентификаторам сессии и хода: сравнение по объекту
+        запускало бы новый процесс сервера на каждый вызов.
+        """
 
         run_ctx = ctx or self._ctx
         cached = self._stdio_clients.get(server.id)
-        if cached is not None and cached[1] is run_ctx:
+        if cached is not None and _same_turn(cached[1], run_ctx):
             return cached[0]
         client = await self._open_stdio_client(server, run_ctx)
+        if cached is not None:
+            # Процесс прежнего хода больше не нужен: закрываем, чтобы не копить их в контейнере.
+            await cached[0].aclose()
         self._stdio_clients[server.id] = (client, run_ctx)
         return client
 

@@ -53,7 +53,7 @@
 - [x] 6.2 Реализовать `backend/scripts/fake_git_host.py` (GitHub-совместимые `GET /repos/{owner}/{repo}` и `POST /repos/{owner}/{repo}/pulls` с проверкой `Authorization`) и проверить тестом успешный ответ и отказ без токена
 - [x] 6.3 Обновить `deploy/compose.yaml` (сокет Docker и каталог песочниц воркеру, `BERRY_SANDBOX_HOST_ROOT`, сервис фиктивного git-хоста), `.github/workflows/ci.yml` (тест песочницы на Docker, переменные e2e) и проверить `docker compose -f deploy/compose.yaml config`
 - [x] 6.5 Реализовать `backend/scripts/fake_mcp_server.py` (JSON-RPC 2.0 по HTTP: `initialize`, `notifications/initialized`, `tools/list`, `tools/call`, заголовок `Mcp-Session-Id`) с тулзами для тестов, покрыть unit-тестом и добавить сервис в `deploy/compose.yaml`; проверить `docker compose -f deploy/compose.yaml config`
-- [ ] 6.4 Дополнить eval-набор сценариями вызова тулза, approval и вызова тулза фиктивного MCP-сервера на фиктивном провайдере и проверить `make eval`
+- [x] 6.4 Дополнить eval-набор сценариями вызова тулза, approval и вызова тулза фиктивного MCP-сервера на фиктивном провайдере и проверить `make eval`
 
 ## 7. Frontend
 
@@ -64,7 +64,7 @@
 
 ## 8. Сквозные проверки
 
-- [ ] 8.1 Собрать исполнитель хода в `backend/app/tools/wiring.py` (реализации встроенных тулзов, сервисы песочницы, git, MCP и саб-агентов, реестр по политике проекта) и подключить его к `execute_turn`; проверить integration-тестом сквозной ход с файловым тулзом, командой, git-тулзом и саб-агентом на фиктивном драйвере
+- [x] 8.1 Собрать исполнитель хода в `backend/app/tools/wiring.py` (реализации встроенных тулзов, сервисы песочницы, git, MCP и саб-агентов, реестр по политике проекта) и подключить его к `execute_turn`; проверить integration-тестом сквозной ход с файловым тулзом, командой, git-тулзом и саб-агентом на фиктивном драйвере
 - [ ] 8.2 Прогнать весь набор проверок (`make lint`, `make test`, `make eval`, `alembic check`, `openspec validate office-tools-sandbox --strict`, `openspec validate --specs --strict`) и устранить расхождения
 - [ ] 8.3 Провести ревью безопасности Phase 3 (граница песочницы, метки уборки, секреты и редакция результатов, git-метаданные, обязательный approval для `shell_exec` и MCP, файл секретов stdio-сервера, права), пополнить чеклист `docs/SECURITY.md` со ссылками на тесты и проверить `tests/unit/test_security_doc.py`
 - [ ] 8.4 Описать Phase 3 в `docs/TOOLS.md`, `docs/AGENT_RUNTIME.md` и `docs/ARCHITECTURE.md`, синхронизировать `memory-bank/activeContext.md` и `memory-bank/progress.md`; проверить, что сценарий из `docs/TOOLS.md` воспроизводится на чистой установке

@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -45,7 +45,7 @@ from app.tools.events import (
     SANDBOX_RUN_STARTED,
     SANDBOX_RUN_STOPPED,
 )
-from app.tools.models import ProjectRepository, SandboxRun
+from app.tools.models import AgentToolCall, ProjectRepository, SandboxRun
 from app.tools.sandbox.driver import SandboxExecTimeoutError, SpawnedProcess
 from app.tools.sandbox.git import (
     HostGitService,
@@ -175,6 +175,7 @@ class SandboxManagerImpl:
 
         state = self._state
         if state is not None:
+            await self._link_call(ctx, state)
             return self._info(state)
         root = self.sandbox_root
         root.mkdir(parents=True, exist_ok=True)
@@ -199,6 +200,7 @@ class SandboxManagerImpl:
             await self._mark_failed(state, str(code))
             self._state = None
             raise
+        await self._link_call(ctx, state)
         return self._info(state)
 
     async def exec(
@@ -278,6 +280,22 @@ class SandboxManagerImpl:
                 log.warning("sandbox.stop_failed", container=state.container_name, error=str(exc))
         await self._stop_record(state, reason)
         record_sandbox_run(result="success", duration=_elapsed_seconds(state.started_at))
+
+    async def _link_call(self, ctx: ToolRunContext, state: SandboxState) -> None:
+        """Привязывает вызов тулза к песочнице хода (D2, D14).
+
+        Песочница одна на ход, поэтому привязка выполняется при каждом обращении,
+        включая обращение к уже созданной песочнице. У контекста обнаружения MCP
+        строки вызова нет — обновление ничего не меняет.
+        """
+
+        async with self._write() as session:
+            await session.execute(
+                update(AgentToolCall)
+                .where(AgentToolCall.id == ctx.tool_call_id)
+                .values(sandbox_run_id=state.id)
+                .execution_options(synchronize_session=False)
+            )
 
     async def _ensure_state(self, ctx: ToolRunContext) -> SandboxState:
         await self.ensure(ctx)

@@ -33,12 +33,14 @@ from app.events.models import Event
 from app.identity.models import Workspace
 from app.tools.approvals import DECISION_APPROVE, DECISION_DENY, decide_approval
 from app.tools.contracts import (
+    MCP_TRANSPORT_HTTP,
     TOOL_CALL_CANCELLED,
     TOOL_CALL_DENIED,
     TOOL_CALL_FAILED,
     TOOL_CALL_PENDING_APPROVAL,
     TOOL_CALL_SUCCEEDED,
     TOOL_KIND_BUILTIN,
+    TOOL_KIND_MCP,
     TOOL_MODE_ALLOWED,
     TOOL_MODE_APPROVAL_REQUIRED,
     TOOL_MODE_DISABLED,
@@ -48,12 +50,13 @@ from app.tools.contracts import (
     ToolCancelled,
     ToolResult,
     ToolRunContext,
+    ToolServices,
     ToolSpec,
     TurnToolScope,
 )
 from app.tools.events import TOOL_CALL_COMPLETED, TOOL_CALL_STARTED
 from app.tools.executor import TurnToolExecutor
-from app.tools.models import AgentToolCall, ProjectToolPolicy, ToolApproval
+from app.tools.models import AgentToolCall, McpServer, ProjectToolPolicy, ToolApproval
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -85,6 +88,19 @@ class FakeTool:
         if self.raises is not None:
             raise self.raises
         return ToolResult(content=self.content, is_error=self.is_error, error_code=self.error_code)
+
+
+class FakeMcp:
+    """MCP-сервис под тест: фиксирует вызовы и возвращает результат сервера."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def call(
+        self, binding: ToolBinding, arguments: dict[str, Any], ctx: ToolRunContext
+    ) -> ToolResult:
+        self.calls.append((binding.name, arguments))
+        return ToolResult(content="ответ сервера")
 
 
 class FakeRegistry:
@@ -144,6 +160,7 @@ def _executor(
     registry: FakeRegistry,
     settings: Settings | None = None,
     deadline: datetime | None = None,
+    services: ToolServices | None = None,
 ) -> TurnToolExecutor:
     scope = TurnToolScope(
         workspace_id=workspace_id,
@@ -153,7 +170,7 @@ def _executor(
         registry=registry,
         deadline=deadline,
     )
-    return TurnToolExecutor(scope=scope, settings=settings)
+    return TurnToolExecutor(scope=scope, services=services, settings=settings)
 
 
 def _request(name: str = "fs_read", *, arguments: dict[str, Any] | None = None) -> ToolCallRequest:
@@ -240,6 +257,61 @@ async def test_successful_call_is_recorded_and_published(
     assert len(stream_started) == 1
     assert len(stream_completed) == 1
     assert stream_completed[0]["tool_call_id"] == str(calls[0].id)
+
+
+async def test_mcp_call_is_linked_to_server(
+    db_session: AsyncSession, workspace_id: uuid.UUID, project_id: uuid.UUID, request_context: None
+) -> None:
+    """Вызов тулза MCP-сервера связан с сервером в записи и в итоге (D2, D14)."""
+
+    agent_session, turn = await _seed_turn(
+        db_session, workspace_id=workspace_id, project_id=project_id
+    )
+    server = McpServer(
+        project_id=project_id,
+        name="docs",
+        transport=MCP_TRANSPORT_HTTP,
+        url="https://mcp.example.com/mcp",
+    )
+    db_session.add(server)
+    await db_session.commit()
+    spec = ToolSpec(
+        name="mcp__docs__echo",
+        description="Эхо",
+        parameters={"type": "object", "properties": {"text": {"type": "string"}}},
+        kind=TOOL_KIND_MCP,
+    )
+    mcp = FakeMcp()
+    executor = _executor(
+        workspace_id=workspace_id,
+        project_id=project_id,
+        session_id=agent_session.id,
+        turn_id=turn.id,
+        registry=FakeRegistry(
+            (ToolBinding(spec=spec, mcp_server_id=server.id, mcp_tool_name="echo"),)
+        ),
+        services=ToolServices(mcp=mcp),
+    )
+
+    outcome = await executor.execute(_request("mcp__docs__echo", arguments={"text": "привет"}))
+
+    assert outcome.status == TOOL_CALL_SUCCEEDED
+    assert outcome.mcp_server_id == server.id
+    assert mcp.calls == [("mcp__docs__echo", {"text": "привет"})]
+
+    # Отключённый тулз MCP не исполняется, но запись остаётся связанной с сервером.
+    db_session.add(
+        ProjectToolPolicy(project_id=project_id, tool_name=spec.name, mode=TOOL_MODE_DISABLED)
+    )
+    await db_session.commit()
+    rejected = await executor.execute(_request("mcp__docs__echo", arguments={"text": "ещё"}))
+
+    assert rejected.status == TOOL_CALL_FAILED
+    assert rejected.mcp_server_id == server.id
+    assert len(mcp.calls) == 1
+    calls = sorted(await _calls(db_session, agent_session.id), key=lambda call: call.seq)
+    assert [call.kind for call in calls] == [TOOL_KIND_MCP, TOOL_KIND_MCP]
+    assert [call.mcp_server_id for call in calls] == [server.id, server.id]
 
 
 async def test_call_seq_continues_session_numbering(
