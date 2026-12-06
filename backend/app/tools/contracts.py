@@ -213,6 +213,7 @@ class SandboxRunInfo:
     branch: str | None = None
     container_name: str | None = None
     base_commit: str | None = None
+    image: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,6 +233,8 @@ class SandboxSpec:
     user: str = "1000:1000"
     timeout_seconds: float = 60.0
     network: str = "none"
+    # Идентификатор записи песочницы: попадает в метку `berry.run_id` контейнера (D5, D17).
+    run_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,12 +265,20 @@ class SandboxDriver(Protocol):
         """Запускает контейнер по спецификации и возвращает его имя."""
 
     async def exec(
-        self, container_name: str, command: str, *, timeout_seconds: float
+        self,
+        container_name: str,
+        command: str,
+        *,
+        timeout_seconds: float,
+        user: str | None = None,
+        stdin: bytes | None = None,
     ) -> ExecResult:
-        """Выполняет команду в контейнере."""
+        """Выполняет команду в контейнере от имени `user` с подачей `stdin`."""
 
-    async def spawn(self, container_name: str, command: str) -> SandboxProcess:
-        """Запускает долгоживущий процесс в контейнере."""
+    async def spawn(
+        self, container_name: str, command: str, *, user: str | None = None
+    ) -> SandboxProcess:
+        """Запускает долгоживущий процесс в контейнере от имени `user`."""
 
     async def stop(self, container_name: str) -> None:
         """Останавливает и удаляет контейнер."""
@@ -281,6 +292,22 @@ class SandboxManager(Protocol):
 
     async def ensure(self, ctx: ToolRunContext) -> SandboxRunInfo:
         """Создаёт песочницу при первом обращении и возвращает её состояние."""
+
+    async def exec(
+        self,
+        ctx: ToolRunContext,
+        command: str,
+        *,
+        timeout_seconds: float | None = None,
+        user: str | None = None,
+        stdin: bytes | None = None,
+    ) -> ExecResult:
+        """Выполняет команду в песочнице хода, создавая её при необходимости."""
+
+    async def spawn(
+        self, ctx: ToolRunContext, command: str, *, user: str | None = None
+    ) -> SandboxProcess:
+        """Запускает долгоживущий процесс в песочнице хода."""
 
     async def stop(self, reason: str) -> None:
         """Останавливает песочницу с указанием причины."""
