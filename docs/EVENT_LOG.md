@@ -215,6 +215,8 @@ async with session_scope() as session:
 | `task.cancelled` | `default` | required | Отмена задачи человеком |
 | `task.step_started` | `default` | required | Запуск шага задачи |
 | `task.step_finished` | `default` | required | Завершение шага задачи |
+| `task.step_resumed` | `default` | required | Возврат шага в работу после ожидания человека |
+| `task.step_status_changed` | `default` | required | Смена статуса активного шага: старт хода и ожидание человека |
 | `handoff.created` | `default` | required | Передача задачи другой роли |
 | `question.asked` | `default` | required | Вопрос роли человеку |
 | `question.answered` | `default` | required | Ответ человека на вопрос роли |
@@ -248,6 +250,8 @@ async with session_scope() as session:
 | `task.cancelled` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `previous_status`, `status`, `cancelled_by` |
 | `task.step_started` | `entity_type` (`task_step`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `seq`, `role_key`, `from_role`, `source` |
 | `task.step_finished` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `seq`, `role_key`, `status`, `error_code`, `duration_ms` |
+| `task.step_resumed` | `entity_type` (`task_step`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `seq`, `role_key`, `previous_status`, `status` |
+| `task.step_status_changed` | `entity_type` (`task_step`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `seq`, `role_key`, `previous_status`, `status`, `reason` |
 | `handoff.created` | `entity_type` (`handoff`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `from_step_id`, `to_step_id`, `from_role`, `to_role`, `payload_size` |
 | `question.asked` | `entity_type` (`question`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `step_id`, `session_id`, `turn_id`, `status`, `expires_at` |
 | `question.answered` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `step_id`, `session_id`, `turn_id`, `status`, `answered_by`, `answer_length` |

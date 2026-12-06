@@ -165,8 +165,11 @@ curl -s -b cookies.txt localhost:8000/api/diagnostics/<correlation_id>
   `agent` — в ограниченном пуле задач asyncio по `BERRY_AGENT_MAX_CONCURRENT_TURNS` (4).
   У каждого хода свой lease и heartbeat, поэтому долгий вызов модели не задерживает ни
   другие ходы, ни проекции и удержание.
-- Периодические задачи: `projection.catch_up` (каждые 5 с), `event_log.apply_retention`,
-  `agent.cleanup_stream` и `sandbox.cleanup` (раз в час).
+- Периодические задачи: `projection.catch_up` (каждые 5 с), `office.recover` (раз в минуту),
+  `event_log.apply_retention`, `agent.cleanup_stream` и `sandbox.cleanup` (раз в час).
+- `office.recover` закрывает шаги задач, чей ход уже завершён или потерял исполнителя, а шаг
+  остался активным: шаг переходит в итог по итогу хода, задача — в `blocked` с уведомлением
+  участникам. Шаг с живым исполнителем, шаг без хода и шаг в итоговом состоянии не трогаются.
 - `sandbox.cleanup` убирает песочницы, оставшиеся после падения воркера: контейнеры с меткой
   `berry.sandbox=true` и рабочие копии записей, чей ход завершён или старше
   `BERRY_SANDBOX_ORPHAN_HOURS` (6 ч); открытые вызовы тулзов и запросы approval таких ходов
