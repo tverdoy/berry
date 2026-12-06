@@ -84,6 +84,18 @@ async def get_turn(session: AsyncSession, *, turn_id: uuid.UUID) -> AgentTurn:
     return turn
 
 
+async def is_turn_cancelled(session: AsyncSession, turn_id: uuid.UUID) -> bool:
+    """Запрошена ли отмена хода: исполнитель спрашивает это во время ожидания approval.
+
+    Отсутствие хода считается отменой: ход, которого нет, исполнять нельзя (D3).
+    """
+
+    turn = await session.get(AgentTurn, turn_id)
+    if turn is None:
+        return True
+    return turn.cancel_requested or turn.status in FINAL_STATUSES
+
+
 async def send_message(
     session: AsyncSession,
     *,
@@ -147,6 +159,31 @@ async def send_message(
         turn_id=turn.id,
     )
     return SendResult(message=added.message, turn=turn, created=True)
+
+
+async def start_child_turn(
+    session: AsyncSession,
+    *,
+    agent_session: AgentSession,
+    content: str,
+) -> AgentTurn:
+    """Ход дочерней сессии саб-агента: задание и ход без задачи в очереди.
+
+    Дочерний ход исполняет родительский ход, поэтому задача в очередь не ставится:
+    иначе воркер исполнил бы его повторно (D9).
+    """
+
+    turn = AgentTurn(session_id=agent_session.id, status=TURN_QUEUED, attempts=[])
+    session.add(turn)
+    await session.flush()
+    await add_message(
+        session,
+        agent_session=agent_session,
+        role=MESSAGE_ROLE_USER,
+        content=content,
+        turn_id=turn.id,
+    )
+    return turn
 
 
 async def mark_running(

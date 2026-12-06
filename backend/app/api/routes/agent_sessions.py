@@ -30,11 +30,16 @@ from app.agent.models import (
     AgentUsage,
 )
 from app.agent.sessions import (
+    DEFAULT_TOOL_CALL_PAGE_SIZE,
     MAX_SESSION_PAGE_SIZE,
+    MAX_TOOL_CALL_PAGE_SIZE,
     archive_session,
     create_session,
     get_session,
+    latest_sandbox_run,
     list_sessions,
+    list_tool_approvals,
+    list_tool_calls,
     session_totals,
 )
 from app.agent.stream import cursor_expired, read_events
@@ -52,6 +57,7 @@ from app.core.db import get_db_session, get_session_factory, session_scope
 from app.core.errors import NotFoundError
 from app.core.logging import get_logger
 from app.identity.policy import Action, ActorContext, authorize
+from app.tools.models import AgentToolCall, SandboxRun, ToolApproval
 
 log = get_logger(__name__)
 
@@ -155,6 +161,60 @@ class UsageResponse(BaseModel):
     created_at: datetime
 
 
+class ToolApprovalSummaryResponse(BaseModel):
+    """Запрос подтверждения вызова тулза: решение человека (D14)."""
+
+    id: uuid.UUID
+    status: str
+    decided_by: uuid.UUID | None
+    decided_at: datetime | None
+    comment: str | None
+
+
+class ToolCallResponse(BaseModel):
+    """Вызов тулза сессии: аргументы, статус, результат и связанные записи (D14)."""
+
+    id: uuid.UUID
+    turn_id: uuid.UUID
+    seq: int
+    iteration: int
+    name: str
+    kind: str
+    arguments: dict[str, object]
+    status: str
+    result: str | None
+    result_length: int
+    is_error: bool
+    error_code: str | None
+    approval: ToolApprovalSummaryResponse | None
+    sandbox_run_id: uuid.UUID | None
+    subagent_session_id: uuid.UUID | None
+    mcp_server_id: uuid.UUID | None
+    started_at: datetime | None
+    finished_at: datetime | None
+    created_at: datetime
+
+
+class ToolCallListResponse(BaseModel):
+    tool_calls: list[ToolCallResponse]
+
+
+class SandboxRunResponse(BaseModel):
+    """Песочница сессии: контейнер, рабочая копия и ветка (D14)."""
+
+    id: uuid.UUID
+    turn_id: uuid.UUID
+    status: str
+    image: str
+    container_name: str | None
+    workspace_path: str
+    branch: str | None
+    base_commit: str | None
+    started_at: datetime | None
+    finished_at: datetime | None
+    created_at: datetime
+
+
 class StreamEventResponse(BaseModel):
     seq: int
     turn_id: uuid.UUID
@@ -231,6 +291,61 @@ def _usage_response(row: AgentUsage) -> UsageResponse:
         currency=row.currency,
         purpose=row.purpose,
         created_at=row.created_at,
+    )
+
+
+def _tool_call_response(call: AgentToolCall, approval: ToolApproval | None) -> ToolCallResponse:
+    """Вызов тулза в ответе API: длина результата и запрос подтверждения (D14)."""
+
+    result = call.result or ""
+    return ToolCallResponse(
+        id=call.id,
+        turn_id=call.turn_id,
+        seq=call.seq,
+        iteration=call.iteration,
+        name=call.name,
+        kind=call.kind,
+        arguments=dict(call.arguments),
+        status=call.status,
+        result=call.result,
+        result_length=len(result),
+        is_error=call.is_error,
+        error_code=call.error_code,
+        approval=(
+            ToolApprovalSummaryResponse(
+                id=approval.id,
+                status=approval.status,
+                decided_by=approval.decided_by,
+                decided_at=approval.decided_at,
+                comment=approval.comment,
+            )
+            if approval is not None
+            else None
+        ),
+        sandbox_run_id=call.sandbox_run_id,
+        subagent_session_id=call.subagent_session_id,
+        mcp_server_id=call.mcp_server_id,
+        started_at=call.started_at,
+        finished_at=call.finished_at,
+        created_at=call.created_at,
+    )
+
+
+def _sandbox_response(run: SandboxRun) -> SandboxRunResponse:
+    """Песочница сессии в ответе API (D14)."""
+
+    return SandboxRunResponse(
+        id=run.id,
+        turn_id=run.turn_id,
+        status=run.status,
+        image=run.image,
+        container_name=run.container_name,
+        workspace_path=run.workspace_path,
+        branch=run.branch,
+        base_commit=run.base_commit,
+        started_at=run.started_at,
+        finished_at=run.finished_at,
+        created_at=run.created_at,
     )
 
 
@@ -425,6 +540,54 @@ async def list_usage_endpoint(
     )
     rows = await list_usage(session, agent_session=agent_session)
     return [_usage_response(row) for row in rows]
+
+
+@router.get("/{session_id}/tool-calls", response_model=ToolCallListResponse)
+async def list_tool_calls_endpoint(
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    session_id: uuid.UUID,
+    limit: int = Query(default=DEFAULT_TOOL_CALL_PAGE_SIZE, ge=1, le=MAX_TOOL_CALL_PAGE_SIZE),
+    actor: ActorContext = Depends(get_actor),
+    session: AsyncSession = Depends(get_db_session),
+) -> ToolCallListResponse:
+    """Вызовы тулзов сессии: аргументы, статусы, результаты и подтверждения (D14).
+
+    Право проверяется до доменной операции, чужая сессия не раскрывается.
+    """
+
+    await authorize(
+        session, actor, Action.AGENT_SESSION_READ, workspace_id=workspace_id, project_id=project_id
+    )
+    agent_session = await get_session(
+        session, workspace_id=workspace_id, session_id=session_id, project_id=project_id
+    )
+    calls = await list_tool_calls(session, agent_session=agent_session, limit=limit)
+    approvals = await list_tool_approvals(session, agent_session=agent_session)
+    by_call = {item.tool_call_id: item for item in approvals}
+    return ToolCallListResponse(
+        tool_calls=[_tool_call_response(call, by_call.get(call.id)) for call in calls]
+    )
+
+
+@router.get("/{session_id}/sandbox", response_model=SandboxRunResponse | None)
+async def get_sandbox_endpoint(
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    session_id: uuid.UUID,
+    actor: ActorContext = Depends(get_actor),
+    session: AsyncSession = Depends(get_db_session),
+) -> SandboxRunResponse | None:
+    """Последняя песочница сессии или null, если песочницы ещё не было (D14)."""
+
+    await authorize(
+        session, actor, Action.AGENT_SESSION_READ, workspace_id=workspace_id, project_id=project_id
+    )
+    agent_session = await get_session(
+        session, workspace_id=workspace_id, session_id=session_id, project_id=project_id
+    )
+    run = await latest_sandbox_run(session, agent_session=agent_session)
+    return _sandbox_response(run) if run is not None else None
 
 
 @router.post("/{session_id}/turns/{turn_id}/cancel", response_model=TurnResponse)
