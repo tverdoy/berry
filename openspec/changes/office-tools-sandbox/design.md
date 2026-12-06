@@ -136,7 +136,7 @@ Payload — идентификаторы, имена, статусы, длите
 
 ### D13. Права и области personal access token
 
-Новые действия policy-слоя: `tool.read` и `approval.read` и `mcp.read` — все роли; `tool.manage`, `approval.decide`, `repository.manage`, `mcp.manage` — owner и admin. Области: `tools:read`, `tools:write`, `approvals:read`, `approvals:write`, `repositories:write`, `mcp:read`, `mcp:write`. Чтение вызовов тулзов, саб-агентов и песочницы сессии покрывается существующим `agent_session.read`.
+Новые действия policy-слоя: `tool.read`, `approval.read`, `repository.read` и `mcp.read` — все роли; `tool.manage`, `approval.decide`, `repository.manage`, `mcp.manage` — owner и admin. Области: `tools:read`, `tools:write`, `approvals:read`, `approvals:write`, `repositories:read`, `repositories:write`, `mcp:read`, `mcp:write`. Чтение вызовов тулзов, саб-агентов и песочницы сессии покрывается существующим `agent_session.read`.
 
 ### D14. API
 
