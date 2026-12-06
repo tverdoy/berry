@@ -12,6 +12,7 @@ from decimal import Decimal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.assignments import (
@@ -30,7 +31,13 @@ from app.agent.events import (
     PROVIDER_MODEL_UPDATED,
     PROVIDER_UPDATED,
 )
-from app.agent.models import ModelProvider, ProviderModel
+from app.agent.models import (
+    SCOPE_ROLE,
+    ModelAssignment,
+    ModelAssignmentTarget,
+    ModelProvider,
+    ProviderModel,
+)
 from app.agent.providers import (
     create_model,
     create_provider,
@@ -47,6 +54,7 @@ from app.agent.providers import (
 from app.api.deps import get_actor, require_csrf
 from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
+from app.core.errors import ConflictError
 from app.events.publisher import publish
 from app.identity.policy import Action, ActorContext, authorize
 
@@ -218,6 +226,24 @@ async def _assignment_response(
     )
 
 
+async def _provider_used_in_role_assignment(
+    session: AsyncSession, *, provider_id: uuid.UUID
+) -> bool:
+    """Стоит ли модель провайдера в назначении роли проекта.
+
+    Назначение роли — отдельная область: провайдер, занятый в ней, удалить нельзя (D8).
+    """
+
+    result = await session.execute(
+        select(ModelAssignmentTarget.assignment_id)
+        .join(ModelAssignment, ModelAssignment.id == ModelAssignmentTarget.assignment_id)
+        .join(ProviderModel, ProviderModel.id == ModelAssignmentTarget.model_id)
+        .where(ModelAssignment.scope == SCOPE_ROLE, ProviderModel.provider_id == provider_id)
+        .limit(1)
+    )
+    return result.first() is not None
+
+
 async def _publish_assignment_change(
     session: AsyncSession,
     *,
@@ -351,6 +377,9 @@ async def delete_provider_endpoint(
 ) -> None:
     await authorize(session, actor, Action.PROVIDER_MANAGE, workspace_id=workspace_id)
     provider = await get_provider(session, workspace_id=workspace_id, provider_id=provider_id)
+    # Провайдер из назначения роли не удаляется: проверка до публикации события удаления.
+    if await _provider_used_in_role_assignment(session, provider_id=provider.id):
+        raise ConflictError("Провайдер используется в назначении модели роли")
     await publish(
         session,
         event_type=PROVIDER_DELETED,
