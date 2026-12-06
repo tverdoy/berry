@@ -3,7 +3,7 @@
 Рантайм агентов: провайдеры и модели, назначения и fallback-цепочка, многошаговый ход с
 тулзами, компактизация контекста, учёт токенов и стоимости, поток и отмена хода, саб-агенты.
 Требования — в `openspec/changes/office-agent-runtime/specs/` и
-`openspec/changes/office-tools-sandbox/specs/`, решения — в `design.md` этих change. Слой
+`openspec/changes/archive/2026-12-06-office-tools-sandbox/specs/`, решения — в `design.md` этих change. Слой
 тулзов, песочница, git-доставка, MCP и подтверждение человека описаны в `docs/TOOLS.md`.
 
 ## Путь сообщения

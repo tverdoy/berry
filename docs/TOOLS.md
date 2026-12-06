@@ -1,7 +1,7 @@
 # Tools
 
 Phase 3: тулзы агента, политика проекта, подтверждение человека, песочница, git-доставка,
-MCP-серверы и саб-агенты. Требования — в `openspec/changes/office-tools-sandbox/specs/`,
+MCP-серверы и саб-агенты. Требования — в `openspec/changes/archive/2026-12-06-office-tools-sandbox/specs/`,
 решения — в `design.md` этого change. Ход агента — в `docs/AGENT_RUNTIME.md`, слои —
 в `docs/ARCHITECTURE.md`, права — в `docs/ACCESS.md`, события — в `docs/EVENT_LOG.md`,
 метрики — в `docs/OPERATIONS.md`, настройки — в `docs/DEVELOPMENT.md`.

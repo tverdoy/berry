@@ -3,7 +3,7 @@
 Карта архитектуры office. Детальные решения и альтернативы — в
 `openspec/changes/archive/2026-12-05-office-foundation/design.md`,
 `openspec/changes/office-agent-runtime/design.md` и
-`openspec/changes/office-tools-sandbox/design.md`, требования — в `openspec/specs/`.
+`openspec/changes/archive/2026-12-06-office-tools-sandbox/design.md`, требования — в `openspec/specs/`.
 
 ## Слои
 

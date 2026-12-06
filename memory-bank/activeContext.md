@@ -19,7 +19,7 @@ Phase 3 (tools & sandbox) реализована: change `office-tools-sandbox` 
 MCP и саб-агентов написаны; сборка исполнителя хода (`app/tools/wiring.py`) подключена к ходу
 в воркере и покрыта сквозным интеграционным тестом. Сквозные проверки (8.2), ревью
 безопасности (8.3), документация (8.4) и e2e-сценарий Phase 3 (8.5) закрыты: полный набор
-e2e проходит на чистой установке. Change не архивирован: ждёт ревью человека и зелёного CI.
+e2e проходит на чистой установке. Change `office-tools-sandbox` архивирован: `openspec/changes/archive/2026-12-06-office-tools-sandbox/`; его дельта-спеки сведены в главные спеки — созданы `openspec/specs/{tool-registry,tool-approvals,sandbox,git-delivery,mcp,subagents}/spec.md`, дополнены `agent-runtime`, `agent-chat`, `model-providers` и `identity-access`; `openspec validate --specs --strict` проходит (12 спек). Ветка архива `chore/archive-office-tools-sandbox` ждёт мерджа в `trunk`.
 Документация Phase 3: `docs/TOOLS.md`, разделы в `docs/AGENT_RUNTIME.md` и
 `docs/ARCHITECTURE.md`.
 
@@ -32,7 +32,7 @@ e2e проходит на чистой установке. Change не архи�
 
 Phase 3 — tools & sandbox: все задачи change закрыты. Набор e2e проходит на чистой установке
 (29 сценариев), сценарий из `docs/TOOLS.md` воспроизведён, чеклист безопасности пополнен
-пунктами 38–60. Осталось ревью человека, зелёный CI и архивация change; затем change для
+пунктами 38–60. PR #8 смержен в `trunk`, change архивирован. Дальше — change для
 Phase 4 (office core) по `docs/ROADMAP.md`.
 
 ## Что уже сделано в Phase 1
