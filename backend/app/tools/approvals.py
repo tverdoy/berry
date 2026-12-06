@@ -6,6 +6,10 @@
 
 Аргументы вызова хранятся в состоянии, но в события event log и потока сессии не
 попадают: там только идентификаторы, имя тулза, статус, срок и кто решил (D10, D11).
+
+Итоговый статус запроса меняется условным `UPDATE` из `pending`: решение человека,
+отмена хода и истечение срока конкурируют за одну строку, и выигрывает ровно один
+переход. Решение, уже принятое другим участником, не переписывается (409).
 """
 
 from __future__ import annotations
@@ -16,7 +20,8 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent.models import STREAM_APPROVAL_REQUESTED, STREAM_APPROVAL_RESOLVED
@@ -162,24 +167,34 @@ async def decide_approval(
 ) -> ToolApproval:
     """Принимает решение человека по запросу подтверждения (D4).
 
-    Повторное решение по решённому запросу отклоняется конфликтом: решение
-    человека не переписывается (409). Решение после истечения срока отклоняется
-    тем же конфликтом: запрос к этому моменту уже истёк.
+    Решение атомарно: статус меняется условным `UPDATE` из `pending`, поэтому
+    параллельное решение не переписывает уже принятое и получает конфликт (409).
+    Решение после истечения срока отклоняется тем же конфликтом: запрос к этому
+    моменту уже истёк.
     """
 
     if decision not in DECISIONS:
         raise ValidationError(f"Недопустимое решение по запросу подтверждения: {decision}")
-    if approval.status != APPROVAL_PENDING:
-        raise ConflictError("По запросу подтверждения уже принято решение")
     moment = now or datetime.now(UTC)
     if moment >= approval.expires_at:
-        await _expire(session, workspace_id=workspace_id, approval=approval, now=moment)
-        raise ConflictError("Срок ожидания подтверждения истёк")
-    approval.status = APPROVAL_APPROVED if decision == DECISION_APPROVE else APPROVAL_DENIED
-    approval.decided_at = moment
-    approval.decided_by = decided_by
-    approval.comment = comment
-    await session.flush()
+        # Срок ожидания истёк: запрос переводится в expired, решение не принимается.
+        expired = await _expire(session, workspace_id=workspace_id, approval=approval, now=moment)
+        if expired:
+            raise ConflictError("Срок ожидания подтверждения истёк")
+        raise _conflict(approval)
+    status = APPROVAL_APPROVED if decision == DECISION_APPROVE else APPROVAL_DENIED
+    decided = await _transition(
+        session,
+        approval=approval,
+        values={
+            "status": status,
+            "decided_at": moment,
+            "decided_by": decided_by,
+            "comment": comment,
+        },
+    )
+    if not decided:
+        raise _conflict(approval)
     await _publish_resolved(session, workspace_id=workspace_id, approval=approval)
     return approval
 
@@ -193,7 +208,8 @@ async def expire_approval(
 ) -> ToolApproval:
     """Переводит запрос в `expired`: срок ожидания истёк (D4)."""
 
-    return await _expire(session, workspace_id=workspace_id, approval=approval, now=now)
+    await _expire(session, workspace_id=workspace_id, approval=approval, now=now)
+    return approval
 
 
 async def cancel_approval(
@@ -203,14 +219,12 @@ async def cancel_approval(
     approval: ToolApproval,
     now: datetime | None = None,
 ) -> ToolApproval:
-    """Переводит запрос в `cancelled`: ход завершился или отменён (D4)."""
+    """Переводит запрос в `cancelled`: ход завершился или отменён (D4).
 
-    if approval.status != APPROVAL_PENDING:
-        return approval
-    approval.status = APPROVAL_CANCELLED
-    approval.decided_at = now or datetime.now(UTC)
-    await session.flush()
-    await _publish_resolved(session, workspace_id=workspace_id, approval=approval)
+    Переход атомарный: решение, уже принятое человеком, не переписывается отменой.
+    """
+
+    await _cancel(session, workspace_id=workspace_id, approval=approval, now=now)
     return approval
 
 
@@ -231,9 +245,12 @@ async def cancel_pending_approvals(
     )
     approvals = list(result.scalars().all())
     moment = now or datetime.now(UTC)
+    cancelled = 0
     for approval in approvals:
         await cancel_approval(session, workspace_id=workspace_id, approval=approval, now=moment)
-    return len(approvals)
+        if approval.status == APPROVAL_CANCELLED:
+            cancelled += 1
+    return cancelled
 
 
 async def wait_for_decision(
@@ -267,12 +284,18 @@ async def wait_for_decision(
             raise ToolCancelled("Запрос подтверждения отменён")
         now = datetime.now(UTC)
         if now >= approval.expires_at:
-            await _expire_in_own_transaction(
+            expired = await _expire_in_own_transaction(
                 factory,
                 approval_id=approval_id,
                 workspace_id=workspace_id,
                 now=now,
             )
+            if not expired:
+                # Решение принято раньше истечения срока: возвращаем его, а не отказ.
+                decided = await _load(factory, approval_id)
+                if decided.status in (APPROVAL_APPROVED, APPROVAL_DENIED):
+                    record_approval(result=decided.status, wait_seconds=time.monotonic() - started)
+                    return decided
             record_approval(result=APPROVAL_EXPIRED, wait_seconds=time.monotonic() - started)
             raise ApprovalExpired("Срок ожидания подтверждения истёк")
         if await _turn_cancelled(factory, turn_id):
@@ -306,13 +329,20 @@ async def _expire_in_own_transaction(
     approval_id: uuid.UUID,
     workspace_id: uuid.UUID,
     now: datetime,
-) -> None:
+) -> bool:
+    """Переводит запрос в `expired` в отдельной транзакции.
+
+    Возврат — признак выполненного перехода: `False` означает, что решение
+    человека принято раньше и переписывать его нельзя.
+    """
+
     async with factory() as session:
         approval = await session.get(ToolApproval, approval_id)
         if approval is None:
-            return
-        await _expire(session, workspace_id=workspace_id, approval=approval, now=now)
+            return False
+        expired = await _expire(session, workspace_id=workspace_id, approval=approval, now=now)
         await session.commit()
+        return expired
 
 
 async def _cancel_in_own_transaction(
@@ -321,13 +351,79 @@ async def _cancel_in_own_transaction(
     approval_id: uuid.UUID,
     workspace_id: uuid.UUID,
     now: datetime,
-) -> None:
+) -> bool:
+    """Переводит запрос в `cancelled` в отдельной транзакции.
+
+    Возврат — признак выполненного перехода: `False` означает, что решение
+    человека принято раньше и переписывать его нельзя.
+    """
+
     async with factory() as session:
         approval = await session.get(ToolApproval, approval_id)
         if approval is None:
-            return
-        await cancel_approval(session, workspace_id=workspace_id, approval=approval, now=now)
+            return False
+        cancelled = await _cancel(session, workspace_id=workspace_id, approval=approval, now=now)
         await session.commit()
+        return cancelled
+
+
+async def _cancel(
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    approval: ToolApproval,
+    now: datetime | None = None,
+) -> bool:
+    """Переводит запрос в `cancelled` и публикует событие аудита (D4).
+
+    Переход атомарный: уже принятое решение человека отменой не переписывается.
+    Возврат — признак выполненного перехода.
+    """
+
+    cancelled = await _transition(
+        session,
+        approval=approval,
+        values={"status": APPROVAL_CANCELLED, "decided_at": now or datetime.now(UTC)},
+    )
+    if not cancelled:
+        return False
+    await _publish_resolved(session, workspace_id=workspace_id, approval=approval)
+    return True
+
+
+async def _transition(
+    session: AsyncSession,
+    *,
+    approval: ToolApproval,
+    values: dict[str, Any],
+) -> bool:
+    """Переводит запрос подтверждения в новый статус атомарно.
+
+    Условный `UPDATE` меняет статус только из `pending`: параллельное решение,
+    отмена и истечение срока конкурируют за одну строку, и переход выигрывает
+    ровно один. Возврат — признак выполненного перехода: `False` означает, что
+    статус изменил другой участник.
+    """
+
+    result = await session.execute(
+        update(ToolApproval)
+        .where(ToolApproval.id == approval.id, ToolApproval.status == APPROVAL_PENDING)
+        .values(**values)
+        .execution_options(synchronize_session=False)
+    )
+    # Объект приводится в соответствие с базой: решение мог принять другой
+    # участник, и оно не переписывается.
+    await session.refresh(approval)
+    # Результат не-UPDATE считаем отсутствием перехода: решение отклоняется.
+    return isinstance(result, CursorResult) and result.rowcount > 0
+
+
+def _conflict(approval: ToolApproval) -> ConflictError:
+    """Отказ по решённому запросу: сообщение зависит от того, кто его закрыл."""
+
+    if approval.status == APPROVAL_EXPIRED:
+        return ConflictError("Срок ожидания подтверждения истёк")
+    return ConflictError("По запросу подтверждения уже принято решение")
 
 
 async def _expire(
@@ -336,16 +432,22 @@ async def _expire(
     workspace_id: uuid.UUID,
     approval: ToolApproval,
     now: datetime | None = None,
-) -> ToolApproval:
-    """Переводит запрос в `expired` и публикует событие аудита (D4)."""
+) -> bool:
+    """Переводит запрос в `expired` и публикует событие аудита (D4).
 
-    if approval.status != APPROVAL_PENDING:
-        return approval
-    approval.status = APPROVAL_EXPIRED
-    approval.decided_at = now or datetime.now(UTC)
-    await session.flush()
+    Переход атомарный: если решение человека уже принято, статус не меняется
+    и событие не публикуется.
+    """
+
+    expired = await _transition(
+        session,
+        approval=approval,
+        values={"status": APPROVAL_EXPIRED, "decided_at": now or datetime.now(UTC)},
+    )
+    if not expired:
+        return False
     await _publish_resolved(session, workspace_id=workspace_id, approval=approval)
-    return approval
+    return True
 
 
 async def _publish_resolved(

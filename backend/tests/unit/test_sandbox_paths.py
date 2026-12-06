@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from app.core.errors import NotFoundError
+from app.tools.sandbox import paths
 from app.tools.sandbox.paths import (
     MAX_READ_BYTES,
     MAX_WRITE_BYTES,
@@ -161,3 +162,81 @@ def test_list_directory_returns_entries(workspace: Path) -> None:
     entries = list_directory(workspace)
 
     assert [entry.name for entry in entries] == ["file.txt"]
+
+
+def test_symlink_swapped_after_check_does_not_escape(
+    monkeypatch: pytest.MonkeyPatch, workspace: Path, tmp_path: Path
+) -> None:
+    """Симлинк, подменённый между проверкой и чтением, не открывает файл вне копии."""
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("секрет", encoding="utf-8")
+    target = workspace / "file.txt"
+    original = paths.resolve_in_workspace
+
+    def swapped(root: Path, candidate: str | Path) -> Path:
+        resolved = original(root, candidate)
+        # Подмена после проверки пути: файл внутри копии становится ссылкой наружу.
+        target.unlink()
+        target.symlink_to(outside)
+        return resolved
+
+    monkeypatch.setattr(paths, "resolve_in_workspace", swapped)
+
+    with pytest.raises(PathOutsideWorkspaceError) as error:
+        read_text_file(workspace, "file.txt")
+
+    assert error.value.code == "path_outside_workspace"
+    assert outside.read_text(encoding="utf-8") == "секрет"
+
+
+def test_symlinked_directory_swapped_after_check_does_not_escape(
+    monkeypatch: pytest.MonkeyPatch, workspace: Path, tmp_path: Path
+) -> None:
+    """Каталог, подменённый на ссылку после проверки, не открывает файл вне копии."""
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("секрет", encoding="utf-8")
+    inner = workspace / "sub"
+    inner.mkdir()
+    original = paths.resolve_in_workspace
+
+    def swapped(root: Path, candidate: str | Path) -> Path:
+        resolved = original(root, candidate)
+        # Подмена после проверки: каталог внутри копии становится ссылкой наружу.
+        inner.rmdir()
+        inner.symlink_to(outside, target_is_directory=True)
+        return resolved
+
+    monkeypatch.setattr(paths, "resolve_in_workspace", swapped)
+
+    with pytest.raises(PathOutsideWorkspaceError) as error:
+        read_text_file(workspace, "sub/secret.txt")
+
+    assert error.value.code == "path_outside_workspace"
+
+
+def test_write_does_not_follow_symlink_swapped_after_check(
+    monkeypatch: pytest.MonkeyPatch, workspace: Path, tmp_path: Path
+) -> None:
+    """Запись не проходит по подменённой ссылке: файл вне копии не меняется."""
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("секрет", encoding="utf-8")
+    target = workspace / "file.txt"
+    original = paths.resolve_in_workspace
+
+    def swapped(root: Path, candidate: str | Path) -> Path:
+        resolved = original(root, candidate)
+        target.unlink()
+        target.symlink_to(outside)
+        return resolved
+
+    monkeypatch.setattr(paths, "resolve_in_workspace", swapped)
+
+    with pytest.raises(PathOutsideWorkspaceError) as error:
+        write_text_file(workspace, "file.txt", "подмена")
+
+    assert error.value.code == "path_outside_workspace"
+    assert outside.read_text(encoding="utf-8") == "секрет"

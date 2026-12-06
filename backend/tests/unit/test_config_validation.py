@@ -131,6 +131,8 @@ def test_phase_three_defaults_match_design() -> None:
     assert settings.sandbox_exec_timeout_seconds == 120
     assert settings.sandbox_output_max_bytes == 65536
     assert settings.sandbox_mcp_uid == 65534
+    assert settings.sandbox_uid is None
+    assert settings.sandbox_gid is None
     assert settings.sandbox_orphan_hours == 6
     assert settings.git_api_base_url == "https://api.github.com"
     assert settings.git_author_name == "berry-agent"
@@ -155,6 +157,64 @@ def test_production_rejects_local_repositories() -> None:
 
 def test_local_repositories_are_allowed_outside_production() -> None:
     validate_settings(Settings(environment="development", git_allow_local_repos=True))
+
+
+def test_production_rejects_private_provider_urls() -> None:
+    settings = Settings(
+        environment="production",
+        session_cookie_secure=True,
+        database_url=CUSTOM_DATABASE_URL,
+        master_key=MASTER_KEY,
+        agent_allow_private_provider_urls=True,
+    )
+
+    with pytest.raises(ConfigurationError, match="BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS"):
+        validate_settings(settings)
+
+
+def test_private_provider_urls_are_allowed_outside_production() -> None:
+    validate_settings(Settings(environment="development", agent_allow_private_provider_urls=True))
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"sandbox_uid": 0, "sandbox_gid": 1000},
+        {"sandbox_uid": 1000, "sandbox_gid": 0},
+    ],
+)
+def test_production_rejects_root_sandbox_identity(overrides: dict[str, int]) -> None:
+    settings = Settings(
+        environment="production",
+        session_cookie_secure=True,
+        database_url=CUSTOM_DATABASE_URL,
+        master_key=MASTER_KEY,
+        **overrides,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(ConfigurationError, match="не должны быть 0 в production"):
+        validate_settings(settings)
+
+
+def test_sandbox_identity_is_allowed_outside_production() -> None:
+    validate_settings(Settings(environment="development", sandbox_uid=0, sandbox_gid=0))
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"sandbox_uid": 1000}, {"sandbox_gid": 1000}],
+)
+def test_sandbox_identity_requires_both_settings(overrides: dict[str, int]) -> None:
+    """Задана только одна настройка — конфигурация отклоняется в любом окружении."""
+
+    settings = Settings(environment="development", **overrides)  # type: ignore[arg-type]
+
+    with pytest.raises(ConfigurationError, match="BERRY_SANDBOX_UID и BERRY_SANDBOX_GID"):
+        validate_settings(settings)
+
+
+def test_sandbox_identity_set_together_is_allowed() -> None:
+    validate_settings(Settings(environment="development", sandbox_uid=1000, sandbox_gid=1000))
 
 
 @pytest.mark.parametrize(

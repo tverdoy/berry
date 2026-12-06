@@ -138,6 +138,8 @@ def validate_settings(settings: Settings) -> None:
     Локальные репозитории в production запрещены: адрес репозитория задаёт пользователь,
     а чтение с хоста выполняет сервер. Приватные адреса провайдеров и MCP-серверов в
     production запрещены по той же причине, а uid кода агента в песочнице не может быть 0.
+    uid и gid кода агента в песочнице задаются вместе в любом окружении: заданная только
+    одна настройка оставила бы gid от владельца каталога песочниц.
     """
 
     if settings.master_key is not None:
@@ -146,6 +148,12 @@ def validate_settings(settings: Settings) -> None:
         from app.core.crypto import parse_master_key
 
         parse_master_key(settings.master_key)
+
+    if (settings.sandbox_uid is None) != (settings.sandbox_gid is None):
+        raise ConfigurationError(
+            "BERRY_SANDBOX_UID и BERRY_SANDBOX_GID задаются вместе: "
+            "задайте обе настройки или ни одну"
+        )
 
     if not settings.is_production:
         return
