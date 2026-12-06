@@ -337,7 +337,7 @@ POST   /api/workspaces/{workspace_id}/projects/{project_id}/mcp-servers/{id}/che
 | `approval_timeout` | истёк срок ожидания подтверждения (ход отказывает) |
 | `tool_failed` | тулз завершился ошибкой, код тулза не установлен |
 | `sandbox_exec_failed` | команда в песочнице вернула ненулевой код выхода |
-| `sandbox_unavailable` | песочница недоступна: нет драйвера или демон Docker не отвечает |
+| `sandbox_unavailable` | песочница недоступна: в образе воркера нет CLI `docker` или демон Docker не отвечает |
 | `sandbox_exec_timeout` | команда превысила предел времени |
 | `sandbox_channel_closed` | процесс песочницы (stdio-сервер MCP) завершился |
 | `path_outside_workspace` | путь ведёт за пределы рабочей копии |
@@ -381,9 +381,8 @@ POST   /api/workspaces/{workspace_id}/projects/{project_id}/mcp-servers/{id}/che
   Песочница и транспорты MCP закрываются в любом исходе хода. Сборка не поднимается для
   завершённого или отменённого хода — такой ход исполняется с пустым реестром тулзов, и
   неожиданный вызов тулза завершает ход отказом `unexpected_tool_call`.
-- На момент написания документа сквозной ход с файловым тулзом, командой, git-тулзом и
-  саб-агентом на фиктивном драйвере песочницы ещё не покрыт интеграционным тестом
-  (задача 8.1).
+- Сквозной ход с файловым тулзом, командой, git-тулзом и саб-агентом на фиктивном драйвере
+  песочницы покрыт интеграционным тестом `tests/integration/test_tools_wiring.py`.
 - Слот пула ходов занят, пока агент ждёт подтверждения: срок ожидания ограничен и не
   превышает дедлайн хода, но отдельный пул для ожидающих ходов вынесен в Phase 8.
 - Доступ воркера к сокету Docker равносилен root на хосте: воркер не исполняет код
@@ -409,8 +408,9 @@ cd frontend && pnpm dev       # интерфейс на http://localhost:5173
 
 Нужны настройки: `BERRY_MASTER_KEY` (32 байта в hex или base64) — без него API не создаёт
 провайдеров; `BERRY_SANDBOX_ROOT` — каталог рабочих копий песочницы; доступ воркера к
-сокету Docker. Для локального репозитория — `BERRY_GIT_ALLOW_LOCAL_REPOS=true` (в
-production запрещена). Полный список — в `docs/DEVELOPMENT.md`.
+сокету Docker и CLI `docker` в его образе. Для локального репозитория —
+`BERRY_GIT_ALLOW_LOCAL_REPOS=true` (в production запрещена). Полный список — в
+`docs/DEVELOPMENT.md`.
 
 Шаг 1. Провайдер и модель. Создайте провайдера типа `openai_compatible` с адресом
 фиктивного провайдера `http://fake-provider:8001/v1`, добавьте модель с ценами и
@@ -477,12 +477,12 @@ curl -s -b cookies.txt \
   localhost:8000/api/workspaces/$WS/projects/$PROJECT/pull-requests
 ```
 
-Ожидаемый результат: в вызовах есть `fs_write` со статусом `succeeded`, `shell_exec`
-со `pending_approval` и решённым подтверждением, `git_commit` и `git_open_pr` со
-статусом `succeeded`; в списке PR — ветка `agent/<session8>/<turn8>` и адрес PR; в журнале
-событий — `tool.call_started`, `tool.approval_requested`, `tool.approval_approved`,
-`git.pull_request_opened`.
+Ожидаемый результат: пока ждёт решения, `shell_exec` в статусе `pending_approval`; после
+подтверждения — `succeeded`, как и `fs_write`, `git_commit` и `git_open_pr`; в списке PR —
+ветка `agent/<session8>/<turn8>` и адрес PR; в журнале событий — `tool.call_started`,
+`tool.approval_requested`, `tool.approval_approved`, `git.pull_request_opened`.
 
-Проверка сценария на чистой установке — отдельный прогон e2e (задача 8.5): на момент
-написания документа он ещё не выполнялся, поэтому шаги 4–7 описаны по коду, маршрутам
-API и событиям, а не по факту прогона.
+Сценарий проверяется e2e-прогоном `frontend/e2e/tools.spec.ts` (задачи 8.4 и 8.5): владелец
+настраивает репозиторий и MCP-сервер, подтверждает опасные вызовы и открывает pull request,
+а участник видит настройки только для чтения. Шаги 4–7 выполняются через интерфейс и API;
+прогон подтверждён на чистой установке.
