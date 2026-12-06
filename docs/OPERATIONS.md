@@ -159,8 +159,12 @@ curl -s -b cookies.txt localhost:8000/api/diagnostics/<correlation_id>
   `agent` — в ограниченном пуле задач asyncio по `BERRY_AGENT_MAX_CONCURRENT_TURNS` (4).
   У каждого хода свой lease и heartbeat, поэтому долгий вызов модели не задерживает ни
   другие ходы, ни проекции и удержание.
-- Периодические задачи: `projection.catch_up` (каждые 5 с), `event_log.apply_retention`
-  и `agent.cleanup_stream` (раз в час).
+- Периодические задачи: `projection.catch_up` (каждые 5 с), `event_log.apply_retention`,
+  `agent.cleanup_stream` и `sandbox.cleanup` (раз в час).
+- `sandbox.cleanup` убирает песочницы, оставшиеся после падения воркера: контейнеры с меткой
+  `berry.sandbox=true` и рабочие копии записей, чей ход завершён или старше
+  `BERRY_SANDBOX_ORPHAN_HOURS` (6 ч); открытые вызовы тулзов и запросы approval таких ходов
+  переводятся в `cancelled`, ветка песочницы остаётся в зеркале репозитория.
 - Падение воркера: просроченный lease освобождает задачу для повторного взятия, события не
   теряются; проекции догоняют журнал. Ход, который исполнял упавший воркер, переходит в
   `failed` с кодом `worker_interrupted`, а уже полученный текст сохраняется как частичный
@@ -290,6 +294,7 @@ cd backend && uv run python scripts/load_event_log.py
 |---|---|
 | `/health/ready` = 503 | `checks.database` (БД недоступна) или `checks.migrations` (отстала схема: `make migrate`) |
 | Проекции отстают | `background_jobs_total{type="projection.catch_up"}`, логи воркера, `projection_checkpoints` |
+| Песочницы не убираются | `background_jobs_total{type="sandbox.cleanup"}`, лог `sandbox.cleanup_job`, доступ воркера к Docker и каталогу песочниц |
 | Много `identity.login_blocked` | перебор паролей: проверить источник, при необходимости усилить rate limit |
 | Ошибки 5xx | `http_errors_total`, логи по `correlation_id`, `/api/diagnostics/<correlation_id>` |
 | Очередь растёт | `background_jobs_total{result="retry"}`, `last_error` в `jobs`, состояние воркера |
