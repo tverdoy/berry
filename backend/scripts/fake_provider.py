@@ -27,6 +27,12 @@
 | `[chunks:<n>]` | число фрагментов потока |
 | `[cached:<n>]` | кэшированные токены в usage |
 
+Сценарий вызовов тулзов задаётся блоками `<tool>имя {json}</tool>` в последнем
+сообщении пользователя: провайдер отдаёт вызовы по порядку блоков, а следующий вызов
+выбирается по числу уже полученных результатов тулзов (сообщения роли `tool` в запросе).
+Когда блоки кончились, провайдер отвечает текстом. Сценарий приоритетнее модели
+`fake-tool-call` и метки `[tool-call]`.
+
 Ключ авторизации задаётся `--api-key` (по умолчанию `fake-key`): без него сервер отвечает 401.
 """
 
@@ -98,6 +104,24 @@ TOOL_CALL: dict[str, Any] = {
         "arguments": json.dumps({"q": "berry"}, ensure_ascii=False),
     },
 }
+
+# Блок сценария вызова тулза: <tool>имя {json}</tool>.
+_TOOL_BLOCK = re.compile(r"<tool>(?P<body>.*?)</tool>", re.DOTALL)
+_TOOL_BODY = re.compile(r"^(?P<name>[^\s{}]+)\s*(?P<arguments>\{.*\})$", re.DOTALL)
+
+# Префикс идентификатора вызова сценария: по нему считаются полученные результаты.
+_SCENARIO_CALL_PREFIX = "call_fake_tool_"
+
+# Блок сценария вместе с соседним пробелом: текст вокруг блока не слипается.
+_TOOL_BLOCK_WITH_SPACE = re.compile(r"[ \t]*<tool>.*?</tool>[ \t]*", re.DOTALL)
+
+
+@dataclass(frozen=True, slots=True)
+class ToolSpec:
+    """Вызов тулза из сценария: имя и аргументы."""
+
+    name: str
+    arguments: dict[str, Any]
 
 
 @dataclass(slots=True)
@@ -175,9 +199,79 @@ def served_model(model: str) -> str:
 
 
 def clean_text(text: str) -> str:
-    """Текст сообщения без управляющих меток."""
+    """Текст сообщения без управляющих меток и блоков сценария тулзов."""
 
-    return _MARKER.sub("", text).strip()
+    return _MARKER.sub("", _strip_tool_blocks(text)).strip()
+
+
+def _strip_tool_blocks(text: str) -> str:
+    """Убирает блоки `<tool>...</tool>` вместе с прилегающим пробелом."""
+
+    return _TOOL_BLOCK_WITH_SPACE.sub("", text)
+
+
+def parse_tool_scenario(text: str) -> tuple[ToolSpec, ...]:
+    """Разбирает блоки `<tool>имя {json}</tool>` в порядке следования.
+
+    Блок с неверным JSON или с аргументами не-объектом пропускается: сценарий
+    должен оставаться детерминированным, а не падать на мусорном тексте.
+    """
+
+    calls: list[ToolSpec] = []
+    for match in _TOOL_BLOCK.finditer(text):
+        body = _TOOL_BODY.match(match.group("body").strip())
+        if body is None:
+            continue
+        try:
+            arguments = json.loads(body.group("arguments"))
+        except ValueError:
+            continue
+        if not isinstance(arguments, dict):
+            continue
+        calls.append(ToolSpec(name=body.group("name"), arguments=arguments))
+    return tuple(calls)
+
+
+def select_tool_call(scenario: tuple[ToolSpec, ...], received: int) -> ToolSpec | None:
+    """Следующий вызов сценария по числу уже полученных результатов тулзов.
+
+    `None` — блоки кончились, модель отвечает текстом.
+    """
+
+    if 0 <= received < len(scenario):
+        return scenario[received]
+    return None
+
+
+def count_tool_results(messages: list[Any], *, after: int) -> int:
+    """Число уже полученных результатов тулзов.
+
+    Результат приходит сообщением роли `tool` — так их отдаёт адаптер
+    `openai_compatible`. Учитываются только результаты после последнего сообщения
+    пользователя (`after` — его индекс): результаты прошлых ходов к текущему
+    сценарию не относятся.
+    """
+
+    return sum(
+        1 for item in messages[after + 1 :] if isinstance(item, dict) and item.get("role") == "tool"
+    )
+
+
+def build_tool_call(spec: ToolSpec, position: int) -> dict[str, Any]:
+    """Вызов тулза в формате OpenAI: идентификатор, имя и JSON-аргументы.
+
+    Идентификатор счётный: он совпадает с номером блока сценария и не повторяется
+    между вызовами одной переписки.
+    """
+
+    return {
+        "id": f"{_SCENARIO_CALL_PREFIX}{position + 1}",
+        "type": "function",
+        "function": {
+            "name": spec.name,
+            "arguments": json.dumps(spec.arguments, ensure_ascii=False),
+        },
+    }
 
 
 def build_text(text: str) -> str:
@@ -206,6 +300,24 @@ def _last_user_text(messages: list[Any]) -> str:
         if isinstance(item, dict) and item.get("role") == "user":
             return str(item.get("content") or "")
     return ""
+
+
+def _scenario_source(messages: list[Any]) -> tuple[int, str]:
+    """Сообщение пользователя со сценарием вызовов тулзов и его индекс.
+
+    Берётся последнее сообщение роли `user` с блоками `<tool>...</tool>`: сценарий
+    задаётся исходным сообщением, а результаты тулзов приходят отдельными
+    сообщениями роли `tool` (D2). Если блоков нет — пустой сценарий.
+    """
+
+    for index in range(len(messages) - 1, -1, -1):
+        item = messages[index]
+        if not isinstance(item, dict) or item.get("role") != "user":
+            continue
+        text = str(item.get("content") or "")
+        if _TOOL_BLOCK.search(text):
+            return index, text
+    return -1, ""
 
 
 def build_usage(messages: list[Any], text: str, cached_tokens: int) -> dict[str, Any]:
@@ -255,16 +367,18 @@ def _usage_chunk(
     }
 
 
-def _completion(model: str, text: str, usage: dict[str, Any], *, tool_call: bool) -> dict[str, Any]:
+def _completion(
+    model: str, text: str, usage: dict[str, Any], *, tool_call: dict[str, Any] | None
+) -> dict[str, Any]:
     """Ответ обычного вызова без потока."""
 
     message: dict[str, Any] = {"role": "assistant", "content": text or None}
     finish_reason = "stop"
-    if tool_call:
+    if tool_call is not None:
         message = {
             "role": "assistant",
             "content": None,
-            "tool_calls": [{**TOOL_CALL, "index": 0}],
+            "tool_calls": [{**tool_call, "index": 0}],
         }
         finish_reason = "tool_calls"
     return {
@@ -358,18 +472,34 @@ def create_app(
             status, code = FAILURES[behavior.failure]
             return _error(status, code, FAILURE_MESSAGES[behavior.failure])
 
-        text = "" if behavior.tool_call else build_text(last_user)
+        # Сценарий вызовов тулзов: блоки в сообщении пользователя.
+        scenario_index, scenario_text = _scenario_source(items)
+        scenario = parse_tool_scenario(scenario_text)
+        call: dict[str, Any] | None = None
+        if scenario:
+            received = count_tool_results(items, after=scenario_index)
+            spec = select_tool_call(scenario, received)
+            if spec is not None:
+                call = build_tool_call(spec, received)
+        elif behavior.tool_call:
+            call = dict(TOOL_CALL)
+
+        text = "" if call is not None else build_text(last_user)
         usage = build_usage(items, text, behavior.cached_tokens)
         if not stream:
-            return JSONResponse(_completion(reported, text, usage, tool_call=behavior.tool_call))
+            return JSONResponse(_completion(reported, text, usage, tool_call=call))
         return StreamingResponse(
-            _stream(reported, text, usage, behavior),
+            _stream(reported, text, usage, behavior, call),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
     async def _stream(
-        model: str, text: str, usage: dict[str, Any], behavior: Behavior
+        model: str,
+        text: str,
+        usage: dict[str, Any],
+        behavior: Behavior,
+        call: dict[str, Any] | None = None,
     ) -> AsyncIterator[str]:
         """Кадры потока: фрагменты текста, итог, usage и завершающий `[DONE]`."""
 
@@ -378,13 +508,13 @@ def create_app(
         if behavior.protocol_break:
             yield "data: {это не JSON}\n\n"
             return
-        if behavior.tool_call:
+        if call is not None:
             yield _frame(
                 _chunk(
                     completion_id,
                     created,
                     model,
-                    delta={"tool_calls": [{**TOOL_CALL, "index": 0}]},
+                    delta={"tool_calls": [{**call, "index": 0}]},
                 )
             )
             yield _frame(_chunk(completion_id, created, model, finish_reason="tool_calls"))

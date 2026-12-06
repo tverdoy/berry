@@ -83,6 +83,18 @@ jobs:
         run: uv run pytest tests/unit
       - name: Integration-тесты
         run: uv run pytest tests/integration
+      - name: Тест песочницы на Docker
+        # Файл теста появляется вместе с драйвером песочницы; до этого шаг не падает.
+        run: |
+          if [ -f tests/integration/test_sandbox_docker.py ]; then
+            uv run pytest tests/integration/test_sandbox_docker.py
+          else
+            echo "Тест песочницы на Docker ещё не добавлен"
+          fi
+        env:
+          # Песочница проверяется на настоящем Docker: образ из CI (D18).
+          BERRY_TEST_DOCKER: "1"
+          BERRY_SANDBOX_IMAGE: alpine:3.20
       - name: Eval-набор на фиктивном провайдере
         run: |
           export BERRY_MASTER_KEY="$(uv run python -c 'import os; print(os.urandom(32).hex())')"
@@ -144,6 +156,15 @@ jobs:
       # Сценарии агента работают на фиктивном провайдере на хосте: адрес loopback по HTTP.
       BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS: "true"
       BERRY_E2E_FAKE_PROVIDER_URL: http://127.0.0.1:8001/v1
+      # Фиктивный git-хост: e2e открывает PR без внешнего GitHub (D7).
+      BERRY_E2E_FAKE_GIT_HOST_URL: http://127.0.0.1:8002
+      BERRY_GIT_API_BASE_URL: http://127.0.0.1:8002
+      # Локальный репозиторий e2e-сценария: вне production он разрешён (D6).
+      BERRY_GIT_ALLOW_LOCAL_REPOS: "true"
+      # Песочница e2e: образ из CI и каталог рабочих копий (D18).
+      BERRY_SANDBOX_IMAGE: alpine:3.20
+      BERRY_SANDBOX_ROOT: /tmp/berry-sandbox
+      BERRY_SANDBOX_HOST_ROOT: /tmp/berry-sandbox
     steps:
       - uses: actions/checkout@v4
       - name: Установить uv
@@ -179,6 +200,20 @@ jobs:
           done
           echo "Фиктивный провайдер не ответил"
           cat /tmp/fake-provider.log
+          exit 1
+        working-directory: backend
+      - name: Запустить фиктивный git-хост
+        run: |
+          nohup uv run python -m scripts.fake_git_host --host 127.0.0.1 --port 8002 > /tmp/fake-git-host.log 2>&1 &
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8002/health > /dev/null; then
+              echo "Фиктивный git-хост готов"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Фиктивный git-хост не ответил"
+          cat /tmp/fake-git-host.log
           exit 1
         working-directory: backend
       - name: Дождаться readiness
@@ -218,4 +253,5 @@ jobs:
           cat /tmp/api.log
           cat /tmp/worker.log
           cat /tmp/fake-provider.log
+          cat /tmp/fake-git-host.log
 
