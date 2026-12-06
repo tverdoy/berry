@@ -20,6 +20,7 @@ from app.agent.models import (
 from app.events.models import Event
 from app.identity.models import Project, User, Workspace
 from app.office.events import APPROVAL_APPROVED as EVENT_APPROVAL_APPROVED
+from app.office.models import Approval
 from app.tools.contracts import (
     APPROVAL_APPROVED,
     APPROVAL_PENDING,
@@ -30,7 +31,7 @@ from app.tools.contracts import (
     ToolSpec,
 )
 from app.tools.events import TOOL_POLICY_UPDATED
-from app.tools.models import AgentToolCall, ProjectToolPolicy, ToolApproval
+from app.tools.models import AgentToolCall, ProjectToolPolicy
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -68,7 +69,7 @@ async def _create_approval(
     *,
     workspace_id: uuid.UUID,
     project_id: uuid.UUID,
-) -> ToolApproval:
+) -> Approval:
     """Запрос подтверждения по вызову тулза: его решает человек (D4)."""
 
     agent_session = AgentSession(
@@ -96,7 +97,7 @@ async def _create_approval(
     )
     db_session.add(call)
     await db_session.flush()
-    approval = ToolApproval(
+    approval = Approval(
         session_id=agent_session.id,
         turn_id=turn.id,
         tool_call_id=call.id,
@@ -110,8 +111,10 @@ async def _create_approval(
     return approval
 
 
-def _approvals_url(team: Team, project_id: str) -> str:
-    return f"/api/workspaces/{team.workspace_id}/projects/{project_id}/approvals"
+def _approvals_url() -> str:
+    """Общая очередь подтверждений: путь без префикса workspace (D13)."""
+
+    return "/api/approvals"
 
 
 async def test_owner_lists_pending_approvals(
@@ -125,7 +128,7 @@ async def test_owner_lists_pending_approvals(
         db_session, workspace_id=team.workspace_id, project_id=uuid.UUID(project_id)
     )
 
-    response = await team.owner.client.get(_approvals_url(team, project_id))
+    response = await team.owner.client.get(_approvals_url())
 
     assert response.status_code == 200, response.text
     approvals = response.json()["approvals"]
@@ -146,7 +149,7 @@ async def test_member_reads_approvals(
         db_session, workspace_id=team.workspace_id, project_id=uuid.UUID(project_id)
     )
 
-    response = await team.by_role("member").client.get(_approvals_url(team, project_id))
+    response = await team.by_role("member").client.get(_approvals_url())
 
     assert response.status_code == 200, response.text
 
@@ -157,9 +160,8 @@ async def test_unknown_status_filter_is_rejected(
     """Неизвестный статус фильтра отвечает 400."""
 
     team = await create_team(client_factory, roles=())
-    project_id = await _create_project(team)
 
-    response = await team.owner.client.get(f"{_approvals_url(team, project_id)}?status=unknown")
+    response = await team.owner.client.get(f"{_approvals_url()}?status=unknown")
 
     assert response.status_code == 400, response.text
     assert response.json()["error"]["code"] == "validation_error"
@@ -177,8 +179,8 @@ async def test_owner_approves_request(
     )
 
     response = await team.owner.client.post(
-        f"{_approvals_url(team, project_id)}/{approval.id}/approve",
-        json={"comment": "можно"},
+        f"{_approvals_url()}/{approval.id}/decide",
+        json={"decision": "approve", "comment": "можно"},
         headers=csrf_headers(team.owner.csrf),
     )
 
@@ -207,14 +209,14 @@ async def test_second_decision_conflicts(
     approval = await _create_approval(
         db_session, workspace_id=team.workspace_id, project_id=uuid.UUID(project_id)
     )
-    url = f"{_approvals_url(team, project_id)}/{approval.id}/approve"
+    url = f"{_approvals_url()}/{approval.id}/decide"
     first = await team.owner.client.post(
-        url, json={"comment": "можно"}, headers=csrf_headers(team.owner.csrf)
+        url, json={"decision": "approve", "comment": "можно"}, headers=csrf_headers(team.owner.csrf)
     )
     assert first.status_code == 200, first.text
 
     second = await team.owner.client.post(
-        url, json={"comment": "ещё раз"}, headers=csrf_headers(team.owner.csrf)
+        url, json={"decision": "deny", "comment": "ещё раз"}, headers=csrf_headers(team.owner.csrf)
     )
 
     assert second.status_code == 409, second.text
@@ -234,8 +236,8 @@ async def test_member_cannot_decide(
     member: Member = team.by_role("member")
 
     response = await member.client.post(
-        f"{_approvals_url(team, project_id)}/{approval.id}/approve",
-        json={},
+        f"{_approvals_url()}/{approval.id}/decide",
+        json={"decision": "approve"},
         headers=csrf_headers(member.csrf),
     )
 
@@ -249,7 +251,6 @@ async def test_foreign_approval_is_not_found(
     """Запрос чужого workspace не раскрывается: ответ 404 (D14)."""
 
     team = await create_team(client_factory, roles=())
-    project_id = await _create_project(team)
     stranger = User(username="stranger", password_hash="hash")
     db_session.add(stranger)
     await db_session.flush()
@@ -264,8 +265,8 @@ async def test_foreign_approval_is_not_found(
     )
 
     response = await team.owner.client.post(
-        f"{_approvals_url(team, project_id)}/{approval.id}/approve",
-        json={},
+        f"{_approvals_url()}/{approval.id}/decide",
+        json={"decision": "approve"},
         headers=csrf_headers(team.owner.csrf),
     )
 
@@ -284,7 +285,7 @@ async def test_decision_requires_csrf(
     )
 
     response = await team.owner.client.post(
-        f"{_approvals_url(team, project_id)}/{approval.id}/approve", json={}
+        f"{_approvals_url()}/{approval.id}/decide", json={"decision": "approve"}
     )
 
     assert response.status_code == 403, response.text

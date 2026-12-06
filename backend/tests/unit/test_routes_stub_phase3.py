@@ -4,6 +4,10 @@
 Ответ 501 проверялся, пока маршруты были заглушками; реализованные маршруты
 проверяются своими тестами (tests/integration/test_tools_routes.py,
 tests/integration/test_mcp_servers_api.py и другие).
+
+Подтверждения Phase 3 перешли в общую очередь офиса (D13): маршруты
+`GET /api/approvals` и `POST /api/approvals/{approval_id}/decide` живут без префикса
+workspace и проверяются отдельно.
 """
 
 from __future__ import annotations
@@ -27,9 +31,6 @@ PROJECT_PREFIX = "/api/workspaces/{workspace_id}/projects/{project_id}"
 EXPECTED_ROUTES: dict[str, set[str]] = {
     f"{PROJECT_PREFIX}/tools": {"GET"},
     f"{PROJECT_PREFIX}/tools/{{tool_name}}": {"PUT"},
-    f"{PROJECT_PREFIX}/approvals": {"GET"},
-    f"{PROJECT_PREFIX}/approvals/{{id}}/approve": {"POST"},
-    f"{PROJECT_PREFIX}/approvals/{{id}}/deny": {"POST"},
     f"{PROJECT_PREFIX}/repository": {"GET", "PUT", "DELETE"},
     f"{PROJECT_PREFIX}/mcp-servers": {"GET", "POST"},
     f"{PROJECT_PREFIX}/mcp-servers/{{id}}": {"PATCH", "DELETE"},
@@ -37,6 +38,12 @@ EXPECTED_ROUTES: dict[str, set[str]] = {
     f"{PROJECT_PREFIX}/agent-sessions/{{session_id}}/tool-calls": {"GET"},
     f"{PROJECT_PREFIX}/agent-sessions/{{session_id}}/sandbox": {"GET"},
     f"{PROJECT_PREFIX}/pull-requests": {"GET"},
+}
+
+# Общая очередь подтверждений офиса (D13): путь -> методы.
+OFFICE_ROUTES: dict[str, set[str]] = {
+    "/api/approvals": {"GET"},
+    "/api/approvals/{approval_id}/decide": {"POST"},
 }
 
 # Области токена владельца: заглушки проверяют право через policy-слой перед ответом 501.
@@ -90,6 +97,21 @@ def test_phase_three_routes_have_no_extra_paths() -> None:
     }
 
     assert phase_three == set(EXPECTED_ROUTES)
+
+
+def test_office_approval_routes_match_design_schema() -> None:
+    """Общая очередь подтверждений: путь и методы из design.md (D13)."""
+
+    routes = _routes_by_path()
+
+    for path, methods in OFFICE_ROUTES.items():
+        assert path in routes, path
+        assert methods <= routes[path], (path, routes[path])
+
+    project_approvals = {
+        path for path in routes if path.startswith(PROJECT_PREFIX) and "approvals" in path
+    }
+    assert project_approvals == set()
 
 
 @dataclass(frozen=True, slots=True)

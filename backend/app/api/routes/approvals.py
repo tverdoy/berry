@@ -1,8 +1,17 @@
-"""Маршруты запросов подтверждения опасных вызовов тулзов (D4, D14).
+"""Маршруты общей очереди подтверждений: список и решение (D6, D13).
 
-Обработчики тонкие: право проверяется через policy-слой, решение принимает сервис
-approval, а ответ собирается из доменного объекта. Решение по чужому workspace не
-раскрывает существование запроса: отвечает 404.
+Подтверждение — единая сущность с видами `tool_call` и `task_acceptance`. Очередь
+общая для workspace участника: `GET /approvals` отдаёт подтверждения с фильтрами по
+статусу, виду и проекту, а `POST /approvals/{approval_id}/decide` принимает решение
+по подтверждению любого вида.
+
+Обработчики тонкие: право проверяет policy-слой (`authorize`) до доменной операции,
+решение принимает сервис подтверждений (`app.office.approvals`), изменяющий запрос
+требует CSRF, а транзакция коммитится до ответа клиенту.
+
+Пути заданы без префикса workspace: workspace и проект подтверждения берутся из его
+сессии. Подтверждение чужого workspace не раскрывается: policy-слой отвечает 404,
+недостаточная роль или область токена — 403 с событием отказа.
 """
 
 from __future__ import annotations
@@ -11,7 +20,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,188 +30,211 @@ from app.api.deps import get_actor, require_csrf
 from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
 from app.core.errors import NotFoundError, ValidationError
+from app.identity.models import Membership, Project
 from app.identity.policy import Action, ActorContext, authorize
-from app.tools.approvals import DECISION_APPROVE, DECISION_DENY, decide_approval
-from app.tools.contracts import APPROVAL_STATUSES
-from app.tools.models import ToolApproval
+from app.office.approvals import DECISIONS, decide_approval
+from app.office.contracts import APPROVAL_KINDS, APPROVAL_STATUSES
+from app.office.models import Approval
 
-router = APIRouter(
-    route_class=TransactionalRoute,
-    prefix="/workspaces/{workspace_id}/projects/{project_id}",
-    tags=["approvals"],
-)
+router = APIRouter(route_class=TransactionalRoute, tags=["office"])
 
-# Фильтр без статуса: все запросы проекта.
+# Фильтр без статуса: все подтверждения workspace.
 STATUS_ALL = "all"
+# Статус очереди по умолчанию: ожидающие решения человека.
+DEFAULT_STATUS = "pending"
+# Размер страницы очереди по умолчанию и максимум.
+DEFAULT_LIMIT = 50
+MAX_LIMIT = 200
 
 
-class ApprovalItem(BaseModel):
-    """Запрос подтверждения опасного вызова тулза."""
+class ApprovalQueueItem(BaseModel):
+    """Подтверждение в общей очереди: поля вида зависят от `kind` (D6, D13)."""
 
     id: uuid.UUID
-    session_id: uuid.UUID
-    turn_id: uuid.UUID
-    tool_call_id: uuid.UUID
-    tool_name: str
-    arguments: dict[str, Any]
+    kind: str
     status: str
+    tool_name: str | None
+    summary: str | None
+    task_id: uuid.UUID | None
+    step_id: uuid.UUID | None
     requested_at: datetime
     expires_at: datetime
-    decided_at: datetime | None = None
-    decided_by: uuid.UUID | None = None
-    comment: str | None = None
+    decided_at: datetime | None
+    decided_by: uuid.UUID | None
+    comment: str | None
+    project_id: uuid.UUID
+    session_id: uuid.UUID
+    turn_id: uuid.UUID
+    tool_call_id: uuid.UUID | None
+    arguments: dict[str, Any] | None
 
 
 class ApprovalListResponse(BaseModel):
-    approvals: list[ApprovalItem]
+    """Очередь подтверждений участника."""
+
+    approvals: list[ApprovalQueueItem]
 
 
 class ApprovalDecisionRequest(BaseModel):
+    """Решение человека по подтверждению: `approve` или `deny`."""
+
+    decision: str
     comment: str | None = Field(default=None, max_length=1000)
 
 
-def _approval_item(approval: ToolApproval) -> ApprovalItem:
-    return ApprovalItem(
+def _queue_item(approval: Approval, *, project_id: uuid.UUID) -> ApprovalQueueItem:
+    """Подтверждение в ответе API: поля вида зависят от `kind` (D6)."""
+
+    return ApprovalQueueItem(
         id=approval.id,
-        session_id=approval.session_id,
-        turn_id=approval.turn_id,
-        tool_call_id=approval.tool_call_id,
-        tool_name=approval.tool_name,
-        arguments=approval.arguments,
+        kind=approval.kind,
         status=approval.status,
+        tool_name=approval.tool_name,
+        summary=approval.summary,
+        task_id=approval.task_id,
+        step_id=approval.step_id,
         requested_at=approval.requested_at,
         expires_at=approval.expires_at,
         decided_at=approval.decided_at,
         decided_by=approval.decided_by,
         comment=approval.comment,
+        project_id=project_id,
+        session_id=approval.session_id,
+        turn_id=approval.turn_id,
+        tool_call_id=approval.tool_call_id,
+        arguments=approval.arguments,
     )
 
 
-async def _find_approval(
-    session: AsyncSession,
-    *,
-    workspace_id: uuid.UUID,
-    project_id: uuid.UUID,
-    approval_id: uuid.UUID,
-) -> ToolApproval:
-    """Ищет запрос подтверждения в проекте: чужой проект даёт 404."""
+async def _member_workspace_ids(session: AsyncSession, *, user_id: uuid.UUID) -> list[uuid.UUID]:
+    """Workspace участника: очередь подтверждений общая для всех его workspace (D13)."""
 
     result = await session.execute(
-        select(ToolApproval)
-        .join(AgentSession, AgentSession.id == ToolApproval.session_id)
-        .where(
-            ToolApproval.id == approval_id,
-            AgentSession.workspace_id == workspace_id,
-            AgentSession.project_id == project_id,
-        )
+        select(Membership.workspace_id)
+        .where(Membership.user_id == user_id)
+        .order_by(Membership.workspace_id)
     )
-    approval = result.scalar_one_or_none()
+    return list(result.scalars().all())
+
+
+async def _authorized_workspace_ids(
+    session: AsyncSession, actor: ActorContext, action: Action
+) -> list[uuid.UUID]:
+    """Workspace участника, в которых действие разрешено.
+
+    Право проверяется до выборки: участник без членства не видит чужих workspace (404),
+    а недостаточная роль или область токена дают 403 с событием отказа.
+    """
+
+    workspace_ids = await _member_workspace_ids(session, user_id=actor.user_id)
+    if not workspace_ids:
+        raise NotFoundError("Workspace не найден")
+    for workspace_id in workspace_ids:
+        await authorize(session, actor, action, workspace_id=workspace_id)
+    return workspace_ids
+
+
+async def _approval_and_session(
+    session: AsyncSession, *, approval_id: uuid.UUID
+) -> tuple[Approval, AgentSession]:
+    """Подтверждение с его сессией: workspace и проект нужны policy-слою.
+
+    Права на подтверждение ещё нет, поэтому ищем его по идентификатору: чужое
+    подтверждение не раскрывается, policy-слой отвечает 404, когда участник не состоит
+    в workspace сессии или не имеет доступа к её проекту.
+    """
+
+    approval = await session.get(Approval, approval_id)
     if approval is None:
         raise NotFoundError("Запрос подтверждения не найден")
-    return approval
+    agent_session = await session.get(AgentSession, approval.session_id)
+    if agent_session is None:
+        raise NotFoundError("Запрос подтверждения не найден")
+    return approval, agent_session
 
 
 @router.get("/approvals", response_model=ApprovalListResponse)
 async def list_approvals_endpoint(
-    workspace_id: uuid.UUID,
-    project_id: uuid.UUID,
-    status: str = Query(default="pending", max_length=32),
-    limit: int = Query(default=50, ge=1, le=200),
+    status: str = Query(default=DEFAULT_STATUS, max_length=32),
+    kind: str | None = Query(default=None, max_length=32),
+    project_id: uuid.UUID | None = Query(default=None),
+    limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
     actor: ActorContext = Depends(get_actor),
     session: AsyncSession = Depends(get_db_session),
 ) -> ApprovalListResponse:
-    """Запросы подтверждения проекта с фильтром по статусу."""
+    """Очередь подтверждений участника: фильтры по статусу, виду и проекту.
 
-    await authorize(
-        session, actor, Action.APPROVAL_READ, workspace_id=workspace_id, project_id=project_id
-    )
+    Без проекта очередь общая для всех workspace участника, с проектом — только
+    подтверждения этого проекта. Недопустимый статус или вид — 400, чужой проект — 404.
+    """
+
     if status != STATUS_ALL and status not in APPROVAL_STATUSES:
         raise ValidationError(f"Недопустимый статус запроса подтверждения: {status}")
-    stmt = (
-        select(ToolApproval)
-        .join(AgentSession, AgentSession.id == ToolApproval.session_id)
-        .where(
-            AgentSession.workspace_id == workspace_id,
+    if kind is not None and kind not in APPROVAL_KINDS:
+        raise ValidationError(f"Недопустимый вид подтверждения: {kind}")
+
+    stmt = select(Approval, AgentSession.project_id).join(
+        AgentSession, AgentSession.id == Approval.session_id
+    )
+    if project_id is not None:
+        project = await session.get(Project, project_id)
+        if project is None:
+            raise NotFoundError("Проект не найден")
+        await authorize(
+            session,
+            actor,
+            Action.APPROVAL_READ,
+            workspace_id=project.workspace_id,
+            project_id=project_id,
+        )
+        stmt = stmt.where(
+            AgentSession.workspace_id == project.workspace_id,
             AgentSession.project_id == project_id,
         )
-    )
+    else:
+        workspace_ids = await _authorized_workspace_ids(session, actor, Action.APPROVAL_READ)
+        stmt = stmt.where(AgentSession.workspace_id.in_(workspace_ids))
     if status != STATUS_ALL:
-        stmt = stmt.where(ToolApproval.status == status)
-    result = await session.execute(stmt.order_by(ToolApproval.requested_at).limit(limit))
-    return ApprovalListResponse(approvals=[_approval_item(item) for item in result.scalars().all()])
+        stmt = stmt.where(Approval.status == status)
+    if kind is not None:
+        stmt = stmt.where(Approval.kind == kind)
+    result = await session.execute(stmt.order_by(Approval.requested_at).limit(limit))
+    rows = result.all()
+    return ApprovalListResponse(
+        approvals=[_queue_item(approval, project_id=project) for approval, project in rows]
+    )
 
 
-async def _decide(
-    session: AsyncSession,
-    *,
-    workspace_id: uuid.UUID,
-    project_id: uuid.UUID,
+@router.post("/approvals/{approval_id}/decide", response_model=ApprovalQueueItem)
+async def decide_approval_endpoint(
     approval_id: uuid.UUID,
-    decision: str,
-    decided_by: uuid.UUID,
-    comment: str | None,
-) -> ApprovalItem:
-    approval = await _find_approval(
-        session, workspace_id=workspace_id, project_id=project_id, approval_id=approval_id
-    )
-    updated = await decide_approval(
+    payload: ApprovalDecisionRequest,
+    actor: ActorContext = Depends(get_actor),
+    session: AsyncSession = Depends(get_db_session),
+    _: None = Depends(require_csrf),
+) -> ApprovalQueueItem:
+    """Решение человека по подтверждению любого вида.
+
+    Повторное решение и истёкший срок — 409, недопустимое решение — 400,
+    подтверждение чужого workspace — 404, недостаточная роль или область токена — 403.
+    """
+
+    approval, agent_session = await _approval_and_session(session, approval_id=approval_id)
+    await authorize(
         session,
-        workspace_id=workspace_id,
+        actor,
+        Action.APPROVAL_DECIDE,
+        workspace_id=agent_session.workspace_id,
+        project_id=agent_session.project_id,
+    )
+    if payload.decision not in DECISIONS:
+        raise ValidationError(f"Недопустимое решение по запросу подтверждения: {payload.decision}")
+    decided = await decide_approval(
+        session,
+        workspace_id=agent_session.workspace_id,
         approval=approval,
-        decision=decision,
-        decided_by=decided_by,
-        comment=comment,
-    )
-    return _approval_item(updated)
-
-
-@router.post("/approvals/{id}/approve", response_model=ApprovalItem)
-async def approve_approval_endpoint(
-    workspace_id: uuid.UUID,
-    project_id: uuid.UUID,
-    approval_id: uuid.UUID = Path(alias="id"),
-    payload: ApprovalDecisionRequest | None = None,
-    actor: ActorContext = Depends(get_actor),
-    session: AsyncSession = Depends(get_db_session),
-    _: None = Depends(require_csrf),
-) -> ApprovalItem:
-    """Подтверждение опасного вызова: ход продолжается после решения."""
-
-    await authorize(
-        session, actor, Action.APPROVAL_DECIDE, workspace_id=workspace_id, project_id=project_id
-    )
-    return await _decide(
-        session,
-        workspace_id=workspace_id,
-        project_id=project_id,
-        approval_id=approval_id,
-        decision=DECISION_APPROVE,
+        decision=payload.decision,
         decided_by=actor.user_id,
-        comment=payload.comment if payload is not None else None,
+        comment=payload.comment,
     )
-
-
-@router.post("/approvals/{id}/deny", response_model=ApprovalItem)
-async def deny_approval_endpoint(
-    workspace_id: uuid.UUID,
-    project_id: uuid.UUID,
-    approval_id: uuid.UUID = Path(alias="id"),
-    payload: ApprovalDecisionRequest | None = None,
-    actor: ActorContext = Depends(get_actor),
-    session: AsyncSession = Depends(get_db_session),
-    _: None = Depends(require_csrf),
-) -> ApprovalItem:
-    """Отклонение опасного вызова: модель получает результат с ошибкой."""
-
-    await authorize(
-        session, actor, Action.APPROVAL_DECIDE, workspace_id=workspace_id, project_id=project_id
-    )
-    return await _decide(
-        session,
-        workspace_id=workspace_id,
-        project_id=project_id,
-        approval_id=approval_id,
-        decision=DECISION_DENY,
-        decided_by=actor.user_id,
-        comment=payload.comment if payload is not None else None,
-    )
+    return _queue_item(decided, project_id=agent_session.project_id)

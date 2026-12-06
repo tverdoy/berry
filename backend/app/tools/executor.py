@@ -38,12 +38,12 @@ from app.core.redaction import MASK
 from app.events.publisher import publish
 from app.observability.metrics import record_tool_call, tool_metric_label
 from app.observability.tracing import start_span
-from app.tools import policy
-from app.tools.approvals import (
+from app.office.approvals import (
     cancel_pending_approvals,
     create_approval,
     wait_for_decision,
 )
+from app.tools import policy
 from app.tools.contracts import (
     APPROVAL_DENIED,
     TOOL_CALL_CANCELLED,
@@ -64,6 +64,7 @@ from app.tools.contracts import (
     ToolRunContext,
     ToolServices,
     ToolSpec,
+    TurnFatalToolError,
     TurnToolScope,
 )
 from app.tools.events import TOOL_CALL_COMPLETED, TOOL_CALL_STARTED
@@ -425,6 +426,27 @@ class TurnToolExecutor:
                 is_error=True,
                 error_code=None,
                 duration_ms=int((time.monotonic() - started) * 1000),
+            )
+            raise
+        except TurnFatalToolError as exc:
+            # Срок ожидания человека истёк: вызов записан как неуспешный, а ход отказывает
+            # с кодом причины ошибки (D4, D5).
+            duration_ms = int((time.monotonic() - started) * 1000)
+            await self._finish_call(
+                call_id=call_id,
+                request=request,
+                kind=binding.kind,
+                status=TOOL_CALL_FAILED,
+                content=await self._sanitize(exc.message),
+                is_error=True,
+                error_code=exc.call_error_code,
+                duration_ms=duration_ms,
+            )
+            record_tool_call(
+                tool=request.name,
+                kind=binding.kind,
+                result=TOOL_CALL_FAILED,
+                duration=duration_ms / 1000,
             )
             raise
         except Exception as exc:

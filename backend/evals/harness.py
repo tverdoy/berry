@@ -23,12 +23,13 @@ from app.agent.models import (
     ProviderModel,
 )
 from app.agent.providers import create_model, create_provider
-from app.agent.sessions import create_session
+from app.agent.sessions import create_role_session, create_session
 from app.agent.turns import send_message
 from app.core.db import session_scope
 from app.events.models import Event, WorkspaceActivity
 from app.identity.models import Project, User, Workspace
-from app.tools.approvals import decide_approval
+from app.office.approvals import decide_approval
+from app.office.models import Approval, Task
 from app.tools.contracts import (
     APPROVAL_PENDING,
     MCP_TRANSPORT_HTTP,
@@ -37,7 +38,7 @@ from app.tools.contracts import (
     SandboxSpec,
 )
 from app.tools.mcp.service import create_server
-from app.tools.models import AgentToolCall, SandboxRun, ToolApproval
+from app.tools.models import AgentToolCall, SandboxRun
 from app.worker.models import Job
 from sqlalchemy import delete, select, text
 
@@ -210,14 +211,12 @@ class Harness:
             )
             return list(result.scalars().all())
 
-    async def approvals(self, turn_id: uuid.UUID) -> list[ToolApproval]:
+    async def approvals(self, turn_id: uuid.UUID) -> list[Approval]:
         """Запросы подтверждения хода."""
 
         async with session_scope() as session:
             result = await session.execute(
-                select(ToolApproval)
-                .where(ToolApproval.turn_id == turn_id)
-                .order_by(ToolApproval.requested_at)
+                select(Approval).where(Approval.turn_id == turn_id).order_by(Approval.requested_at)
             )
             return list(result.scalars().all())
 
@@ -245,9 +244,9 @@ class Harness:
                 rows = list(
                     (
                         await session.execute(
-                            select(ToolApproval).where(
-                                ToolApproval.turn_id == turn_id,
-                                ToolApproval.status == APPROVAL_PENDING,
+                            select(Approval).where(
+                                Approval.turn_id == turn_id,
+                                Approval.status == APPROVAL_PENDING,
                             )
                         )
                     )
@@ -273,8 +272,13 @@ class Harness:
         models: Sequence[EvalModel],
         content: str,
         history: Sequence[tuple[str, str]] = (),
+        role_key: str | None = None,
     ) -> EvalTurn:
-        """Создаёт провайдеров, модели, назначение, сессию и ход в очереди `agent`."""
+        """Создаёт провайдеров, модели, назначение, сессию и ход в очереди `agent`.
+
+        `role_key` — роль офиса: ход идёт в сессии роли и получает набор тулзов роли.
+        Без роли ход идёт в основной сессии ассистента с набором `ceo` (D4).
+        """
 
         if self.workspace_id is None or self.project_id is None:
             raise RuntimeError("Harness.setup() не вызван")
@@ -309,12 +313,29 @@ class Harness:
                 project_id=None,
                 model_ids=model_ids,
             )
-            agent_session = await create_session(
-                session,
-                workspace_id=self.workspace_id,
-                project_id=self.project_id,
-                created_by=None,
-            )
+            if role_key is None:
+                agent_session = await create_session(
+                    session,
+                    workspace_id=self.workspace_id,
+                    project_id=self.project_id,
+                    created_by=None,
+                )
+            else:
+                task = Task(
+                    workspace_id=self.workspace_id,
+                    project_id=self.project_id,
+                    title="Задача прогона",
+                    description="Задача сценария eval-прогона.",
+                )
+                session.add(task)
+                await session.flush()
+                agent_session = await create_role_session(
+                    session,
+                    workspace_id=self.workspace_id,
+                    project_id=self.project_id,
+                    role_key=role_key,
+                    task_id=task.id,
+                )
             for role, text in history:
                 await add_message(session, agent_session=agent_session, role=role, content=text)
             result = await send_message(session, agent_session=agent_session, content=content)

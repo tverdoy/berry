@@ -30,6 +30,7 @@ from app.agent.runtime import execute_turn
 from app.agent.turns import request_cancel
 from app.core.config import Settings, get_settings
 from app.core.db import session_scope
+from app.office.approvals import DECISION_APPROVE, DECISION_DENY
 from app.office.events import (
     APPROVAL_APPROVED as EVENT_APPROVAL_APPROVED,
 )
@@ -39,7 +40,7 @@ from app.office.events import (
 from app.office.events import (
     APPROVAL_REQUESTED as EVENT_APPROVAL_REQUESTED,
 )
-from app.tools.approvals import DECISION_APPROVE, DECISION_DENY
+from app.office.roles import ROLE_DEVELOPER
 from app.tools.contracts import (
     APPROVAL_APPROVED,
     APPROVAL_DENIED,
@@ -392,10 +393,14 @@ def _tool_model(harness: Harness) -> EvalModel:
 
 
 async def tool_call_runs_in_sandbox_and_is_recorded(harness: Harness) -> None:
-    """Вызов тулза исполняется в песочнице хода, пишется в состояние и события (D2, D3, D5)."""
+    """Вызов тулза исполняется в песочнице хода, пишется в состояние и события (D2, D3, D5).
+
+    Файловые тулзы доступны ходу роли `developer`: у основной сессии ассистента их нет (D4).
+    """
 
     turn = await harness.prepare_turn(
         models=[_tool_model(harness)],
+        role_key=ROLE_DEVELOPER,
         content=(
             'Запиши и прочитай файл <tool>fs_write {"path": "note.txt", "content": "привет"}'
             '</tool><tool>fs_read {"path": "note.txt"}</tool>'
@@ -456,10 +461,14 @@ async def tool_call_runs_in_sandbox_and_is_recorded(harness: Harness) -> None:
 
 
 async def approval_approved_runs_command(harness: Harness) -> None:
-    """Команда исполняется только после подтверждения человеком (D3, D4)."""
+    """Команда исполняется только после подтверждения человеком (D3, D4).
+
+    Команды доступны ходу роли `developer`: у основной сессии ассистента их нет (D4).
+    """
 
     turn = await harness.prepare_turn(
         models=[_tool_model(harness)],
+        role_key=ROLE_DEVELOPER,
         content='Выполни команду <tool>shell_exec {"command": "echo eval"}</tool>',
     )
     driver = EvalSandboxDriver()
@@ -484,10 +493,14 @@ async def approval_approved_runs_command(harness: Harness) -> None:
 
 
 async def approval_denied_blocks_command(harness: Harness) -> None:
-    """Отклонённая команда не исполняется, а ход продолжается с ошибкой тулза (D3, D4)."""
+    """Отклонённая команда не исполняется, а ход продолжается с ошибкой тулза (D3, D4).
+
+    Команды доступны ходу роли `developer`: у основной сессии ассистента их нет (D4).
+    """
 
     turn = await harness.prepare_turn(
         models=[_tool_model(harness)],
+        role_key=ROLE_DEVELOPER,
         content='Выполни команду <tool>shell_exec {"command": "echo eval"}</tool>',
     )
     driver = EvalSandboxDriver()
@@ -512,7 +525,10 @@ async def approval_denied_blocks_command(harness: Harness) -> None:
 
 
 async def mcp_tool_call_requires_approval(harness: Harness) -> None:
-    """Тулз MCP-сервера вызывается после подтверждения, секрет в события не попадает (D8)."""
+    """Тулз MCP-сервера вызывается после подтверждения, секрет в события не попадает (D8).
+
+    Тулзы MCP-сервера доступны ходу роли с доступом к MCP (D2, D4).
+    """
 
     url = harness.profile.mcp_url
     if url is None:
@@ -524,6 +540,7 @@ async def mcp_tool_call_requires_approval(harness: Harness) -> None:
     )
     turn = await harness.prepare_turn(
         models=[_tool_model(harness)],
+        role_key=ROLE_DEVELOPER,
         content=('Вызови тулз сервера <tool>mcp__eval-mcp__echo {"text": "из eval"}</tool>'),
     )
     driver = EvalSandboxDriver()

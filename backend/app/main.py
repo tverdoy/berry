@@ -43,8 +43,10 @@ from app.core.db import dispose_engine
 from app.core.errors import AppError
 from app.core.logging import configure_logging, get_logger
 from app.core.redaction import redact_path
+from app.identity.recipients import ProjectRecipientResolver
 from app.observability.metrics import render_metrics
 from app.observability.tracing import configure_tracing, shutdown_tracing
+from app.office.notifications import set_recipient_resolver
 
 log = get_logger(__name__)
 
@@ -70,6 +72,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     validate_settings(settings)
     configure_logging(settings)
     configure_tracing(settings)
+    # Резолвер получателей уведомлений: офисный слой выбирает участников с правом
+    # на действие через контракт, а слой идентичности решает, кому это право есть (D10).
+    set_recipient_resolver(ProjectRecipientResolver())
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:

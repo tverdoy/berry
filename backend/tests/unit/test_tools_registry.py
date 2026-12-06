@@ -253,6 +253,26 @@ async def test_registry_is_limited_to_role_tool_set() -> None:
     assert "shell_exec" not in _names(registry)
 
 
+async def test_assistant_role_set_has_no_sandbox_tools() -> None:
+    """Набор ассистента: тулзы офиса без файловых, командных, git и саб-агентов (D4).
+
+    Основная сессия проекта исполняется в роли `ceo`: её реестр ограничен набором
+    роли, поэтому песочница недоступна.
+    """
+
+    registry = await build_registry(_session(), project_id=PROJECT_ID, role=_role(ROLE_CEO))
+
+    names = _names(registry)
+    assert names == {
+        "task_create",
+        "task_comment",
+        "handoff",
+        "artifact_list",
+        "open_surface",
+    }
+    assert not names & {"fs_read", "fs_write", "shell_exec", "git_status", "subagent_spawn"}
+
+
 async def test_tool_outside_role_set_is_unknown_to_registry() -> None:
     """Тулз вне набора роли в реестре отсутствует: вызов получит tool_not_found (D2)."""
 

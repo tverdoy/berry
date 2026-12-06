@@ -24,7 +24,7 @@ from app.agent.models import STREAM_TOOL_CALL_COMPLETED, STREAM_TOOL_CALL_STARTE
 from app.agent.stream import append_event, tool_call_completed_data, tool_call_started_data
 from app.agent.turns import is_turn_cancelled
 from app.core.db import session_scope
-from app.tools.approvals import create_approval, wait_for_decision
+from app.office.approvals import create_approval, wait_for_decision
 from app.tools.contracts import (
     APPROVAL_DENIED,
     TOOL_CALL_CANCELLED,

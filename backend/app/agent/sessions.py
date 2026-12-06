@@ -27,7 +27,7 @@ from app.agent.models import (
 from app.agent.turns import find_active_turn
 from app.core.errors import NotFoundError, ValidationError
 from app.events.publisher import publish
-from app.tools.models import AgentToolCall, SandboxRun, ToolApproval
+from app.tools.models import AgentToolCall, SandboxRun
 
 DEFAULT_TITLE = "Новая сессия"
 # Название сессии роли по умолчанию: шаг задачи, а не диалог участника (D4).
@@ -217,17 +217,6 @@ async def list_tool_calls(
         .where(AgentToolCall.session_id == agent_session.id)
         .order_by(AgentToolCall.seq.desc())
         .limit(limit)
-    )
-    return list(result.scalars().all())
-
-
-async def list_tool_approvals(
-    session: AsyncSession, *, agent_session: AgentSession
-) -> list[ToolApproval]:
-    """Запросы подтверждения сессии: по ним дополняются вызовы тулзов (D14)."""
-
-    result = await session.execute(
-        select(ToolApproval).where(ToolApproval.session_id == agent_session.id)
     )
     return list(result.scalars().all())
 

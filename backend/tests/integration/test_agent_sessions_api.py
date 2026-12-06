@@ -8,7 +8,8 @@ from decimal import Decimal
 from typing import Any
 
 from app.agent.models import AgentSession, AgentUsage
-from app.tools.models import AgentToolCall, SandboxRun, ToolApproval
+from app.office.models import Approval
+from app.tools.models import AgentToolCall, SandboxRun
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.helpers import ClientFactory, Member, Team, create_team, csrf_headers, read_events
@@ -420,7 +421,7 @@ async def _seed_tool_call(
     await db_session.flush()
     if approval_status is not None:
         db_session.add(
-            ToolApproval(
+            Approval(
                 session_id=session_id,
                 turn_id=turn_id,
                 tool_call_id=call.id,

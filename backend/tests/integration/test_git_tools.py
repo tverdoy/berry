@@ -13,11 +13,23 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from app.agent.models import TURN_QUEUED, AgentTurn
+from app.agent.models import (
+    SESSION_ACTIVE,
+    SESSION_KIND_ROLE,
+    TURN_QUEUED,
+    AgentSession,
+    AgentTurn,
+)
 from app.agent.sessions import create_session
 from app.core.config import Settings
 from app.core.crypto import encrypt_secret, mask_secret
 from app.events.models import Event
+from app.office.contracts import (
+    ARTIFACT_PULL_REQUEST,
+    STEP_RUNNING,
+    TASK_IN_PROGRESS,
+)
+from app.office.models import Artifact, Task, TaskStep
 from app.tools.builtin.git import (
     GitCommitTool,
     GitDiffTool,
@@ -788,3 +800,145 @@ async def test_git_error_text_is_redacted(
     assert result.is_error is True
     assert result.error_code == "git_failed"
     assert token not in result.content
+
+
+async def test_open_pr_in_step_creates_pull_request_artifact(
+    db_session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    tmp_path: Path,
+    request_context: None,
+) -> None:
+    """PR, открытый в ходе шага задачи, становится артефактом вида `pull_request` (D9)."""
+
+    sandbox_root = tmp_path / "sandbox"
+    git = HostGitService(
+        sandbox_root=sandbox_root,
+        author_name="berry-agent",
+        author_email="berry-agent@localhost",
+        allow_local_repos=True,
+    )
+    remote = await _make_remote(git, tmp_path)
+    await _add_repository(db_session, project_id=project_id, url=str(remote), token="repo-token")
+    manager = SandboxManagerImpl(
+        session_factory=session_factory,
+        driver=FakeDriver(),
+        git=git,
+        settings=Settings(sandbox_root=str(sandbox_root), sandbox_image="alpine:3.20"),
+    )
+    service = GitToolService(session_factory=session_factory, git=git, provider=FakeProvider())
+
+    task = Task(
+        workspace_id=workspace_id,
+        project_id=project_id,
+        title="Задача офиса",
+        description="",
+        status=TASK_IN_PROGRESS,
+        current_role="developer",
+    )
+    db_session.add(task)
+    await db_session.flush()
+    step = TaskStep(task_id=task.id, seq=1, role_key="developer", status=STEP_RUNNING)
+    db_session.add(step)
+    await db_session.flush()
+    role_session = AgentSession(
+        workspace_id=workspace_id,
+        project_id=project_id,
+        title="Шаг задачи",
+        status=SESSION_ACTIVE,
+        kind=SESSION_KIND_ROLE,
+        role_key="developer",
+        task_id=task.id,
+        step_id=step.id,
+    )
+    db_session.add(role_session)
+    await db_session.flush()
+    turn = AgentTurn(session_id=role_session.id, status=TURN_QUEUED)
+    db_session.add(turn)
+    await db_session.flush()
+    await db_session.commit()
+    task_id, step_id = task.id, step.id
+
+    ctx = ToolRunContext(
+        workspace_id=workspace_id,
+        project_id=project_id,
+        session_id=role_session.id,
+        turn_id=turn.id,
+        tool_call_id=uuid.uuid4(),
+        services=ToolServices(sandbox=manager, git=service),
+    )
+    info = await manager.ensure(ctx)
+    workspace = Path(info.workspace_path)
+    (workspace / "change.txt").write_text("правка", encoding="utf-8")
+    await GitCommitTool().execute({"message": "Правка агента"}, ctx)
+
+    result = await GitOpenPrTool().execute({"title": "Правка", "body": "Описание"}, ctx)
+
+    assert result.is_error is False, result.content
+    db_session.expire_all()
+    artifacts = list((await db_session.execute(select(Artifact))).scalars().all())
+    assert len(artifacts) == 1
+    artifact = artifacts[0]
+    assert artifact.kind == ARTIFACT_PULL_REQUEST
+    assert artifact.task_id == task_id
+    assert artifact.step_id == step_id
+    assert artifact.title == "Правка"
+    assert artifact.url is not None
+    assert artifact.url.endswith("/pull/42")
+    assert artifact.metadata_["number"] == 42
+
+    events = list(
+        (await db_session.execute(select(Event).where(Event.type == "artifact.created")))
+        .scalars()
+        .all()
+    )
+    assert len(events) == 1
+    assert events[0].payload["kind"] == ARTIFACT_PULL_REQUEST
+    assert events[0].payload["task_id"] == str(task_id)
+    assert events[0].payload["step_id"] == str(step_id)
+
+
+async def test_open_pr_outside_step_creates_no_artifact(
+    db_session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    tmp_path: Path,
+    request_context: None,
+) -> None:
+    """PR основной сессии проекта к задаче не относится: артефакта нет (D9)."""
+
+    sandbox_root = tmp_path / "sandbox"
+    git = HostGitService(
+        sandbox_root=sandbox_root,
+        author_name="berry-agent",
+        author_email="berry-agent@localhost",
+        allow_local_repos=True,
+    )
+    remote = await _make_remote(git, tmp_path)
+    await _add_repository(db_session, project_id=project_id, url=str(remote), token="repo-token")
+    manager = SandboxManagerImpl(
+        session_factory=session_factory,
+        driver=FakeDriver(),
+        git=git,
+        settings=Settings(sandbox_root=str(sandbox_root), sandbox_image="alpine:3.20"),
+    )
+    service = GitToolService(session_factory=session_factory, git=git, provider=FakeProvider())
+    ctx = await _context(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        services=ToolServices(sandbox=manager, git=service),
+    )
+    info = await manager.ensure(ctx)
+    workspace = Path(info.workspace_path)
+    (workspace / "change.txt").write_text("правка", encoding="utf-8")
+    await GitCommitTool().execute({"message": "Правка агента"}, ctx)
+
+    result = await GitOpenPrTool().execute({"title": "Правка", "body": "Описание"}, ctx)
+
+    assert result.is_error is False, result.content
+    db_session.expire_all()
+    assert list((await db_session.execute(select(PullRequest))).scalars().all())
+    assert list((await db_session.execute(select(Artifact))).scalars().all()) == []

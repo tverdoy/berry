@@ -25,6 +25,16 @@ from app.core.db import session_scope
 from app.core.errors import ConflictError
 from app.events.models import Event
 from app.identity.models import Workspace
+from app.office.approvals import (
+    DECISION_APPROVE,
+    DECISION_DENY,
+    cancel_approval,
+    cancel_pending_approvals,
+    create_approval,
+    decide_approval,
+    expire_approval,
+    wait_for_decision,
+)
 from app.office.events import (
     APPROVAL_APPROVED as EVENT_APPROVAL_APPROVED,
 )
@@ -40,16 +50,7 @@ from app.office.events import (
 from app.office.events import (
     APPROVAL_REQUESTED as EVENT_APPROVAL_REQUESTED,
 )
-from app.tools.approvals import (
-    DECISION_APPROVE,
-    DECISION_DENY,
-    cancel_approval,
-    cancel_pending_approvals,
-    create_approval,
-    decide_approval,
-    expire_approval,
-    wait_for_decision,
-)
+from app.office.models import Approval
 from app.tools.contracts import (
     APPROVAL_APPROVED,
     APPROVAL_CANCELLED,
@@ -61,7 +62,7 @@ from app.tools.contracts import (
     ApprovalExpired,
     ToolCancelled,
 )
-from app.tools.models import AgentToolCall, ToolApproval
+from app.tools.models import AgentToolCall
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -126,13 +127,11 @@ async def _journal(db_session: AsyncSession, event_type: str) -> list[Event]:
     return list(result.scalars().all())
 
 
-async def _reload(db_session: AsyncSession, approval_id: uuid.UUID) -> ToolApproval:
+async def _reload(db_session: AsyncSession, approval_id: uuid.UUID) -> Approval:
     """Читает запрос заново: решение могли принять в другой сессии."""
 
     result = await db_session.execute(
-        select(ToolApproval)
-        .where(ToolApproval.id == approval_id)
-        .execution_options(populate_existing=True)
+        select(Approval).where(Approval.id == approval_id).execution_options(populate_existing=True)
     )
     return result.scalar_one()
 
@@ -428,7 +427,7 @@ async def test_wait_returns_after_approval(
     )
     await asyncio.sleep(0.1)
     async with session_scope() as scope:
-        stored = await scope.get(ToolApproval, approval.id)
+        stored = await scope.get(Approval, approval.id)
         assert stored is not None
         await decide_approval(
             scope,
@@ -544,12 +543,12 @@ async def test_wait_reports_cancellation_when_expiry_loses_the_race(
 
     async def cancelled_first(*_args: object, **_kwargs: object) -> bool:
         async with session_scope() as scope:
-            stored = await scope.get(ToolApproval, approval.id)
+            stored = await scope.get(Approval, approval.id)
             assert stored is not None
             await cancel_approval(scope, workspace_id=workspace_id, approval=stored)
         return False
 
-    monkeypatch.setattr("app.tools.approvals._expire_in_own_transaction", cancelled_first)
+    monkeypatch.setattr("app.office.approvals._expire_in_own_transaction", cancelled_first)
 
     with pytest.raises(ToolCancelled):
         await wait_for_decision(

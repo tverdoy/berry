@@ -9,6 +9,8 @@ from __future__ import annotations
 import pytest
 from app.core.redaction import MASK
 from app.office.prompts import (
+    DESCRIPTION_LABEL,
+    TASK_HEADING,
     ArtifactContext,
     HandoffInput,
     QuestionAnswer,
@@ -92,6 +94,19 @@ def test_empty_context_prompt_has_no_empty_sections() -> None:
     assert "Входной handoff" not in prompt
     assert "Артефакты задачи" not in prompt
     assert "Ответы на вопросы по задаче" not in prompt
+
+
+def test_prompt_without_task_has_only_role_instructions() -> None:
+    """Ход без задачи: в промпте инструкция роли и нет блока задачи (D4).
+
+    Так собирается промпт основной сессии ассистента: задачи у неё нет.
+    """
+
+    prompt = build_role_system_prompt(role="ceo", task_title=None)
+
+    assert "Ты — CEO команды" in prompt
+    assert TASK_HEADING not in prompt
+    assert DESCRIPTION_LABEL not in prompt
 
 
 def test_prompt_does_not_contain_secret_values() -> None:

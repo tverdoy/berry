@@ -678,10 +678,12 @@ async def _prepare(
             return None
         state.workspace_id = agent_session.workspace_id
         state.project_id = agent_session.project_id
+        # Сессия роли офиса исполняется на назначении роли, остальные — проекта (D8).
         chain = await resolve_chain(
             session,
             workspace_id=agent_session.workspace_id,
             project_id=agent_session.project_id,
+            role_key=agent_session.role_key,
         )
         prompt = system_prompt
         if prompt is None:

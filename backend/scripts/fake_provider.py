@@ -26,12 +26,20 @@
 | `[delay:<секунды>]` | пауза перед ответом |
 | `[chunks:<n>]` | число фрагментов потока |
 | `[cached:<n>]` | кэшированные токены в usage |
+| `[office:<имя>]` | готовый сценарий офисного тулза |
+| `[office:<имя> {json}]` | тот же сценарий с переопределением аргументов |
 
 Сценарий вызовов тулзов задаётся блоками `<tool>имя {json}</tool>` в последнем
 сообщении пользователя: провайдер отдаёт вызовы по порядку блоков, а следующий вызов
 выбирается по числу уже полученных результатов тулзов (сообщения роли `tool` в запросе).
 Когда блоки кончились, провайдер отвечает текстом. Сценарий приоритетнее модели
 `fake-tool-call` и метки `[tool-call]`.
+
+Готовые сценарии офисных тулзов задаются метками `[office:<имя>]` в последнем сообщении
+пользователя: `task_create`, `handoff`, `ask_human`, `request_acceptance`, `artifact_create`,
+`open_surface`. Аргументы сценария соответствуют схемам каталога тулзов; JSON-объект в метке
+переопределяет их поля. Сценарий `handoff` рассчитан на отправителя `ceo` и на вызов внутри
+шага задачи: для handoff из основной сессии проекта в метке нужно передать `task_id`.
 
 Ключ авторизации задаётся `--api-key` (по умолчанию `fake-key`): без него сервер отвечает 401.
 """
@@ -115,6 +123,13 @@ _SCENARIO_CALL_PREFIX = "call_fake_tool_"
 # Блок сценария вместе с соседним пробелом: текст вокруг блока не слипается.
 _TOOL_BLOCK_WITH_SPACE = re.compile(r"[ \t]*<tool>.*?</tool>[ \t]*", re.DOTALL)
 
+# Метка готового офисного сценария: [office:имя] или [office:имя {json}].
+_OFFICE_MARKER = re.compile(r"\[office:(?P<name>[a-z_]+)[ \t]*")
+# Метка офисного сценария вместе с соседним пробелом: текст вокруг неё не слипается.
+_OFFICE_MARKER_WITH_SPACE = re.compile(
+    r"[ \t]*\[office:[a-z_]+[ \t]*(?:\{.*?\})?[ \t]*\][ \t]*", re.DOTALL
+)
+
 
 @dataclass(frozen=True, slots=True)
 class ToolSpec:
@@ -122,6 +137,65 @@ class ToolSpec:
 
     name: str
     arguments: dict[str, Any]
+
+
+# Готовые сценарии офисных тулзов: имя сценария -> вызовы по порядку (D7).
+# Аргументы соответствуют схемам каталога тулзов. Сценарий `handoff` рассчитан на
+# отправителя `ceo` и на вызов внутри шага задачи: для handoff из основной сессии
+# проекта в метке нужно передать `task_id`, для другого отправителя — `to_role` и
+# `payload` его контракта.
+OFFICE_SCENARIOS: dict[str, tuple[ToolSpec, ...]] = {
+    "task_create": (
+        ToolSpec(
+            name="task_create",
+            arguments={
+                "title": "Проверить сценарий офиса",
+                "description": "Задача создана фиктивным провайдером.",
+            },
+        ),
+    ),
+    "handoff": (
+        ToolSpec(
+            name="handoff",
+            arguments={
+                "to_role": "team_lead",
+                "summary": "Передача задачи руководителю команды.",
+                "payload": {
+                    "goal": "Проверить сценарий офиса",
+                    "context": "Задача создана фиктивным провайдером.",
+                    "constraints": [],
+                    "acceptance_criteria": ["Сценарий отработал без ошибок."],
+                },
+            },
+        ),
+    ),
+    "ask_human": (
+        ToolSpec(
+            name="ask_human",
+            arguments={
+                "question": "Какой срок сдачи задачи?",
+                "context": "Сценарий фиктивного провайдера.",
+            },
+        ),
+    ),
+    "request_acceptance": (
+        ToolSpec(
+            name="request_acceptance",
+            arguments={"summary": "Работа по задаче выполнена, прошу принять."},
+        ),
+    ),
+    "artifact_create": (
+        ToolSpec(
+            name="artifact_create",
+            arguments={
+                "kind": "report",
+                "title": "Отчёт по задаче",
+                "content": "Сценарий фиктивного провайдера: отчёт создан.",
+            },
+        ),
+    ),
+    "open_surface": (ToolSpec(name="open_surface", arguments={"surface": "board"}),),
+}
 
 
 @dataclass(slots=True)
@@ -199,15 +273,21 @@ def served_model(model: str) -> str:
 
 
 def clean_text(text: str) -> str:
-    """Текст сообщения без управляющих меток и блоков сценария тулзов."""
+    """Текст сообщения без управляющих меток, блоков сценария и меток офисных сценариев."""
 
-    return _MARKER.sub("", _strip_tool_blocks(text)).strip()
+    return _MARKER.sub("", _strip_office_markers(_strip_tool_blocks(text))).strip()
 
 
 def _strip_tool_blocks(text: str) -> str:
     """Убирает блоки `<tool>...</tool>` вместе с прилегающим пробелом."""
 
     return _TOOL_BLOCK_WITH_SPACE.sub("", text)
+
+
+def _strip_office_markers(text: str) -> str:
+    """Убирает метки `[office:...]` вместе с прилегающим пробелом."""
+
+    return _OFFICE_MARKER_WITH_SPACE.sub("", text)
 
 
 def parse_tool_scenario(text: str) -> tuple[ToolSpec, ...]:
@@ -230,6 +310,55 @@ def parse_tool_scenario(text: str) -> tuple[ToolSpec, ...]:
             continue
         calls.append(ToolSpec(name=body.group("name"), arguments=arguments))
     return tuple(calls)
+
+
+def _marker_overrides(text: str, index: int) -> tuple[dict[str, Any] | None, int | None]:
+    """JSON-переопределение аргументов сразу после имени офисного сценария.
+
+    `None` — переопределения нет или JSON не разобрался: тогда берутся аргументы сценария.
+    Второе значение — индекс конца JSON, по нему проверяется, что метка закрыта.
+    """
+
+    if not text.startswith("{", index):
+        return None, None
+    try:
+        value, end = json.JSONDecoder().raw_decode(text, index)
+    except ValueError:
+        return None, None
+    if not isinstance(value, dict):
+        return None, None
+    return value, end
+
+
+def parse_office_scenario(text: str) -> tuple[ToolSpec, ...]:
+    """Готовые сценарии офисных тулзов по меткам `[office:<имя>]` в порядке следования.
+
+    Метка может нести JSON-объект: его поля переопределяют аргументы сценария. Неизвестное
+    имя сценария пропускается, как и метка с неверным JSON: сценарий остаётся
+    детерминированным, а не падает на мусорном тексте.
+    """
+
+    calls: list[ToolSpec] = []
+    for match in _OFFICE_MARKER.finditer(text):
+        preset = OFFICE_SCENARIOS.get(match.group("name").strip().lower())
+        if preset is None:
+            continue
+        overrides, end = _marker_overrides(text, match.end())
+        if end is not None and text[end : end + 1] != "]":
+            # После JSON в метке мусор: переопределение не применяется.
+            overrides = None
+        for spec in preset:
+            arguments = dict(spec.arguments)
+            if overrides:
+                arguments.update(overrides)
+            calls.append(ToolSpec(name=spec.name, arguments=arguments))
+    return tuple(calls)
+
+
+def resolve_scenario(text: str) -> tuple[ToolSpec, ...]:
+    """Сценарий вызовов сообщения: явные блоки `<tool>`, затем офисные сценарии."""
+
+    return parse_tool_scenario(text) + parse_office_scenario(text)
 
 
 def select_tool_call(scenario: tuple[ToolSpec, ...], received: int) -> ToolSpec | None:
@@ -305,7 +434,7 @@ def _last_user_text(messages: list[Any]) -> str:
 def _scenario_source(messages: list[Any]) -> tuple[int, str]:
     """Сообщение пользователя со сценарием вызовов тулзов и его индекс.
 
-    Берётся последнее сообщение роли `user` с блоками `<tool>...</tool>`: сценарий
+    Берётся последнее сообщение роли `user` с блоками `<tool>...</tool>` или метками
     задаётся исходным сообщением, а результаты тулзов приходят отдельными
     сообщениями роли `tool` (D2). Если блоков нет — пустой сценарий.
     """
@@ -315,7 +444,7 @@ def _scenario_source(messages: list[Any]) -> tuple[int, str]:
         if not isinstance(item, dict) or item.get("role") != "user":
             continue
         text = str(item.get("content") or "")
-        if _TOOL_BLOCK.search(text):
+        if _TOOL_BLOCK.search(text) or _OFFICE_MARKER.search(text):
             return index, text
     return -1, ""
 
@@ -472,9 +601,9 @@ def create_app(
             status, code = FAILURES[behavior.failure]
             return _error(status, code, FAILURE_MESSAGES[behavior.failure])
 
-        # Сценарий вызовов тулзов: блоки в сообщении пользователя.
+        # Сценарий вызовов тулзов: блоки и метки офисных сценариев в сообщении пользователя.
         scenario_index, scenario_text = _scenario_source(items)
-        scenario = parse_tool_scenario(scenario_text)
+        scenario = resolve_scenario(scenario_text)
         call: dict[str, Any] | None = None
         if scenario:
             received = count_tool_results(items, after=scenario_index)

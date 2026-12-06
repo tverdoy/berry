@@ -1,11 +1,12 @@
-"""Назначение модели на роль проекта: маршруты ролей офиса.
+"""Каталог ролей офиса и назначение модели на роль проекта.
+
+Маршрут `GET /projects/{project_id}/roles` отдаёт каталог шести встроенных ролей с
+эффективной цепочкой моделей каждой роли (D2, D8, D13). Каталог задан кодом и в рантайме
+не меняется: маршрут только читает `app.office.roles`.
 
 Маршруты `GET` и `PUT /projects/{project_id}/roles/{role_key}/assignment` задают и читают
 цепочку моделей роли проекта. Изменение требует права `provider.manage` и публикует событие
 `model.assignment_updated` с областью `role` (D8, D13).
-
-Каталог ролей (`GET /projects/{project_id}/roles`) появится вместе с задачей 7.3 change
-`office-core`: до тех пор модуль содержит только маршруты назначения.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from app.core.errors import NotFoundError
 from app.events.publisher import publish
 from app.identity.models import Project
 from app.identity.policy import Action, ActorContext, authorize
-from app.office.roles import role_exists
+from app.office.roles import ROLES, role_exists
 
 router = APIRouter(
     route_class=TransactionalRoute,
@@ -47,6 +48,21 @@ class RoleAssignmentResponse(BaseModel):
     role_key: str
     project_id: uuid.UUID
     model_ids: list[uuid.UUID]
+    effective_model_ids: list[uuid.UUID]
+    effective_scope: str | None
+
+
+class RoleCatalogItem(BaseModel):
+    """Роль каталога офиса: контракт роли и её эффективная цепочка моделей."""
+
+    role_key: str
+    name: str
+    purpose: str
+    instructions: str
+    tool_names: list[str]
+    allow_mcp: bool
+    handoff_targets: list[str]
+    can_request_acceptance: bool
     effective_model_ids: list[uuid.UUID]
     effective_scope: str | None
 
@@ -95,6 +111,68 @@ async def _role_assignment_response(
         effective_model_ids=effective_ids,
         effective_scope=effective.scope if effective is not None else None,
     )
+
+
+async def _role_catalog(
+    session: AsyncSession, *, workspace_id: uuid.UUID, project_id: uuid.UUID
+) -> list[RoleCatalogItem]:
+    """Каталог ролей офиса с эффективной цепочкой моделей каждой роли.
+
+    Эффективная цепочка роли: назначение роли, затем проекта, затем workspace (D8).
+    Назначения нет ни в одной области — цепочка пуста, область `None`.
+    """
+
+    items: list[RoleCatalogItem] = []
+    chains: dict[uuid.UUID, list[uuid.UUID]] = {}
+    for role in ROLES.values():
+        assignment = await get_assignment(
+            session, workspace_id=workspace_id, project_id=project_id, role_key=role.role_key
+        )
+        if assignment is None:
+            effective_ids: list[uuid.UUID] = []
+            effective_scope: str | None = None
+        else:
+            # Цепочка проекта и workspace общая для всех ролей: кеш по назначению.
+            if assignment.id not in chains:
+                chains[assignment.id] = [
+                    model.id for model in await list_chain(session, assignment=assignment)
+                ]
+            effective_ids = chains[assignment.id]
+            effective_scope = assignment.scope
+        items.append(
+            RoleCatalogItem(
+                role_key=role.role_key,
+                name=role.name,
+                purpose=role.purpose,
+                instructions=role.instructions,
+                tool_names=sorted(role.tool_names),
+                allow_mcp=role.allow_mcp,
+                handoff_targets=sorted(role.handoff_targets),
+                can_request_acceptance=role.can_request_acceptance,
+                effective_model_ids=effective_ids,
+                effective_scope=effective_scope,
+            )
+        )
+    return items
+
+
+@router.get("", response_model=list[RoleCatalogItem])
+async def list_project_roles_endpoint(
+    project_id: uuid.UUID,
+    actor: ActorContext = Depends(get_actor),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[RoleCatalogItem]:
+    """Каталог ролей проекта: контракт каждой роли и её эффективная цепочка моделей.
+
+    Каталог задан кодом и в рантайме не меняется: маршрут только читает `app.office.roles`
+    и назначения ролей проекта (D2, D8, D13).
+    """
+
+    workspace_id = await _workspace_of_project(session, project_id=project_id)
+    await authorize(
+        session, actor, Action.ROLE_READ, workspace_id=workspace_id, project_id=project_id
+    )
+    return await _role_catalog(session, workspace_id=workspace_id, project_id=project_id)
 
 
 @router.get("/{role_key}/assignment", response_model=RoleAssignmentResponse)

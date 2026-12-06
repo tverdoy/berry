@@ -12,14 +12,21 @@ import json
 from typing import Any
 
 import httpx
+from app.office.roles import handoff_contract
+from app.tools.catalog import BUILTIN_SPECS
+from app.tools.executor import validate_arguments
 from scripts.fake_provider import (
     ANSWER_PREFIX,
     DEFAULT_API_KEY,
+    OFFICE_SCENARIOS,
     ToolSpec,
     build_tool_call,
+    clean_text,
     count_tool_results,
     create_app,
+    parse_office_scenario,
     parse_tool_scenario,
+    resolve_scenario,
     select_tool_call,
 )
 
@@ -229,3 +236,88 @@ async def test_stream_returns_tool_call_of_scenario() -> None:
     ]
     assert len(deltas) == 1
     assert deltas[0]["function"]["name"] == "fs_write"
+
+
+OFFICE_TEXT = "Сделай работу: [office:task_create] [office:open_surface]"
+
+
+def test_office_markers_are_parsed_in_order() -> None:
+    calls = parse_office_scenario(OFFICE_TEXT)
+
+    assert [call.name for call in calls] == ["task_create", "open_surface"]
+    assert calls[0].arguments == OFFICE_SCENARIOS["task_create"][0].arguments
+
+
+def test_unknown_office_marker_is_skipped() -> None:
+    calls = parse_office_scenario("[office:unknown] [office:ask_human]")
+
+    assert [call.name for call in calls] == ["ask_human"]
+
+
+def test_office_marker_arguments_can_be_overridden() -> None:
+    text = '[office:open_surface {"surface": "task", "params": {"task_id": "abc"}}]'
+
+    calls = parse_office_scenario(text)
+
+    assert calls[0].arguments == {"surface": "task", "params": {"task_id": "abc"}}
+
+
+def test_malformed_office_override_keeps_preset_arguments() -> None:
+    calls = parse_office_scenario("[office:task_create {не json}]")
+
+    assert calls[0].arguments == OFFICE_SCENARIOS["task_create"][0].arguments
+
+
+def test_office_marker_is_stripped_from_text() -> None:
+    assert clean_text("Сделай работу: [office:task_create]") == "Сделай работу:"
+
+
+def test_resolve_scenario_appends_office_markers_to_blocks() -> None:
+    text = '<tool>fs_write {"path": "a.txt"}</tool> [office:task_create]'
+
+    calls = resolve_scenario(text)
+
+    assert [call.name for call in calls] == ["fs_write", "task_create"]
+
+
+def test_every_office_preset_matches_catalog_schema() -> None:
+    specs = {spec.name: spec for spec in BUILTIN_SPECS}
+
+    for calls in OFFICE_SCENARIOS.values():
+        for call in calls:
+            assert call.name in specs
+            assert validate_arguments(call.arguments, specs[call.name].parameters) is None
+
+
+def test_handoff_preset_payload_matches_contract() -> None:
+    contract = handoff_contract("ceo", "team_lead")
+    assert contract is not None
+    payload = OFFICE_SCENARIOS["handoff"][0].arguments["payload"]
+
+    validated = contract.payload_model.model_validate(payload)
+
+    assert validated.model_dump() == payload
+
+
+async def test_provider_returns_office_tool_call() -> None:
+    messages: list[dict[str, Any]] = [{"role": "user", "content": "Создай: [office:task_create]"}]
+
+    async with _client() as client:
+        response = await _complete(client, messages)
+
+    message = response.json()["choices"][0]["message"]
+    assert message["tool_calls"][0]["function"]["name"] == "task_create"
+
+
+async def test_provider_returns_next_office_call_after_result() -> None:
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "Сделай: [office:task_create] [office:open_surface]"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "call_fake_tool_1"}]},
+        {"role": "tool", "tool_call_id": "call_fake_tool_1", "content": "ok"},
+    ]
+
+    async with _client() as client:
+        response = await _complete(client, messages)
+
+    calls = response.json()["choices"][0]["message"]["tool_calls"]
+    assert calls[0]["function"]["name"] == "open_surface"

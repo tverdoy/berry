@@ -58,7 +58,7 @@ class QuestionAnswer:
 def build_role_system_prompt(
     *,
     role: RoleDefinition | str,
-    task_title: str,
+    task_title: str | None,
     task_description: str = "",
     handoff: HandoffInput | None = None,
     artifacts: Sequence[ArtifactContext] = (),
@@ -68,6 +68,9 @@ def build_role_system_prompt(
 
     Пустые разделы в промпт не попадают: ход без handoff, артефактов и ответов получает
     только инструкцию роли и название задачи.
+
+    `task_title` None — блока задачи в промпте нет: у хода задачи нет. Так собирается
+    промпт основной сессии ассистента, у которого задачи ещё нет (D4).
     """
 
     definition = _resolve_role(role)
@@ -100,10 +103,17 @@ def _resolve_role(role: RoleDefinition | str) -> RoleDefinition:
     return definition
 
 
-def _task_block(*, task_title: str, task_description: str) -> str:
-    """Название и описание задачи: без описания остаётся только название."""
+def _task_block(*, task_title: str | None, task_description: str) -> str:
+    """Название и описание задачи: без описания остаётся только название.
 
+    Пустое название — блока задачи нет: у хода задачи нет.
+    """
+
+    if task_title is None:
+        return ""
     title = _mask_text(task_title.strip())
+    if not title:
+        return ""
     description = _mask_text(task_description.strip())
     lines = [f"{TASK_HEADING}: {title}"]
     if description:

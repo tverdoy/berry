@@ -1,7 +1,8 @@
-"""Таблицы Phase 3: вызовы тулзов, approval, политика, песочница, репозиторий, PR, MCP.
+"""Таблицы Phase 3: вызовы тулзов, политика, песочница, репозиторий, PR, MCP.
 
-Это таблицы состояния, а не проекции: по вызову тулза и по запросу подтверждения
-нужны выборки, отмена хода и аудит, поэтому состояние лежит в Postgres (D2, D4).
+Это таблицы состояния, а не проекции: по вызову тулза нужны выборки, отмена хода
+и аудит, поэтому состояние лежит в Postgres (D2, D4). Таблица подтверждений
+(`approvals`) переехала в слой офиса: `app.office.models.Approval` (D6).
 Секреты хранятся только в зашифрованном виде: открытые значения не попадают ни в
 таблицы, ни в логи, ни в события (D8).
 """
@@ -24,16 +25,12 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
-    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
-from app.office.contracts import APPROVAL_KIND_TOOL_CALL, APPROVAL_KINDS
 from app.tools.contracts import (
-    APPROVAL_PENDING,
-    APPROVAL_STATUSES,
     MCP_TRANSPORTS,
     SANDBOX_CREATING,
     SANDBOX_STATUSES,
@@ -170,73 +167,6 @@ class AgentToolCall(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
-
-
-class ToolApproval(Base):
-    """Подтверждение офиса: вызов тулза или приёмка задачи (D6).
-
-    Один вызов тулза — не более одного подтверждения: `tool_call_id` уникален
-    частичным индексом. У подтверждения приёмки вызова нет: его поля — задача,
-    шаг и описание результата. Создание помечает `requested_at`, решение —
-    `decided_at` и `decided_by`. Аргументы, описание результата и комментарий
-    хранятся в состоянии, но в события не попадают (D4, D10).
-    """
-
-    __tablename__ = "approvals"
-    __table_args__ = (
-        CheckConstraint(_in_clause("status", APPROVAL_STATUSES), name="approvals_status"),
-        CheckConstraint(_in_clause("kind", APPROVAL_KINDS), name="approvals_kind"),
-        Index(
-            "uq_approvals_tool_call_id",
-            "tool_call_id",
-            unique=True,
-            postgresql_where=text("tool_call_id IS NOT NULL"),
-        ),
-        Index("ix_approvals_session_id", "session_id"),
-        Index("ix_approvals_status", "status"),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    session_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("agent_sessions.id", ondelete="CASCADE"), nullable=False
-    )
-    turn_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("agent_turns.id", ondelete="CASCADE"), nullable=False
-    )
-    tool_call_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("agent_tool_calls.id", ondelete="CASCADE"),
-        nullable=True,
-    )
-    tool_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    arguments: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
-    # Вид подтверждения: вызов тулза или приёмка задачи (D6).
-    kind: Mapped[str] = mapped_column(
-        String(16),
-        nullable=False,
-        default=APPROVAL_KIND_TOOL_CALL,
-        server_default=APPROVAL_KIND_TOOL_CALL,
-    )
-    # Приёмка задачи: задача, шаг и описание результата.
-    task_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=True
-    )
-    step_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("task_steps.id", ondelete="CASCADE"), nullable=True
-    )
-    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
-    status: Mapped[str] = mapped_column(
-        String(16), nullable=False, default=APPROVAL_PENDING, server_default=APPROVAL_PENDING
-    )
-    requested_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
-    )
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    decided_by: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
-    )
-    comment: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class ProjectToolPolicy(Base):
