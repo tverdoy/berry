@@ -15,15 +15,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.errors import TurnActiveError
 from app.agent.events import AGENT_SESSION_ARCHIVED, AGENT_SESSION_CREATED
-from app.agent.models import SESSION_ACTIVE, SESSION_ARCHIVED, AgentSession, AgentUsage
+from app.agent.models import (
+    SESSION_ACTIVE,
+    SESSION_ARCHIVED,
+    SESSION_KIND_MAIN,
+    SESSION_KIND_SUBAGENT,
+    AgentSession,
+    AgentUsage,
+)
 from app.agent.turns import find_active_turn
 from app.core.errors import NotFoundError, ValidationError
 from app.events.publisher import publish
+from app.tools.models import AgentToolCall, SandboxRun, ToolApproval
 
 DEFAULT_TITLE = "Новая сессия"
 MAX_TITLE_LENGTH = 200
 DEFAULT_SESSION_PAGE_SIZE = 50
 MAX_SESSION_PAGE_SIZE = 200
+DEFAULT_TOOL_CALL_PAGE_SIZE = 200
+MAX_TOOL_CALL_PAGE_SIZE = 200
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,13 +104,18 @@ async def list_sessions(
     include_archived: bool = False,
     limit: int = DEFAULT_SESSION_PAGE_SIZE,
 ) -> list[AgentSession]:
-    """Сессии проекта: сначала недавно изменённые."""
+    """Сессии проекта: сначала недавно изменённые.
+
+    Дочерние сессии саб-агентов в список не попадают: пользователь видит только свои
+    диалоги (D9).
+    """
 
     if limit < 1 or limit > MAX_SESSION_PAGE_SIZE:
         raise ValidationError(f"Размер страницы должен быть от 1 до {MAX_SESSION_PAGE_SIZE}")
     stmt = select(AgentSession).where(
         AgentSession.workspace_id == workspace_id,
         AgentSession.project_id == project_id,
+        AgentSession.kind == SESSION_KIND_MAIN,
     )
     if not include_archived:
         stmt = stmt.where(AgentSession.status == SESSION_ACTIVE)
@@ -108,6 +123,79 @@ async def list_sessions(
         stmt.order_by(AgentSession.updated_at.desc(), AgentSession.created_at.desc()).limit(limit)
     )
     return list(result.scalars().all())
+
+
+async def create_subagent_session(
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    parent_session_id: uuid.UUID,
+    parent_turn_id: uuid.UUID,
+    title: str | None = None,
+) -> AgentSession:
+    """Дочерняя сессия саб-агента: вид, родитель и своя нумерация (D9).
+
+    Сессия саб-агента не показывается в списке сессий проекта, но её сообщения и
+    вызовы тулзов хранятся так же, как у основной сессии.
+    """
+
+    agent_session = AgentSession(
+        workspace_id=workspace_id,
+        project_id=project_id,
+        title=_validate_title(title),
+        status=SESSION_ACTIVE,
+        kind=SESSION_KIND_SUBAGENT,
+        parent_session_id=parent_session_id,
+        parent_turn_id=parent_turn_id,
+    )
+    session.add(agent_session)
+    await session.flush()
+    return agent_session
+
+
+async def list_tool_calls(
+    session: AsyncSession,
+    *,
+    agent_session: AgentSession,
+    limit: int = DEFAULT_TOOL_CALL_PAGE_SIZE,
+) -> list[AgentToolCall]:
+    """Вызовы тулзов сессии в порядке исполнения: последние сверху (D14)."""
+
+    if limit < 1 or limit > MAX_TOOL_CALL_PAGE_SIZE:
+        raise ValidationError(f"Размер страницы должен быть от 1 до {MAX_TOOL_CALL_PAGE_SIZE}")
+    result = await session.execute(
+        select(AgentToolCall)
+        .where(AgentToolCall.session_id == agent_session.id)
+        .order_by(AgentToolCall.seq.desc())
+        .limit(limit)
+    )
+    return list(result.scalars().all())
+
+
+async def list_tool_approvals(
+    session: AsyncSession, *, agent_session: AgentSession
+) -> list[ToolApproval]:
+    """Запросы подтверждения сессии: по ним дополняются вызовы тулзов (D14)."""
+
+    result = await session.execute(
+        select(ToolApproval).where(ToolApproval.session_id == agent_session.id)
+    )
+    return list(result.scalars().all())
+
+
+async def latest_sandbox_run(
+    session: AsyncSession, *, agent_session: AgentSession
+) -> SandboxRun | None:
+    """Последняя песочница сессии: None — песочницы ещё не было (D14)."""
+
+    result = await session.execute(
+        select(SandboxRun)
+        .where(SandboxRun.session_id == agent_session.id)
+        .order_by(SandboxRun.created_at.desc(), SandboxRun.id.desc())
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
 
 
 async def archive_session(session: AsyncSession, *, agent_session: AgentSession) -> bool:

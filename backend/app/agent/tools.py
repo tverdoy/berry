@@ -1,41 +1,66 @@
-"""Шов реестра тулзов: в Phase 2 реестр пуст (D11).
+"""Шов реестра тулзов: контракт живёт в `app.tools.contracts` (D11).
 
-Loop получает реестр через интерфейс и передаёт модели описания тулзов из него. Пока
-реестр пуст, модель не получает описаний, а её вызов тулза завершает ход отказом.
-Phase 3 заменит пустой реестр исполнением тулзов в песочнице.
+Модуль оставлен как точка входа для `app.agent`: runtime и цикл хода получают
+реестр через него и не знают о слое `app/tools`. Пока реестр хода пуст, модель не
+получает описаний тулзов, а её вызов тулза завершает ход отказом (D11 Phase 2).
 """
 
 from __future__ import annotations
 
-from typing import Any, Protocol
+from app.tools.contracts import (
+    EMPTY_TOOL_REGISTRY,
+    ApprovalExpired,
+    BuiltinTool,
+    EmptyToolRegistry,
+    ExecResult,
+    GitService,
+    McpService,
+    SandboxDriver,
+    SandboxManager,
+    SandboxProcess,
+    SandboxRunInfo,
+    SandboxSpec,
+    SubagentService,
+    ToolBinding,
+    ToolCallRequest,
+    ToolCancelled,
+    ToolExecutor,
+    ToolOutcome,
+    ToolRegistry,
+    ToolResult,
+    ToolRunContext,
+    ToolsError,
+    ToolServices,
+    ToolSpec,
+)
 
-from app.agent.adapters import ToolDefinition
+# Прежнее имя тулза в шве: спецификация и исполнение вызова.
+Tool = BuiltinTool
 
-
-class Tool(Protocol):
-    """Тулз: описание для модели и исполнение вызова."""
-
-    definition: ToolDefinition
-
-    async def execute(self, arguments: dict[str, Any]) -> str: ...
-
-
-class ToolRegistry(Protocol):
-    """Реестр тулзов: описания для запроса и поиск по имени."""
-
-    def definitions(self) -> tuple[ToolDefinition, ...]: ...
-
-    def get(self, name: str) -> Tool | None: ...
-
-
-class EmptyToolRegistry:
-    """Пустой реестр: описаний нет, любой вызов тулза неизвестен."""
-
-    def definitions(self) -> tuple[ToolDefinition, ...]:
-        return ()
-
-    def get(self, name: str) -> Tool | None:
-        return None
-
-
-EMPTY_TOOL_REGISTRY = EmptyToolRegistry()
+__all__ = [
+    "EMPTY_TOOL_REGISTRY",
+    "ApprovalExpired",
+    "BuiltinTool",
+    "EmptyToolRegistry",
+    "ExecResult",
+    "GitService",
+    "McpService",
+    "SandboxDriver",
+    "SandboxManager",
+    "SandboxProcess",
+    "SandboxRunInfo",
+    "SandboxSpec",
+    "SubagentService",
+    "Tool",
+    "ToolBinding",
+    "ToolCallRequest",
+    "ToolCancelled",
+    "ToolExecutor",
+    "ToolOutcome",
+    "ToolRegistry",
+    "ToolResult",
+    "ToolRunContext",
+    "ToolServices",
+    "ToolSpec",
+    "ToolsError",
+]

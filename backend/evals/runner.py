@@ -18,10 +18,11 @@ import uuid
 from collections.abc import Sequence
 
 import uvicorn
+from scripts.fake_mcp_server import create_app as create_mcp_app
 from scripts.fake_provider import DEFAULT_API_KEY, create_app
 
 from evals.cases import CASES, Case
-from evals.harness import Harness, ProviderProfile
+from evals.harness import EVAL_MCP_TOKEN, Harness, ProviderProfile
 
 
 def _free_port() -> int:
@@ -46,6 +47,24 @@ async def _start_fake_provider() -> tuple[uvicorn.Server, asyncio.Task[None], st
     while not server.started:  # noqa: ASYNC110 - короткое ожидание старта сервера
         await asyncio.sleep(0.05)
     return server, task, f"http://127.0.0.1:{port}/v1"
+
+
+async def _start_fake_mcp() -> tuple[uvicorn.Server, asyncio.Task[None], str]:
+    """Поднимает фиктивный MCP-сервер на свободном порту: адрес точки входа JSON-RPC."""
+
+    port = _free_port()
+    config = uvicorn.Config(
+        create_mcp_app(token=EVAL_MCP_TOKEN),
+        host="127.0.0.1",
+        port=port,
+        log_level="warning",
+        lifespan="off",
+    )
+    server = uvicorn.Server(config)
+    task = asyncio.create_task(server.serve())
+    while not server.started:  # noqa: ASYNC110 - короткое ожидание старта сервера
+        await asyncio.sleep(0.05)
+    return server, task, f"http://127.0.0.1:{port}/mcp"
 
 
 def _real_profile() -> ProviderProfile:
@@ -151,11 +170,18 @@ def main() -> int:
     cases = [case for case in CASES if not selected or case.name in selected]
 
     async def run() -> int:
-        server: uvicorn.Server | None = None
-        task: asyncio.Task[None] | None = None
+        servers: list[tuple[uvicorn.Server, asyncio.Task[None]]] = []
         if args.provider == "fake":
-            server, task, base_url = await _start_fake_provider()
-            profile = ProviderProfile(base_url=base_url, api_key=DEFAULT_API_KEY, fake=True)
+            provider_server, provider_task, base_url = await _start_fake_provider()
+            servers.append((provider_server, provider_task))
+            mcp_server, mcp_task, mcp_url = await _start_fake_mcp()
+            servers.append((mcp_server, mcp_task))
+            profile = ProviderProfile(
+                base_url=base_url,
+                api_key=DEFAULT_API_KEY,
+                fake=True,
+                mcp_url=mcp_url,
+            )
             print(f"eval: фиктивный провайдер {base_url}, сценариев: {len(cases)}")
         else:
             profile = _real_profile()
@@ -163,7 +189,7 @@ def main() -> int:
         try:
             return await _run(profile, cases)
         finally:
-            if server is not None and task is not None:
+            for server, task in servers:
                 server.should_exit = True
                 await task
 

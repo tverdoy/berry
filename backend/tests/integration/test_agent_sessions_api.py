@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from app.agent.models import AgentUsage
+from app.agent.models import AgentSession, AgentUsage
+from app.tools.models import AgentToolCall, SandboxRun, ToolApproval
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.helpers import ClientFactory, Member, Team, create_team, csrf_headers, read_events
@@ -380,3 +382,256 @@ async def test_usage_of_session_is_readable_by_all_roles(
     assert rows[0]["currency"] == "USD"
     assert rows[0]["purpose"] == "turn"
     assert viewer_response.status_code == 200
+
+
+async def _seed_tool_call(
+    db_session: AsyncSession,
+    *,
+    session_id: uuid.UUID,
+    turn_id: uuid.UUID,
+    decided_by: uuid.UUID | None = None,
+    approval_status: str | None = None,
+    approval_comment: str | None = None,
+    status: str = "succeeded",
+    is_error: bool = False,
+    error_code: str | None = None,
+) -> AgentToolCall:
+    """Запись вызова тулза с запросом подтверждения: как её оставил бы исполнитель."""
+
+    moment = datetime.now(UTC)
+    call = AgentToolCall(
+        session_id=session_id,
+        turn_id=turn_id,
+        seq=5,
+        iteration=1,
+        position=1,
+        name="shell_exec",
+        kind="builtin",
+        arguments={"command": "ls"},
+        status=status,
+        result="вывод команды",
+        is_error=is_error,
+        error_code=error_code,
+        duration_ms=120,
+        started_at=moment,
+        finished_at=moment,
+    )
+    db_session.add(call)
+    await db_session.flush()
+    if approval_status is not None:
+        db_session.add(
+            ToolApproval(
+                session_id=session_id,
+                turn_id=turn_id,
+                tool_call_id=call.id,
+                tool_name="shell_exec",
+                arguments={"command": "ls"},
+                status=approval_status,
+                requested_at=moment,
+                expires_at=moment + timedelta(minutes=10),
+                decided_at=moment,
+                decided_by=decided_by,
+                comment=approval_comment,
+            )
+        )
+    await db_session.commit()
+    return call
+
+
+async def test_tool_calls_of_session_expose_state_and_approval(
+    client_factory: ClientFactory, db_session: AsyncSession
+) -> None:
+    """Состав ответа вызовов тулзов: аргументы, статус, результат и подтверждение (D14)."""
+
+    team = await create_team(client_factory, roles=("member",))
+    member = team.by_role("member")
+    project_id = await _create_project(team)
+    await _assign_model(team)
+    agent_session = await _create_session(member, team, project_id)
+    sent = await _send(member, team, project_id, agent_session["id"])
+    turn_id = uuid.UUID(sent.json()["turn"]["id"])
+    call = await _seed_tool_call(
+        db_session,
+        session_id=uuid.UUID(agent_session["id"]),
+        turn_id=turn_id,
+        decided_by=team.owner.user_id,
+        approval_status="approved",
+        approval_comment="можно",
+    )
+
+    response = await member.client.get(
+        f"{_sessions_url(team, project_id)}/{agent_session['id']}/tool-calls"
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert list(body) == ["tool_calls"]
+    assert len(body["tool_calls"]) == 1
+    item = body["tool_calls"][0]
+    assert item["id"] == str(call.id)
+    assert item["turn_id"] == str(turn_id)
+    assert item["seq"] == 5
+    assert item["iteration"] == 1
+    assert item["name"] == "shell_exec"
+    assert item["kind"] == "builtin"
+    assert item["arguments"] == {"command": "ls"}
+    assert item["status"] == "succeeded"
+    assert item["result"] == "вывод команды"
+    assert item["result_length"] == len("вывод команды")
+    assert item["is_error"] is False
+    assert item["error_code"] is None
+    assert item["approval"]["status"] == "approved"
+    assert item["approval"]["decided_by"] == str(team.owner.user_id)
+    assert item["approval"]["comment"] == "можно"
+    assert item["sandbox_run_id"] is None
+    assert item["subagent_session_id"] is None
+    assert item["mcp_server_id"] is None
+    assert item["started_at"] is not None
+    assert item["finished_at"] is not None
+
+
+async def test_tool_calls_are_readable_by_all_roles(
+    client_factory: ClientFactory, db_session: AsyncSession
+) -> None:
+    """Чтение вызовов тулзов доступно всем ролям сессии (D13)."""
+
+    team = await create_team(client_factory, roles=("member", "viewer"))
+    member = team.by_role("member")
+    viewer = team.by_role("viewer")
+    project_id = await _create_project(team)
+    await _assign_model(team)
+    agent_session = await _create_session(member, team, project_id)
+    sent = await _send(member, team, project_id, agent_session["id"])
+    turn_id = uuid.UUID(sent.json()["turn"]["id"])
+    await _seed_tool_call(
+        db_session,
+        session_id=uuid.UUID(agent_session["id"]),
+        turn_id=turn_id,
+        status="denied",
+        is_error=True,
+        error_code="approval_denied",
+    )
+
+    base = f"{_sessions_url(team, project_id)}/{agent_session['id']}"
+    response = await viewer.client.get(f"{base}/tool-calls")
+    sandbox = await viewer.client.get(f"{base}/sandbox")
+
+    assert response.status_code == 200, response.text
+    item = response.json()["tool_calls"][0]
+    assert item["status"] == "denied"
+    assert item["is_error"] is True
+    assert item["error_code"] == "approval_denied"
+    assert item["approval"] is None
+    assert sandbox.status_code == 200
+    assert sandbox.json() is None
+
+
+async def test_tool_calls_of_another_workspace_are_not_found(
+    client_factory: ClientFactory,
+) -> None:
+    """Чужая сессия не раскрывается: ответ 404, а не пустой список (D13)."""
+
+    team = await create_team(client_factory, roles=("member",))
+    member = team.by_role("member")
+    project_id = await _create_project(team)
+    await _create_session(member, team, project_id)
+
+    other = await team.owner.client.post(
+        "/api/workspaces",
+        json={"name": "Other"},
+        headers=csrf_headers(team.owner.csrf),
+    )
+    foreign_workspace = other.json()["id"]
+    foreign_project = await team.owner.client.post(
+        f"/api/workspaces/{foreign_workspace}/projects",
+        json={"name": "Foreign", "visibility": "workspace"},
+        headers=csrf_headers(team.owner.csrf),
+    )
+    foreign_session = await team.owner.client.post(
+        f"/api/workspaces/{foreign_workspace}/projects/{foreign_project.json()['id']}"
+        "/agent-sessions",
+        json={},
+        headers=csrf_headers(team.owner.csrf),
+    )
+
+    response = await member.client.get(
+        f"/api/workspaces/{foreign_workspace}/projects/{foreign_project.json()['id']}"
+        f"/agent-sessions/{foreign_session.json()['id']}/tool-calls"
+    )
+    sandbox = await member.client.get(
+        f"/api/workspaces/{foreign_workspace}/projects/{foreign_project.json()['id']}"
+        f"/agent-sessions/{foreign_session.json()['id']}/sandbox"
+    )
+
+    assert response.status_code == 404
+    assert sandbox.status_code == 404
+
+
+async def test_sandbox_of_session_returns_last_run(
+    client_factory: ClientFactory, db_session: AsyncSession
+) -> None:
+    """Песочница сессии: последняя запись или null, если песочницы не было (D14)."""
+
+    team = await create_team(client_factory, roles=("member",))
+    member = team.by_role("member")
+    project_id = await _create_project(team)
+    await _assign_model(team)
+    agent_session = await _create_session(member, team, project_id)
+    sent = await _send(member, team, project_id, agent_session["id"])
+    turn_id = uuid.UUID(sent.json()["turn"]["id"])
+    moment = datetime.now(UTC)
+    db_session.add(
+        SandboxRun(
+            session_id=uuid.UUID(agent_session["id"]),
+            turn_id=turn_id,
+            status="stopped",
+            image="alpine:3.20",
+            container_name="berry-sandbox-1",
+            workspace_path="/var/lib/berry/sandbox/workspace",
+            branch="agent/abcdef12/34567890",
+            base_commit="a" * 40,
+            started_at=moment,
+            finished_at=moment,
+        )
+    )
+    await db_session.commit()
+
+    response = await member.client.get(
+        f"{_sessions_url(team, project_id)}/{agent_session['id']}/sandbox"
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "stopped"
+    assert body["image"] == "alpine:3.20"
+    assert body["container_name"] == "berry-sandbox-1"
+    assert body["workspace_path"] == "/var/lib/berry/sandbox/workspace"
+    assert body["branch"] == "agent/abcdef12/34567890"
+    assert body["turn_id"] == str(turn_id)
+
+
+async def test_subagent_sessions_are_hidden_from_session_list(
+    client_factory: ClientFactory, db_session: AsyncSession
+) -> None:
+    """В списке сессий проекта только основные сессии: саб-агентов не видно (D9, D14)."""
+
+    team = await create_team(client_factory, roles=("member",))
+    member = team.by_role("member")
+    project_id = await _create_project(team)
+    agent_session = await _create_session(member, team, project_id)
+    db_session.add(
+        AgentSession(
+            workspace_id=team.workspace_id,
+            project_id=uuid.UUID(project_id),
+            title="Саб-агент",
+            status="active",
+            kind="subagent",
+            parent_session_id=uuid.UUID(agent_session["id"]),
+        )
+    )
+    await db_session.commit()
+
+    listed = await member.client.get(_sessions_url(team, project_id))
+
+    assert listed.status_code == 200
+    assert [item["id"] for item in listed.json()] == [agent_session["id"]]

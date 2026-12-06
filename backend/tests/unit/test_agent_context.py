@@ -5,14 +5,16 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from app.agent.adapters import Done, ServedModel, TextDelta, Usage
+from app.agent.adapters import Done, ServedModel, TextDelta, ToolCallBlock, ToolResultBlock, Usage
 from app.agent.context import (
     COMPACTION_SYSTEM_PROMPT,
     SUMMARY_PREFIX,
     CompactionError,
     build_request_messages,
     build_system_prompt,
+    compaction_plan,
     estimate_tokens,
+    merge_context,
     messages_to_compact,
     needs_compaction,
     rebuild_conversation,
@@ -23,9 +25,12 @@ from app.agent.errors import ProviderError, ProviderErrorCode
 from app.agent.models import (
     MESSAGE_ROLE_ASSISTANT,
     MESSAGE_ROLE_SUMMARY,
+    MESSAGE_ROLE_TOOL,
     MESSAGE_ROLE_USER,
     AgentMessage,
 )
+from app.tools.contracts import TOOL_CALL_SUCCEEDED, TOOL_KIND_BUILTIN
+from app.tools.models import AgentToolCall
 
 from tests.agent_helpers import Fail, ScriptedAdapter, resolved_model
 
@@ -39,6 +44,30 @@ def _message(
         content=content,
         seq=seq,
         covers_through_seq=covers_through_seq,
+    )
+
+
+def _call(
+    *,
+    seq: int,
+    name: str = "fs_read",
+    result: str | None = "содержимое файла",
+    is_error: bool = False,
+) -> AgentToolCall:
+    """Запись вызова тулза: та же нумерация сессии, что и у сообщений (D2)."""
+
+    return AgentToolCall(
+        session_id=uuid.uuid4(),
+        turn_id=uuid.uuid4(),
+        seq=seq,
+        iteration=1,
+        position=1,
+        name=name,
+        kind=TOOL_KIND_BUILTIN,
+        arguments={"path": "a.txt"},
+        status=TOOL_CALL_SUCCEEDED,
+        result=result,
+        is_error=is_error,
     )
 
 
@@ -102,6 +131,151 @@ def test_messages_to_compact_keeps_last_messages() -> None:
 
     assert [item.seq for item in messages_to_compact(conversation, keep=2)] == [2, 3, 4]
     assert messages_to_compact(conversation, keep=10) == ()
+
+
+def test_merge_context_orders_messages_calls_and_results() -> None:
+    """Сообщения и вызовы сливаются по общему номеру сессии (D2)."""
+
+    history = [
+        _message(MESSAGE_ROLE_USER, "прочитай файл", 1),
+        _message(MESSAGE_ROLE_ASSISTANT, "читаю", 2),
+        _message(MESSAGE_ROLE_TOOL, "[]", 5),
+    ]
+    calls = (_call(seq=3), _call(seq=4, name="fs_list", result="список файлов"))
+
+    messages = merge_context(history, calls)
+
+    assert [message.role for message in messages] == ["user", "assistant", "tool"]
+    assistant = messages[1].content
+    assert isinstance(assistant[0], type(assistant[0]))
+    assert [block.name for block in assistant if isinstance(block, ToolCallBlock)] == [
+        "fs_read",
+        "fs_list",
+    ]
+    result = messages[2].content
+    assert len(result) == 2
+    assert all(isinstance(block, ToolResultBlock) for block in result)
+    assert [block.content for block in result if isinstance(block, ToolResultBlock)] == [
+        "содержимое файла",
+        "список файлов",
+    ]
+
+
+def test_context_continues_after_tool_call() -> None:
+    """После тулза в контексте есть вызов и результат его исполнения (D2)."""
+
+    call = _call(seq=3)
+    history = [
+        _message(MESSAGE_ROLE_USER, "прочитай файл", 1),
+        _message(MESSAGE_ROLE_ASSISTANT, "читаю", 2),
+        _message(MESSAGE_ROLE_TOOL, "[]", 4),
+    ]
+
+    messages = merge_context(history, (call,))
+
+    assert [message.role for message in messages] == ["user", "assistant", "tool"]
+    tool_message = messages[2]
+    assert len(tool_message.content) == 1
+    block = tool_message.content[0]
+    assert isinstance(block, ToolResultBlock)
+    assert block.tool_call_id == str(call.id)
+    assert block.content == "содержимое файла"
+
+
+def test_tool_result_survives_without_call_record() -> None:
+    """Записи вызова нет: результат берётся из сообщения роли tool."""
+
+    history = [
+        _message(MESSAGE_ROLE_USER, "прочитай файл", 1),
+        _message(
+            MESSAGE_ROLE_TOOL,
+            '[{"tool_call_id": "call-1", "name": "fs_read", "content": "из сообщения",'
+            ' "is_error": false, "error_code": null}]',
+            2,
+        ),
+    ]
+
+    messages = merge_context(history, ())
+
+    assert [message.role for message in messages] == ["user", "tool"]
+    block = messages[1].content[0]
+    assert isinstance(block, ToolResultBlock)
+    assert block.tool_call_id == "call-1"
+    assert block.content == "из сообщения"
+
+
+def test_estimate_tokens_counts_tool_calls_and_results() -> None:
+    """Вызовы и результаты занимают место в окне модели (D2)."""
+
+    messages = merge_context(
+        [
+            _message(MESSAGE_ROLE_USER, "x", 1),
+            _message(MESSAGE_ROLE_TOOL, "[]", 3),
+        ],
+        (_call(seq=2, result="y" * 40),),
+    )
+
+    without_tools = estimate_tokens(merge_context([_message(MESSAGE_ROLE_USER, "x", 1)], ()))
+    assert estimate_tokens(messages) > without_tools
+
+
+def test_compaction_plan_covers_tool_calls_and_results() -> None:
+    """Граница сжатия покрывает вызовы: после неё порядок сохраняется (D2)."""
+
+    history = [_message(MESSAGE_ROLE_USER, f"сообщение {index}", index) for index in range(1, 6)]
+    calls = (_call(seq=2), _call(seq=4, name="fs_list"))
+    conversation = rebuild_conversation(
+        system_prompt="Системный промпт",
+        summary=_message(MESSAGE_ROLE_SUMMARY, "сводка", 0, covers_through_seq=0),
+        history=history,
+        tool_calls=calls,
+    )
+
+    plan = compaction_plan(conversation, keep=2)
+
+    assert [item.seq for item in plan.messages] == [1, 2, 3]
+    assert [item.seq for item in plan.tool_calls] == [2]
+    assert plan.covers_through_seq == 3
+    assert plan.kept_messages == 2
+
+
+def test_kept_context_after_compaction_keeps_order() -> None:
+    """После границы сжатия вызовы и результаты идут в исходном порядке."""
+
+    history = [
+        _message(MESSAGE_ROLE_USER, "прочитай файл", 1),
+        _message(MESSAGE_ROLE_ASSISTANT, "читаю", 2),
+        _message(MESSAGE_ROLE_TOOL, "[]", 4),
+        _message(MESSAGE_ROLE_USER, "ещё вопрос", 5),
+    ]
+    calls = (_call(seq=3),)
+    conversation = rebuild_conversation(
+        system_prompt="Системный промпт",
+        summary=_message(MESSAGE_ROLE_SUMMARY, "сводка", 0, covers_through_seq=0),
+        history=history,
+        tool_calls=calls,
+    )
+
+    plan = compaction_plan(conversation, keep=2)
+    kept_calls = tuple(item for item in calls if item.seq > plan.covers_through_seq)
+    rebuilt = rebuild_conversation(
+        system_prompt="Системный промпт",
+        summary=_message(
+            MESSAGE_ROLE_SUMMARY, "сводка", 0, covers_through_seq=plan.covers_through_seq
+        ),
+        history=history[len(plan.messages) :],
+        tool_calls=kept_calls,
+    )
+
+    # Вызов (seq 3) и его результат (seq 4) остаются после границы и идут по порядку.
+    assert [message.role for message in rebuilt.messages] == [
+        "system",
+        "system",
+        "assistant",
+        "tool",
+        "user",
+    ]
+    assert rebuilt.messages[4].content[0].text == "ещё вопрос"  # type: ignore[union-attr]
 
 
 async def test_summarize_history_collects_text_and_usage() -> None:

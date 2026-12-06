@@ -193,6 +193,12 @@
   background: var(--color-surface);
 }
 
+.assistant-message--tool {
+  align-self: flex-start;
+  background: var(--color-surface-sunken);
+  border-left-width: var(--border-width-accent);
+}
+
 .assistant-message--streaming {
   border-color: var(--color-accent);
 }
@@ -237,6 +243,171 @@
 
 .assistant-message__status--cancelled {
   color: var(--color-warning);
+}
+
+/* Блок вызова тулза. */
+
+.assistant-tool-call {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-width: 46rem;
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-left-width: var(--border-width-accent);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.assistant-tool-call__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.assistant-tool-call__name {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.assistant-tool-call__badges {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.assistant-tool-call__duration {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.assistant-tool-call__error {
+  color: var(--color-danger);
+  font-size: var(--font-size-xs);
+}
+
+.assistant-tool-call__details {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.assistant-tool-call__label {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.assistant-tool-call__code {
+  max-height: 16rem;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  overflow: auto;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+  font-size: var(--font-size-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Карточка подтверждения. */
+
+.assistant-approval {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-width: 46rem;
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--color-warning);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.assistant-approval__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.assistant-approval__title {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.assistant-approval__badges {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.assistant-approval__tool {
+  font-size: var(--font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.assistant-approval__code {
+  max-height: 12rem;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  overflow: auto;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+  font-size: var(--font-size-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.assistant-approval__deadline,
+.assistant-approval__decided,
+.assistant-approval__readonly {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.assistant-approval__actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* Блок саб-агента. */
+
+.assistant-subagent {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-width: 46rem;
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-left-width: var(--border-width-accent);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+}
+
+.assistant-subagent__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.assistant-subagent__name {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+}
+
+.assistant-subagent__facts {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
 }
 
 /* Поле ввода. */

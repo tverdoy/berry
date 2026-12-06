@@ -36,9 +36,15 @@ SCOPE_PROJECT = "project"
 
 SESSION_ACTIVE = "active"
 SESSION_ARCHIVED = "archived"
+# Вид сессии: основная или дочерняя сессия саб-агента (D9).
+SESSION_KIND_MAIN = "main"
+SESSION_KIND_SUBAGENT = "subagent"
+SESSION_KINDS = (SESSION_KIND_MAIN, SESSION_KIND_SUBAGENT)
 MESSAGE_ROLE_USER = "user"
 MESSAGE_ROLE_ASSISTANT = "assistant"
 MESSAGE_ROLE_SUMMARY = "summary"
+# Результаты вызовов тулзов приходят в контекст сообщением роли tool (D2).
+MESSAGE_ROLE_TOOL = "tool"
 TURN_QUEUED = "queued"
 TURN_RUNNING = "running"
 TURN_SUCCEEDED = "succeeded"
@@ -49,8 +55,34 @@ STREAM_DELTA = "delta"
 STREAM_TURN_COMPLETED = "turn_completed"
 STREAM_TURN_FAILED = "turn_failed"
 STREAM_TURN_CANCELLED = "turn_cancelled"
+# Типы событий потока Phase 3: вызовы тулзов, подтверждения и саб-агенты (D11).
+STREAM_TOOL_CALL_STARTED = "tool_call_started"
+STREAM_TOOL_CALL_COMPLETED = "tool_call_completed"
+STREAM_APPROVAL_REQUESTED = "approval_requested"
+STREAM_APPROVAL_RESOLVED = "approval_resolved"
+STREAM_SUBAGENT_STARTED = "subagent_started"
+STREAM_SUBAGENT_COMPLETED = "subagent_completed"
+STREAM_EVENT_TYPES = (
+    STREAM_TURN_STARTED,
+    STREAM_DELTA,
+    STREAM_TURN_COMPLETED,
+    STREAM_TURN_FAILED,
+    STREAM_TURN_CANCELLED,
+    STREAM_TOOL_CALL_STARTED,
+    STREAM_TOOL_CALL_COMPLETED,
+    STREAM_APPROVAL_REQUESTED,
+    STREAM_APPROVAL_RESOLVED,
+    STREAM_SUBAGENT_STARTED,
+    STREAM_SUBAGENT_COMPLETED,
+)
+# Ограничение типа события потока собирается из списка типов: набор один.
+STREAM_EVENT_TYPE_CHECK = (
+    "type IN (" + ", ".join(f"'{value}'" for value in STREAM_EVENT_TYPES) + ")"
+)
 USAGE_PURPOSE_TURN = "turn"
 USAGE_PURPOSE_COMPACTION = "compaction"
+# Расход саб-агента пишется в родительскую сессию (D9).
+USAGE_PURPOSE_SUBAGENT = "subagent"
 
 
 class ModelProvider(Base):
@@ -204,6 +236,7 @@ class AgentSession(Base):
     __tablename__ = "agent_sessions"
     __table_args__ = (
         CheckConstraint("status IN ('active', 'archived')", name="agent_sessions_status"),
+        CheckConstraint("kind IN ('main', 'subagent')", name="agent_sessions_kind"),
         Index("ix_agent_sessions_workspace_id", "workspace_id"),
         Index("ix_agent_sessions_project_id", "project_id"),
     )
@@ -217,6 +250,18 @@ class AgentSession(Base):
     )
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default=SESSION_ACTIVE)
+    # Основная сессия проекта или дочерняя сессия саб-агента (D9).
+    kind: Mapped[str] = mapped_column(
+        String(16), nullable=False, default=SESSION_KIND_MAIN, server_default=SESSION_KIND_MAIN
+    )
+    # Сессия и ход родителя: заполняются только для саб-агента (D9).
+    # Ссылка на родительский ход soft: внешний ключ создал бы цикл со ссылкой
+    # agent_turns.session_id -> agent_sessions.id, и Alembic перестал бы сверять
+    # эти ограничения.
+    parent_session_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("agent_sessions.id", ondelete="SET NULL"), nullable=True
+    )
+    parent_turn_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
     )
@@ -288,7 +333,9 @@ class AgentMessage(Base):
 
     __tablename__ = "agent_messages"
     __table_args__ = (
-        CheckConstraint("role IN ('user', 'assistant', 'summary')", name="agent_messages_role"),
+        CheckConstraint(
+            "role IN ('user', 'assistant', 'summary', 'tool')", name="agent_messages_role"
+        ),
         UniqueConstraint("session_id", "seq", name="uq_agent_messages_session_id"),
         Index(
             "uq_agent_messages_client_id",
@@ -326,10 +373,7 @@ class AgentStreamEvent(Base):
 
     __tablename__ = "agent_stream_events"
     __table_args__ = (
-        CheckConstraint(
-            "type IN ('turn_started', 'delta', 'turn_completed', 'turn_failed', 'turn_cancelled')",
-            name="agent_stream_events_type",
-        ),
+        CheckConstraint(STREAM_EVENT_TYPE_CHECK, name="agent_stream_events_type"),
         UniqueConstraint("session_id", "seq", name="uq_agent_stream_events_session_id"),
         Index("ix_agent_stream_events_created_at", "created_at"),
     )
@@ -360,7 +404,9 @@ class AgentUsage(Base):
 
     __tablename__ = "agent_usage"
     __table_args__ = (
-        CheckConstraint("purpose IN ('turn', 'compaction')", name="agent_usage_purpose"),
+        CheckConstraint(
+            "purpose IN ('turn', 'compaction', 'subagent')", name="agent_usage_purpose"
+        ),
         Index("ix_agent_usage_session_id", "session_id"),
     )
 
@@ -383,6 +429,10 @@ class AgentUsage(Base):
     cost: Mapped[Decimal | None] = mapped_column(Numeric(14, 6), nullable=True)
     currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
     purpose: Mapped[str] = mapped_column(String(16), nullable=False, default=USAGE_PURPOSE_TURN)
+    # Саб-агент: расход пишется в сессию родителя со ссылкой на дочернюю (D9).
+    subagent_session_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("agent_sessions.id", ondelete="SET NULL"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

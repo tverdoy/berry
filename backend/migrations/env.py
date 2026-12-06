@@ -9,6 +9,7 @@ from logging.config import fileConfig
 import app.agent.models
 import app.events.models
 import app.identity.models
+import app.tools.models
 import app.worker.models  # noqa: F401
 from alembic import context
 from app.core.config import get_settings

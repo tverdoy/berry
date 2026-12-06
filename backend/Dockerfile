@@ -8,11 +8,18 @@ ENV PYTHONUNBUFFERED=1 \
 
 # uv ставится из PyPI: образ из GHCR недоступен в окружениях без доступа к pkg-containers.
 RUN pip install --no-cache-dir uv==0.5.9
+
+# git нужен воркеру: зеркало репозитория, рабочая копия и публикация ветки (D6).
+RUN apt-get update     && apt-get install -y --no-install-recommends git ca-certificates     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 
 # Зависимости отдельным слоем: пересобираются только при изменении pyproject.toml или uv.lock.
 COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-dev --no-install-project
+
+# docker-cli нужен воркеру: песочница запускается через CLI docker по сокету демона (D5).
+# Слой отдельный и лежит после зависимостей: правка CLI не инвалидирует слой с пакетами Python.
+RUN apt-get update     && apt-get install -y --no-install-recommends docker-cli     && rm -rf /var/lib/apt/lists/*
 
 COPY app ./app
 COPY scripts ./scripts

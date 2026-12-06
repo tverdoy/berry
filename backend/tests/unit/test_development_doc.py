@@ -9,9 +9,11 @@ from app.core.config import Settings
 
 DOC = Path(__file__).resolve().parents[3] / "docs" / "DEVELOPMENT.md"
 
-# Переменные, которые читает не Settings, а тестовый раннер, eval-набор или фронтенд.
+# Переменные, которые читает не Settings, а тестовый раннер, eval-набор, фронтенд
+# или Docker Compose.
 EXTERNAL_VARIABLES = frozenset(
     {
+        "BERRY_DOCKER_GID",
         "BERRY_TEST_DATABASE_URL",
         "BERRY_E2E_FAKE_PROVIDER_URL",
         "BERRY_EVAL_BASE_URL",

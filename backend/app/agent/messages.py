@@ -8,7 +8,9 @@
 
 from __future__ import annotations
 
+import json
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from sqlalchemy import func, select
@@ -19,6 +21,7 @@ from app.agent.events import AGENT_MESSAGE_ADDED
 from app.agent.models import (
     MESSAGE_ROLE_ASSISTANT,
     MESSAGE_ROLE_SUMMARY,
+    MESSAGE_ROLE_TOOL,
     MESSAGE_ROLE_USER,
     SESSION_ACTIVE,
     AgentMessage,
@@ -26,8 +29,14 @@ from app.agent.models import (
 )
 from app.core.errors import ValidationError
 from app.events.publisher import publish
+from app.tools.models import AgentToolCall
 
-MESSAGE_ROLES = (MESSAGE_ROLE_USER, MESSAGE_ROLE_ASSISTANT, MESSAGE_ROLE_SUMMARY)
+MESSAGE_ROLES = (
+    MESSAGE_ROLE_USER,
+    MESSAGE_ROLE_ASSISTANT,
+    MESSAGE_ROLE_SUMMARY,
+    MESSAGE_ROLE_TOOL,
+)
 MAX_CLIENT_MESSAGE_ID_LENGTH = 128
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 200
@@ -48,6 +57,17 @@ class MessagePage:
     messages: list[AgentMessage]
     has_more: bool
     next_before_seq: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class ToolResultRecord:
+    """Результат вызова тулза для сообщения роли `tool` (D2)."""
+
+    tool_call_id: uuid.UUID
+    name: str
+    content: str
+    is_error: bool = False
+    error_code: str | None = None
 
 
 async def find_message_by_client_id(
@@ -96,7 +116,7 @@ async def add_message(
         session_id=agent_session.id,
         role=role,
         content=content,
-        seq=await _next_seq(session, session_id=agent_session.id),
+        seq=await next_session_seq(session, session_id=agent_session.id),
         client_message_id=client_message_id,
         covers_through_seq=covers_through_seq,
         turn_id=turn_id,
@@ -118,6 +138,39 @@ async def add_message(
         workspace_id=agent_session.workspace_id,
     )
     return AddedMessage(message=message, created=True)
+
+
+async def add_tool_result_message(
+    session: AsyncSession,
+    *,
+    agent_session: AgentSession,
+    results: Sequence[ToolResultRecord],
+    turn_id: uuid.UUID | None = None,
+) -> AddedMessage:
+    """Сохраняет результаты группы вызовов тулзов как сообщение роли `tool` (D2).
+
+    Содержимое — список результатов в JSON: структура результата сохраняется, а порядок
+    вызовов внутри группы совпадает с порядком исполнения.
+    """
+
+    payload = [
+        {
+            "tool_call_id": str(item.tool_call_id),
+            "name": item.name,
+            "content": item.content,
+            "is_error": item.is_error,
+            "error_code": item.error_code,
+        }
+        for item in results
+    ]
+    content = json.dumps(payload, ensure_ascii=False)
+    return await add_message(
+        session,
+        agent_session=agent_session,
+        role=MESSAGE_ROLE_TOOL,
+        content=content,
+        turn_id=turn_id,
+    )
 
 
 async def list_messages(
@@ -166,17 +219,27 @@ def _validate_message(*, role: str, content: str, client_message_id: str | None)
         )
 
 
-async def _next_seq(session: AsyncSession, *, session_id: uuid.UUID) -> int:
-    """Следующий порядковый номер сообщения сессии."""
+async def next_session_seq(session: AsyncSession, *, session_id: uuid.UUID) -> int:
+    """Следующий порядковый номер сессии: общая нумерация сообщений и вызовов тулзов.
+
+    Номер берётся максимумом по обеим таблицам под блокировкой строки сессии: сообщения
+    и вызовы тулзов делят одну нумерацию, поэтому порядок в контексте один (D2).
+    Исполнитель вызовов берёт номер тем же способом.
+    """
 
     # Блокировка строки сессии сериализует писателей: без неё два параллельных запроса
     # получили бы один `seq` и упали бы на уникальном ограничении.
     await session.execute(
         select(AgentSession.id).where(AgentSession.id == session_id).with_for_update()
     )
-    current = await session.execute(
+    messages = await session.execute(
         select(func.coalesce(func.max(AgentMessage.seq), 0)).where(
             AgentMessage.session_id == session_id
         )
     )
-    return int(current.scalar_one()) + 1
+    calls = await session.execute(
+        select(func.coalesce(func.max(AgentToolCall.seq), 0)).where(
+            AgentToolCall.session_id == session_id
+        )
+    )
+    return max(int(messages.scalar_one()), int(calls.scalar_one())) + 1

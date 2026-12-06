@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -17,6 +18,7 @@ from app.agent.adapters import Usage
 from app.agent.events import AGENT_USAGE_RECORDED
 from app.agent.models import (
     USAGE_PURPOSE_COMPACTION,
+    USAGE_PURPOSE_SUBAGENT,
     USAGE_PURPOSE_TURN,
     AgentSession,
     AgentTurn,
@@ -28,7 +30,7 @@ from app.events.publisher import publish
 
 TOKENS_PER_PRICE_UNIT = Decimal(1_000_000)
 COST_QUANTUM = Decimal("0.000001")
-USAGE_PURPOSES = (USAGE_PURPOSE_TURN, USAGE_PURPOSE_COMPACTION)
+USAGE_PURPOSES = (USAGE_PURPOSE_TURN, USAGE_PURPOSE_COMPACTION, USAGE_PURPOSE_SUBAGENT)
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,11 +87,13 @@ async def record_usage(
     usage: Usage,
     purpose: str = USAGE_PURPOSE_TURN,
     served_model: str | None = None,
+    subagent_session_id: uuid.UUID | None = None,
 ) -> AgentUsage:
     """Сохраняет токены и стоимость вызова и публикует событие использования.
 
     `served_model` — идентификатор модели, которую провайдер обслужил на самом деле
     (D15): он может отличаться от настроенного, если шлюз маршрутизировал диалог.
+    Расход саб-агента пишется в сессию родителя со ссылкой на дочернюю сессию (D9).
     """
 
     if purpose not in USAGE_PURPOSES:
@@ -108,6 +112,7 @@ async def record_usage(
         cost=cost.amount if cost is not None else None,
         currency=cost.currency if cost is not None else None,
         purpose=purpose,
+        subagent_session_id=subagent_session_id,
     )
     session.add(row)
     await session.flush()

@@ -1,8 +1,9 @@
 # Security
 
-Ревью безопасности Phase 1 (change `office-foundation`) и Phase 2 (change
-`office-agent-runtime`). Каждый пункт чеклиста закрыт и подкреплён автоматической проверкой:
-расхождение чеклиста с тестами ловит `tests/unit/test_security_doc.py`.
+Ревью безопасности Phase 1 (change `office-foundation`), Phase 2 (change
+`office-agent-runtime`) и Phase 3 (change `office-tools-sandbox`). Каждый пункт чеклиста закрыт
+и подкреплён автоматической проверкой: расхождение чеклиста с тестами ловит
+`tests/unit/test_security_doc.py`.
 
 ## Область ревью
 
@@ -14,6 +15,10 @@
 - Ключи провайдеров моделей: шифрование at rest, маска в ответах, отсутствие в событиях, логах, метриках и промптах.
 - SSRF: base URL провайдера задаёт пользователь, поэтому адрес проверяется при сохранении и перед каждым вызовом.
 - Agent runtime: текст сообщений не попадает в журнал событий, поток SSE не удерживает соединение пула БД.
+- Песочница кода агента: граница контейнера, метки уборки, рабочая копия и метаданные git.
+- Тулзы и approval: обязательное подтверждение опасных операций, срок ожидания, атомарность решения.
+- MCP-серверы: секреты и заголовки, транспорт stdio в песочнице, приватные адреса.
+- Git-доставка: токен репозитория, публикация только ветки песочницы, PR через API git-хоста.
 
 ## Чеклист
 
@@ -56,6 +61,29 @@
 | 35 | Текст сообщений и summary не попадают в события event log | закрыт | `tests/unit/test_agent_events.py::test_message_event_keeps_metadata_and_drops_text`, `tests/unit/test_agent_events.py::test_compaction_event_keeps_boundary_and_drops_summary_text` |
 | 36 | Метрики и span вызова модели не содержат текста сообщений, ключей и идентификаторов пользователей | закрыт | `tests/integration/test_agent_observability.py::test_model_call_metrics_and_span_do_not_leak_content` |
 | 37 | Поток SSE сессии агента не удерживает соединение пула БД, истёкший курсор отвечает 409 | закрыт | `tests/integration/test_agent_stream_sse.py::test_stream_does_not_hold_pooled_connection`, `tests/integration/test_agent_stream_sse.py::test_expired_cursor_returns_409` |
+| 38 | Песочница: контейнер без сети, без capability и без новых привилегий, с лимитами памяти, CPU и процессов | закрыт | `tests/unit/test_sandbox_driver.py::test_start_contains_isolation_flags_and_labels`, `tests/integration/test_sandbox_docker.py::test_container_runs_command_without_network` |
+| 39 | Ни один вызов docker не использует `--privileged`; служебные команды от root выполняются без расширенных прав | закрыт | `tests/unit/test_sandbox_driver.py::test_no_docker_call_uses_privileged`, `tests/unit/test_sandbox_driver.py::test_exec_as_root_keeps_user_without_privileged` |
+| 40 | Файловые тулзы не выходят за рабочую копию, в том числе через симлинк, подменённый после проверки; уже открытый файл вне копии отклоняется вторым рубежом | закрыт | `tests/unit/test_sandbox_paths.py::test_symlink_swapped_after_check_does_not_escape`, `tests/unit/test_sandbox_paths.py::test_symlinked_directory_swapped_after_check_does_not_escape`, `tests/unit/test_sandbox_paths.py::test_write_does_not_follow_symlink_swapped_after_check`, `tests/unit/test_sandbox_paths.py::test_opened_path_outside_workspace_is_rejected`, `tests/unit/test_sandbox_paths.py::test_real_descriptor_outside_workspace_is_rejected`, `tests/unit/test_tools_fs.py::test_fs_read_rejects_path_outside_workspace`, `tests/unit/test_tools_fs.py::test_fs_search_does_not_follow_symlink_swapped_after_check`, `tests/unit/test_tools_fs.py::test_fs_list_does_not_follow_symlinks` |
+| 41 | Метаданные git не подменяются кодом агента: запись в `.git` запрещена, подмена восстанавливается или отклоняется | закрыт | `tests/integration/test_sandbox_git.py::test_tampered_git_metadata_is_restored`, `tests/integration/test_sandbox_git.py::test_unrecoverable_git_metadata_is_rejected`, `tests/unit/test_tools_fs.py::test_fs_write_rejects_git_directory`, `tests/unit/test_tools_fs.py::test_fs_write_rejects_git_path_through_symlink` |
+| 42 | Публикуется только ветка песочницы; ветка, не основанная на базовом коммите, отклоняется | закрыт | `tests/integration/test_sandbox_git.py::test_commit_and_publish_branch`, `tests/integration/test_sandbox_git.py::test_publish_is_rejected_when_base_is_not_ancestor` |
+| 43 | Уборка: контейнеры помечены метками, сирота без записи удаляется, живая песочница не трогается — в том числе при заблокированной строке и ходе, начатом после снимка | закрыт | `tests/unit/test_sandbox_driver.py::test_list_sandbox_containers_filters_by_label`, `tests/integration/test_sandbox_cleanup.py::test_orphan_container_without_record_is_removed`, `tests/integration/test_sandbox_cleanup.py::test_live_sandbox_is_kept`, `tests/integration/test_sandbox_cleanup.py::test_cleanup_keeps_container_of_locked_live_run`, `tests/integration/test_sandbox_cleanup.py::test_cleanup_keeps_container_of_run_started_after_snapshot` |
+| 44 | Песочница останавливается при любом исходе хода; осиротевшая песочница, открытые вызовы и approval закрываются фоновой задачей | закрыт | `tests/integration/test_tools_wiring.py::test_turn_runs_tools_and_subagent_and_stops_sandbox`, `tests/integration/test_tools_wiring.py::test_sandbox_is_stopped_when_turn_ends_without_executor`, `tests/integration/test_worker_sandbox_cleanup.py::test_sandbox_cleanup_job_stops_orphaned_run`, `tests/integration/test_worker_sandbox_cleanup.py::test_sandbox_cleanup_cancels_open_calls_and_approvals`, `tests/integration/test_worker_sandbox_cleanup.py::test_cleanup_cancels_open_calls_and_approvals_without_sandbox` |
+| 45 | Обязательный approval для `shell_exec`, `git_push` и `git_open_pr`: режим `allowed` отклоняется каталогом, политикой и API | закрыт | `tests/unit/test_tools_policy.py::test_mandatory_approval_tool_never_becomes_allowed`, `tests/unit/test_tools_policy.py::test_allowed_is_rejected_for_mandatory_tools`, `tests/integration/test_tools_policy.py::test_allowed_is_rejected_for_mandatory_tool`, `tests/integration/test_tools_routes.py::test_mandatory_tool_cannot_be_allowed` |
+| 46 | Approval у тулзов MCP-серверов не отключается | закрыт | `tests/unit/test_tools_policy.py::test_allowed_is_rejected_for_mcp_tools`, `tests/integration/test_mcp_service.py::test_approval_cannot_be_disabled`, `tests/integration/test_mcp_servers_api.py::test_disabled_approval_returns_bad_request` |
+| 47 | Решение по approval атомарно: параллельные подтверждение и отклонение дают одно решение, повторное — 409 | закрыт | `tests/integration/test_approvals_concurrency.py::test_parallel_approve_and_deny_resolve_approval_once`, `tests/integration/test_tools_approvals.py::test_second_decision_conflicts`, `tests/integration/test_tools_routes.py::test_second_decision_conflicts` |
+| 48 | Срок approval не выходит за дедлайн хода; истёкший approval не исполняет тулз | закрыт | `tests/unit/test_tools_approvals.py::test_expiry_is_limited_by_turn_deadline`, `tests/integration/test_tools_executor.py::test_expired_approval_fails_the_call`, `tests/integration/test_tools_approvals.py::test_wait_expires_after_timeout`, `tests/integration/test_tools_approvals.py::test_wait_reports_cancellation_when_expiry_loses_the_race` |
+| 49 | Аргументы, результаты и секреты вызовов не попадают в журнал событий; комментарий approval хранится только как длина | закрыт | `tests/unit/test_tools_events.py::test_arguments_results_and_secrets_do_not_reach_the_journal`, `tests/unit/test_tools_events.py::test_approval_payload_keeps_only_length_of_comment`, `tests/integration/test_tools_events.py::test_arguments_do_not_reach_the_journal` |
+| 50 | Секреты в выводе команд, результатах тулзов и тексте ошибок git маскируются | закрыт | `tests/unit/test_sandbox_driver.py::test_secret_like_output_is_masked`, `tests/integration/test_tools_executor.py::test_secret_in_result_is_masked`, `tests/integration/test_git_tools.py::test_git_output_is_redacted`, `tests/integration/test_git_tools.py::test_git_error_text_is_redacted` |
+| 51 | Токен репозитория хранится зашифрованным, ответ содержит маску, в событиях и логах токена нет; учётные данные в адресе запрещены | закрыт | `tests/integration/test_git_repositories.py::test_token_is_encrypted_and_masked`, `tests/integration/test_git_repositories.py::test_token_is_absent_from_events_and_logs`, `tests/integration/test_git_repositories.py::test_embedded_credentials_are_rejected`, `tests/integration/test_git_repositories.py::test_provider_error_does_not_leak_token` |
+| 52 | Локальный репозиторий и приватные адреса MCP-серверов допускаются только явной настройкой | закрыт | `tests/integration/test_git_repositories.py::test_local_repository_requires_setting`, `tests/integration/test_mcp_service.py::test_private_address_is_rejected`, `tests/integration/test_mcp_servers_api.py::test_private_address_returns_bad_request` |
+| 53 | Секреты MCP-сервера шифруются, в ответе видны только имена, в логи не попадают; имена переменных и длина значений ограничены | закрыт | `tests/integration/test_mcp_service.py::test_secrets_are_encrypted_and_names_stay_open`, `tests/integration/test_mcp_service.py::test_secrets_do_not_reach_logs`, `tests/integration/test_mcp_servers_api.py::test_env_name_with_shell_metacharacters_is_rejected`, `tests/integration/test_mcp_servers_api.py::test_secret_value_longer_than_limit_is_rejected` |
+| 54 | stdio-сервер MCP получает секреты через файл, а не аргументы; файл принадлежит uid сервера; запуск от uid кода агента запрещён | закрыт | `tests/integration/test_mcp_service.py::test_stdio_secrets_are_passed_through_file_not_arguments`, `tests/unit/test_mcp_client.py::test_stdio_channel_prepares_secrets_as_server_uid`, `tests/integration/test_mcp_service.py::test_stdio_start_is_refused_when_uid_matches_agent_code`, `tests/unit/test_mcp_client.py::test_stdio_channel_refuses_when_uid_matches_agent_code` |
+| 55 | Метрики, спаны и логи вызовов не раскрывают имена MCP-серверов и их тулзов | закрыт | `tests/unit/test_metrics_tools.py::test_tool_label_hides_mcp_server_and_tool_names`, `tests/integration/test_mcp_service.py::test_call_metrics_contain_no_server_or_tool_names`, `tests/integration/test_tools_executor_guards.py::test_span_and_log_use_service_tool_label` |
+| 56 | Права Phase 3: чтение тулзов, approval, репозитория и MCP открыто всем ролям, управление — owner и admin, области токенов разделены | закрыт | `tests/unit/test_policy.py::test_phase_three_read_actions_are_open_to_every_role`, `tests/unit/test_policy.py::test_phase_three_manage_actions_belong_to_owner_and_admin`, `tests/unit/test_policy.py::test_phase_three_token_scopes`, `tests/integration/test_tools_routes.py::test_member_cannot_decide`, `tests/integration/test_tools_routes.py::test_member_cannot_change_tool_policy`, `tests/integration/test_repositories_api.py::test_member_cannot_change_repository`, `tests/integration/test_mcp_servers_api.py::test_member_can_read_servers_but_not_change_them` |
+| 57 | Изменяющие маршруты тулзов, approval, репозитория и MCP требуют CSRF-токен | закрыт | `tests/integration/test_tools_routes.py::test_decision_requires_csrf`, `tests/integration/test_repositories_api.py::test_mutation_requires_csrf`, `tests/integration/test_mcp_servers_api.py::test_mutation_without_csrf_is_denied`, `tests/integration/test_api_security.py::test_every_mutating_route_requires_csrf_token` |
+| 58 | Чужой workspace не раскрывается через approval, репозиторий и MCP-серверы | закрыт | `tests/integration/test_tools_routes.py::test_foreign_approval_is_not_found`, `tests/integration/test_repositories_api.py::test_foreign_workspace_returns_not_found`, `tests/integration/test_mcp_servers_api.py::test_foreign_workspace_server_is_not_found` |
+| 59 | Саб-агент не порождает саб-агента, его реестр уже родительского, отмена родителя останавливает дочерний ход | закрыт | `tests/integration/test_agent_subagents.py::test_nested_subagent_spawn_is_forbidden`, `tests/integration/test_agent_subagents.py::test_allowed_tools_narrow_subagent_registry`, `tests/integration/test_agent_subagents.py::test_parent_cancellation_stops_subagent`, `tests/unit/test_agent_subagents.py::test_subagent_registry_excludes_spawn_tool` |
+| 60 | Вызов MCP: таймаут, неизвестный тулз и ошибка протокола дают ошибку тулза без падения хода | закрыт | `tests/unit/test_mcp_client.py::test_client_timeout_breaks_the_call`, `tests/unit/test_mcp_client.py::test_call_tool_with_protocol_error_is_error_result`, `tests/integration/test_mcp_service.py::test_call_with_unknown_tool_returns_error` |
 
 ## Требования к эксплуатации
 
@@ -72,14 +100,36 @@
   закрывается сетевой политикой деплоя: API не должен иметь доступа к внутренним сервисам, которые
   не являются провайдерами моделей.
 - Фиктивный провайдер предназначен для разработки и e2e: не публикуйте его наружу.
+- Воркеру нужен доступ к Docker и каталог песочниц на запись (`BERRY_SANDBOX_ROOT`,
+  `BERRY_SANDBOX_HOST_ROOT`). Образ `BERRY_SANDBOX_IMAGE` не должен содержать секретов установки:
+  код агента исполняется в нём без сети (пункт 38). В compose группу сокета Docker задаёт
+  `BERRY_DOCKER_GID`, а владельца каталога песочниц — сервис `sandbox-init`. В образе
+  воркера должен быть CLI `docker`: сокет без клиента песочницу не запускает, и тулзы
+  отвечают `sandbox_unavailable`.
+- `BERRY_SANDBOX_UID` и `BERRY_SANDBOX_GID` задают uid кода агента; он не должен совпадать с
+  `BERRY_SANDBOX_MCP_UID`, иначе stdio-сервер MCP получает доступ к файлам агента и его запуск
+  отклоняется (пункт 54).
+- `BERRY_GIT_ALLOW_LOCAL_REPOS` и `BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS` включайте только в
+  разработке и e2e: в production их запрещает конфигурация (пункты 30, 52).
+- Фиктивные git-хост и MCP-сервер предназначены для разработки и e2e: не публикуйте их наружу.
 
-## Что не входит в Phase 2
+## Остаточные риски Phase 3
+
+- Второй рубеж проверки пути (реальный путь открытого дескриптора) работает только на платформах
+  с `/proc/self/fd` или `/dev/fd`; на остальных защиту даёт обход пути по компонентам с
+  `O_NOFOLLOW` (пункт 40).
+- Имена HTTP-заголовков MCP-серверов не валидируются: значения шифруются, имена передаются
+  клиенту как есть, неверные отклоняет HTTP-клиент при вызове.
+- Воркер управляет контейнерами через Docker: компрометация воркера даёт доступ к Docker-хосту.
+  Запуск песочниц без такого доступа — Phase 8.
+
+## Что не входит в Phase 3
 
 - SSO и внешние IdP: вне scope, auth-слой остаётся расширяемым.
 - Ротация мастер-ключа и внешний secrets-менеджер (design D8).
-- Песочница для кода агентов и approval опасных операций (design D11, Phase 3).
 - Бюджеты, лимиты расхода и circuit breaker (Phase 5).
 - Почтовая отправка приглашений: администратор копирует ссылку.
+- Выделенный пул ходов для ожидания approval (Phase 6).
 
 Чеклист фиксирует, какими тестами закрыт пункт; `tests/unit/test_security_doc.py` сверяет, что
 все пункты закрыты и что названные тесты существуют. Семантику проверяют сами тесты, поэтому
@@ -89,4 +139,5 @@
 
 ```bash
 cd backend && uv run pytest tests/unit tests/integration
+cd frontend && pnpm test:e2e
 ```

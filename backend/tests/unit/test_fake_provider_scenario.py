@@ -1,0 +1,231 @@
+"""Фиктивный провайдер: разбор сценария вызовов тулзов и порядок вызовов.
+
+Сценарий задаётся блоками `<tool>имя {json}</tool>` в последнем сообщении
+пользователя: провайдер отдаёт вызовы по порядку блоков, следующий вызов выбирается
+по числу уже полученных результатов тулзов, а когда блоки кончились — отвечает
+текстом. Проверяется и сам разбор, и порядок вызовов на настоящем HTTP-сервере.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import httpx
+from scripts.fake_provider import (
+    ANSWER_PREFIX,
+    DEFAULT_API_KEY,
+    ToolSpec,
+    build_tool_call,
+    count_tool_results,
+    create_app,
+    parse_tool_scenario,
+    select_tool_call,
+)
+
+SCENARIO = (
+    'Сделай работу: <tool>fs_write {"path": "a.txt"}</tool> '
+    '<tool>shell_exec {"command": "ls"}</tool>'
+)
+
+
+def _client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app()),
+        base_url="http://fake",
+        headers={"Authorization": f"Bearer {DEFAULT_API_KEY}"},
+    )
+
+
+async def _complete(
+    client: httpx.AsyncClient, messages: list[dict[str, Any]], *, stream: bool = False
+) -> httpx.Response:
+    return await client.post(
+        "/v1/chat/completions",
+        json={"model": "fake-gpt", "messages": messages, "stream": stream},
+    )
+
+
+def test_scenario_blocks_are_parsed_in_order() -> None:
+    calls = parse_tool_scenario(SCENARIO)
+
+    assert calls == (
+        ToolSpec(name="fs_write", arguments={"path": "a.txt"}),
+        ToolSpec(name="shell_exec", arguments={"command": "ls"}),
+    )
+
+
+def test_message_without_blocks_has_no_scenario() -> None:
+    assert parse_tool_scenario("Обычный запрос без тулзов") == ()
+
+
+def test_malformed_block_is_skipped() -> None:
+    calls = parse_tool_scenario('<tool>broken {не json}</tool><tool>ok {"a": 1}</tool>')
+
+    assert calls == (ToolSpec(name="ok", arguments={"a": 1}),)
+
+
+def test_next_call_is_selected_by_number_of_received_results() -> None:
+    scenario = parse_tool_scenario(SCENARIO)
+
+    assert select_tool_call(scenario, 0) == scenario[0]
+    assert select_tool_call(scenario, 1) == scenario[1]
+    # Блоки кончились — модель отвечает текстом.
+    assert select_tool_call(scenario, 2) is None
+
+
+def test_tool_call_identifier_follows_position() -> None:
+    call = build_tool_call(ToolSpec(name="fs_write", arguments={"path": "a.txt"}), 0)
+
+    assert call["id"] == "call_fake_tool_1"
+    assert call["function"]["name"] == "fs_write"
+    assert json.loads(call["function"]["arguments"]) == {"path": "a.txt"}
+
+
+def test_tool_results_are_counted_after_last_user_message() -> None:
+    messages = [
+        {"role": "user", "content": "старый запрос"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "call_fake_tool_1"}]},
+        {"role": "tool", "tool_call_id": "call_fake_tool_1", "content": "ok"},
+        {"role": "user", "content": SCENARIO},
+    ]
+
+    assert count_tool_results(messages, after=3) == 0
+
+
+async def test_provider_returns_first_tool_call_of_scenario() -> None:
+    messages: list[dict[str, Any]] = [{"role": "user", "content": SCENARIO}]
+
+    async with _client() as client:
+        response = await _complete(client, messages)
+
+    body = response.json()
+    message = body["choices"][0]["message"]
+    assert body["choices"][0]["finish_reason"] == "tool_calls"
+    assert message["content"] is None
+    calls = message["tool_calls"]
+    assert len(calls) == 1
+    assert calls[0]["function"]["name"] == "fs_write"
+    assert json.loads(calls[0]["function"]["arguments"]) == {"path": "a.txt"}
+
+
+async def test_provider_returns_next_tool_call_after_result() -> None:
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": SCENARIO},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_fake_tool_1",
+                    "type": "function",
+                    "function": {"name": "fs_write", "arguments": "{}"},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_fake_tool_1", "content": "written"},
+    ]
+
+    async with _client() as client:
+        response = await _complete(client, messages)
+
+    calls = response.json()["choices"][0]["message"]["tool_calls"]
+    assert len(calls) == 1
+    assert calls[0]["function"]["name"] == "shell_exec"
+    assert json.loads(calls[0]["function"]["arguments"]) == {"command": "ls"}
+
+
+async def test_provider_answers_with_text_when_scenario_is_exhausted() -> None:
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": SCENARIO},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_fake_tool_1",
+                    "type": "function",
+                    "function": {"name": "fs_write", "arguments": "{}"},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_fake_tool_1", "content": "written"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_fake_tool_2",
+                    "type": "function",
+                    "function": {"name": "shell_exec", "arguments": "{}"},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_fake_tool_2", "content": "a.txt"},
+    ]
+
+    async with _client() as client:
+        response = await _complete(client, messages)
+
+    choice = response.json()["choices"][0]
+    assert choice["finish_reason"] == "stop"
+    assert "tool_calls" not in choice["message"]
+    assert choice["message"]["content"] == f"{ANSWER_PREFIX}Сделай работу:"
+
+
+async def test_scenario_is_found_in_user_message_before_tool_results() -> None:
+    """Сценарий берётся из сообщения пользователя, даже если после него идут результаты."""
+
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": SCENARIO},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_fake_tool_1",
+                    "type": "function",
+                    "function": {"name": "fs_write", "arguments": "{}"},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_fake_tool_1", "content": "written"},
+    ]
+
+    async with _client() as client:
+        response = await _complete(client, messages)
+
+    calls = response.json()["choices"][0]["message"]["tool_calls"]
+    assert calls[0]["function"]["name"] == "shell_exec"
+
+
+async def test_message_without_blocks_keeps_previous_behavior() -> None:
+    messages: list[dict[str, Any]] = [{"role": "user", "content": "Привет"}]
+
+    async with _client() as client:
+        response = await _complete(client, messages)
+
+    choice = response.json()["choices"][0]
+    assert choice["finish_reason"] == "stop"
+    assert choice["message"]["content"] == f"{ANSWER_PREFIX}Привет"
+
+
+async def test_stream_returns_tool_call_of_scenario() -> None:
+    messages: list[dict[str, Any]] = [{"role": "user", "content": SCENARIO}]
+
+    async with _client() as client:
+        response = await _complete(client, messages, stream=True)
+
+    frames = [
+        json.loads(line.removeprefix("data: "))
+        for line in response.text.splitlines()
+        if line.startswith("data: ") and "tool_calls" in line
+    ]
+    deltas = [
+        call
+        for frame in frames
+        for choice in frame.get("choices", [])
+        for call in choice.get("delta", {}).get("tool_calls", [])
+    ]
+    assert len(deltas) == 1
+    assert deltas[0]["function"]["name"] == "fs_write"

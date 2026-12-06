@@ -173,6 +173,15 @@ export function ProjectsPage() {
                 >
                   Чат агента
                 </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() =>
+                    navigate(`/workspaces/${workspaceId}/projects/${project.id}/tools`)
+                  }
+                >
+                  Тулзы
+                </Button>
                 {canManage ? (
                   editingId === project.id ? (
                     <>

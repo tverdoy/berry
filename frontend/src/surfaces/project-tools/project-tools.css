@@ -1,0 +1,67 @@
+/*
+ * Поверхность тулзов проекта: репозиторий, политика тулзов и MCP-серверы.
+ * Значения берутся из токенов дизайн-системы (design/tokens.css).
+ */
+
+.pt-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.pt-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: var(--space-3);
+}
+
+.pt-row {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.pt-row .bd-field {
+  flex: 1 1 12rem;
+  min-width: 11rem;
+}
+
+.pt-flags {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.pt-facts {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.pt-name {
+  font-weight: var(--font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.pt-description {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.pt-secrets {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.pt-check {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--font-size-xs);
+}
+
+.pt-break {
+  word-break: break-all;
+}

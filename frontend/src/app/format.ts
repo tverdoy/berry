@@ -1,3 +1,17 @@
+/**
+ * Длительность вызова в миллисекундах: миллисекунды или секунды с дробной частью.
+ * null — длительность неизвестна.
+ */
+export function formatDuration(value: number | null | undefined): string | null {
+  if (value === null || value === undefined || !Number.isFinite(value) || value < 0) {
+    return null;
+  }
+  if (value < 1000) {
+    return `${Math.round(value)} мс`;
+  }
+  return `${(value / 1000).toFixed(1).replace('.', ',')} с`;
+}
+
 /** Форматирование дат API для интерфейса. */
 export function formatDateTime(value: string): string {
   const date = new Date(value);

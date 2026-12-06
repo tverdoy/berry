@@ -10,6 +10,7 @@ import { ProjectsPage } from '../features/projects/ProjectsPage';
 import { TokensPage } from '../features/tokens/TokensPage';
 import { WorkspacesPage } from '../features/workspaces/WorkspacesPage';
 import { ModelProvidersPage } from '../surfaces/model-providers/ModelProvidersPage';
+import { ProjectToolsPage } from '../surfaces/project-tools/ProjectToolsPage';
 import { AppLayout } from './layout/AppLayout';
 import { NotFoundPage } from './NotFoundPage';
 import { RequireAuth } from './RequireAuth';
@@ -29,6 +30,10 @@ export function AppRoutes() {
           <Route
             path="workspaces/:workspaceId/projects/:projectId/assistant"
             element={<AssistantPage />}
+          />
+          <Route
+            path="workspaces/:workspaceId/projects/:projectId/tools"
+            element={<ProjectToolsPage />}
           />
           <Route path="workspaces/:workspaceId/providers" element={<ModelProvidersPage />} />
           <Route path="workspaces/:workspaceId/members" element={<MembersPage />} />

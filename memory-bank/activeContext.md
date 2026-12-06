@@ -14,7 +14,14 @@ CI зелёный. Change `office-agent-runtime` архивирован:
 `openspec/specs/{agent-runtime,agent-chat,model-providers}/spec.md`, `identity-access` дополнен
 требованиями Phase 2, `openspec validate --specs --strict` проходит (6 спек).
 
-Дальше — Phase 3 (tools & sandbox): создать change по `docs/ROADMAP.md`.
+Phase 3 (tools & sandbox) реализована: change `office-tools-sandbox` создан
+(18 решений, дельта-спеки по десяти capability, 76 задач), слои тулзов, песочницы, git-доставки,
+MCP и саб-агентов написаны; сборка исполнителя хода (`app/tools/wiring.py`) подключена к ходу
+в воркере и покрыта сквозным интеграционным тестом. Сквозные проверки (8.2), ревью
+безопасности (8.3), документация (8.4) и e2e-сценарий Phase 3 (8.5) закрыты: полный набор
+e2e проходит на чистой установке. Change не архивирован: ждёт ревью человека и зелёного CI.
+Документация Phase 3: `docs/TOOLS.md`, разделы в `docs/AGENT_RUNTIME.md` и
+`docs/ARCHITECTURE.md`.
 
 ## Текущий фокус
 
@@ -23,8 +30,10 @@ CI зелёный. Change `office-agent-runtime` архивирован:
 пунктами 26–37, документация и рабочая память синхронизированы. Раздел 10 закрыт: рантайм
 показывает модель, которая ответила, а не только настроенную (решение D15).
 
-Phase 3 — tools & sandbox: tool registry с правами и approval, песочница (контейнер на task-run и
-git worktree), MCP-клиент, саб-агенты, интеграция с git и доставка через PR.
+Phase 3 — tools & sandbox: все задачи change закрыты. Набор e2e проходит на чистой установке
+(29 сценариев), сценарий из `docs/TOOLS.md` воспроизведён, чеклист безопасности пополнен
+пунктами 38–60. Осталось ревью человека, зелёный CI и архивация change; затем change для
+Phase 4 (office core) по `docs/ROADMAP.md`.
 
 ## Что уже сделано в Phase 1
 
@@ -63,6 +72,37 @@ git worktree), MCP-клиент, саб-агенты, интеграция с gi
 - Документация: `docs/AGENT_RUNTIME.md`, чеклист `docs/SECURITY.md` (пункты 26–37),
   `docs/DEVELOPMENT.md` (фиктивный провайдер, eval-набор, требования e2e).
 
+## Что уже сделано в Phase 3
+
+- Change `office-tools-sandbox`: proposal, дизайн с 18 решениями (D1–D18), дельта-спеки по
+  десяти capability, 76 задач; `openspec validate office-tools-sandbox --strict` проходит.
+- Слой тулзов: `app/tools/contracts.py`, `catalog.py` (12 встроенных тулзов), `policy.py`,
+  `registry.py`, `executor.py`, `approvals.py`, `wiring.py` (сборка исполнителя хода);
+  режимы `disabled`/`allowed`/`approval_required`, обязательное подтверждение у
+  `shell_exec`, `git_push`, `git_open_pr` и всех тулзов MCP.
+- Песочница: `app/tools/sandbox/` (драйвер через CLI `docker`, менеджер, конфайнмент путей,
+  зеркало и worktree, уборка); периодическая задача `sandbox.cleanup`.
+- Git-доставка: `app/tools/git/` (сервис тулзов, провайдер GitHub, настройки репозитория,
+  учёт PR) и маршруты `app/api/routes/repositories.py`.
+- MCP: `app/tools/mcp/` (JSON-RPC 2.0, HTTP и stdio в песочнице, секреты через файл
+  `/run/berry`) и маршруты `app/api/routes/mcp_servers.py`; проверка подключения stdio вне
+  хода отвечает `mcp_stdio_requires_turn`.
+- Саб-агенты: `app/agent/subagents/` — дочерняя сессия, урезанный реестр (глубина 1),
+  песочница родительского хода, расход в сессии родителя.
+- Многошаговый ход: `app/agent/runtime.py`, `app/agent/context.py`, `app/agent/messages.py`;
+  лимит итераций `BERRY_AGENT_MAX_TOOL_ITERATIONS`, слияние сообщений и вызовов по `seq`,
+  сообщение роли `tool`.
+- Маршруты слоя: `app/api/routes/{tools,approvals}.py`; в сессиях агентов — `GET …/tool-calls`
+  и `GET …/sandbox`.
+- Права и области: `docs/ACCESS.md`; события: `app/tools/events.py` и `docs/EVENT_LOG.md`;
+  настройки: `docs/DEVELOPMENT.md` и `deploy/.env.example`; метрики: `docs/OPERATIONS.md`.
+- Frontend: `frontend/src/assistant/` (блоки вызовов тулзов, карточка approval, блок
+  саб-агента) и `frontend/src/surfaces/project-tools/` с маршрутом
+  `/workspaces/:workspaceId/projects/:projectId/tools`.
+- Документация: `docs/TOOLS.md`; разделы о многошаговом ходе, вызовах тулзов в контексте и
+  саб-агентах в `docs/AGENT_RUNTIME.md`; разделы о слоях тулзов, границе песочницы и потоке
+  данных хода в `docs/ARCHITECTURE.md`.
+
 ## Расхождения с артефактами
 
 - Истёкший курсор потока: 409 `stream_cursor_expired` только при `cursor > 0`; курсор 0 — чтение
@@ -88,6 +128,17 @@ git worktree), MCP-клиент, саб-агенты, интеграция с gi
 - Настроенный идентификатор модели — это запрос, а не факт: шлюз может обслужить другую модель.
   Фактическая модель читается из ответа провайдера и хранится отдельно (решение D15): в чате
   видно, кто ответил, и рядом — что было настроено.
+- Модуль `app/tools/wiring.py` появился в ходе сессии (задача 8.1, другая сессия в общем
+  worktree) и подключён к ходу в `app/worker/handlers.py` через `turn_wiring`: воркер передаёт
+  в `execute_turn` реестр и исполнитель. Сборка не поднимается для завершённого или отменённого
+  хода — такой ход исполняется с пустым реестром, и вызов тулза завершает ход отказом
+  `unexpected_tool_call`. Сборка покрыта интеграционным тестом
+  `tests/integration/test_tools_wiring.py`.
+- `GET /approvals` принимает `status=all` (все запросы проекта) сверх design D14, где указан
+  только `status=pending`; режим по умолчанию — `pending`.
+- Воркер управляет контейнерами песочницы через CLI `docker`: кроме сокета демона образ
+  воркера должен содержать `docker-cli`, иначе тулзы отвечают `sandbox_unavailable`. Проверено
+  на dev-стеке: без CLI уборка песочниц падала с «No such file or directory: 'docker'».
 
 ## Открытые вопросы
 
@@ -101,6 +152,13 @@ git worktree), MCP-клиент, саб-агенты, интеграция с gi
   неудачную попытку.
 - Первый git-провайдер: GitHub как стартовое допущение.
 - Хостинг: VPS с Docker Compose как допущение.
+
+## Направления на будущее
+
+- Дизайн-система (Phase 6): целевое направление UI — 1-bit дизеринг (точки и пиксели, ограниченная
+  палитра); дополнительно нравится bitmap design. Сейчас не делаем: текущие токены
+  `frontend/src/design/` (нейтральная база, один акцент) остаются как есть до работы над
+  дизайн-системой. Зафиксировано также в `docs/ROADMAP.md` (Phase 6).
 
 ## Чего не делать
 
