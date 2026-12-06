@@ -1,8 +1,8 @@
 """Реестр хода: отключённый тулз скрыт от модели, но известен реестру (D3, D9).
 
-Проверяется сборка реестра из каталога, политики проекта и привязок MCP, а также
-область саб-агента: тулзы родителя без `subagent_spawn` и только перечисленные
-при заданных `allowed_tools`.
+Проверяется сборка реестра из каталога, политики проекта и привязок MCP, сужение
+реестра до набора тулзов роли и доступ роли к MCP, а также область саб-агента: тулзы
+родителя без `subagent_spawn` и только перечисленные при заданных `allowed_tools`.
 """
 
 from __future__ import annotations
@@ -11,6 +11,8 @@ import uuid
 from collections.abc import Mapping
 from typing import Any, cast
 
+from app.office.contracts import RoleContext
+from app.office.roles import ROLE_CEO, ROLE_DEVELOPER, get_role
 from app.tools.contracts import (
     TOOL_KIND_MCP,
     TOOL_MODE_APPROVAL_REQUIRED,
@@ -101,8 +103,10 @@ class FakeMcpService:
 
     def __init__(self, binding: ToolBinding) -> None:
         self._binding = binding
+        self.discovered = 0
 
     async def discover(self, session: AsyncSession) -> tuple[ToolBinding, ...]:
+        self.discovered += 1
         return (self._binding,)
 
     async def call(
@@ -132,6 +136,20 @@ def _names(registry: TurnToolRegistry) -> set[str]:
     """Имена тулзов в описаниях для модели."""
 
     return {definition.name for definition in registry.definitions()}
+
+
+def _role(role_key: str) -> RoleContext:
+    """Контекст роли офиса по ключу каталога ролей (D2)."""
+
+    definition = get_role(role_key)
+    assert definition is not None, f"Роли {role_key} нет в каталоге"
+    return definition.to_context()
+
+
+def _role_tools(role_key: str) -> frozenset[str]:
+    """Набор тулзов роли по ключу каталога ролей (D2)."""
+
+    return _role(role_key).tool_names
 
 
 async def test_definitions_contain_builtin_tools() -> None:
@@ -224,3 +242,77 @@ async def test_subagent_scope_excludes_spawn_even_when_allowed() -> None:
     child = subagent_registry(parent, ["fs_read", "subagent_spawn"])
 
     assert _names(child) == {"fs_read"}
+
+
+async def test_registry_is_limited_to_role_tool_set() -> None:
+    """Реестр роли содержит только тулзы набора роли (D2, D4)."""
+
+    registry = await build_registry(_session(), project_id=PROJECT_ID, role=_role(ROLE_CEO))
+
+    assert _names(registry) == set(_role_tools(ROLE_CEO))
+    assert "shell_exec" not in _names(registry)
+
+
+async def test_tool_outside_role_set_is_unknown_to_registry() -> None:
+    """Тулз вне набора роли в реестре отсутствует: вызов получит tool_not_found (D2)."""
+
+    registry = await build_registry(_session(), project_id=PROJECT_ID, role=_role(ROLE_CEO))
+
+    assert registry.get("shell_exec") is None
+    assert registry.get("fs_read") is None
+
+
+async def test_role_registry_keeps_role_tools_without_implementation() -> None:
+    """Тулз офиса без исполнителя в реестре роли есть: он привязан, но не реализован (D7)."""
+
+    registry = await build_registry(_session(), project_id=PROJECT_ID, role=_role(ROLE_CEO))
+
+    binding = registry.get("handoff")
+    assert binding is not None
+    assert binding.builtin is None
+
+
+async def test_mcp_tools_are_absent_for_role_without_mcp_access() -> None:
+    """Роль без доступа к MCP не получает тулзы MCP-серверов (D2)."""
+
+    mcp = FakeMcpService(_mcp_binding())
+    registry = await build_registry(
+        _session(), project_id=PROJECT_ID, mcp=mcp, role=_role(ROLE_CEO)
+    )
+
+    assert "mcp__echo__echo" not in _names(registry)
+    assert registry.get("mcp__echo__echo") is None
+
+
+async def test_mcp_is_not_discovered_for_role_without_mcp_access() -> None:
+    """Роль без доступа к MCP не поднимает серверы: обнаружения не было (D2, D8)."""
+
+    mcp = FakeMcpService(_mcp_binding())
+    await build_registry(_session(), project_id=PROJECT_ID, mcp=mcp, role=_role(ROLE_CEO))
+
+    assert mcp.discovered == 0
+
+
+async def test_mcp_tools_are_present_for_role_with_mcp_access() -> None:
+    """Роль с доступом к MCP получает тулзы серверов в реестр (D2)."""
+
+    mcp = FakeMcpService(_mcp_binding())
+    registry = await build_registry(
+        _session(), project_id=PROJECT_ID, mcp=mcp, role=_role(ROLE_DEVELOPER)
+    )
+
+    assert "mcp__echo__echo" in _names(registry)
+    assert mcp.discovered == 1
+
+
+async def test_subagent_scope_of_role_registry_is_role_set_without_spawn() -> None:
+    """Реестр саб-агента роли: набор роли без порождения саб-агентов (D2, D9)."""
+
+    parent = await build_registry(_session(), project_id=PROJECT_ID, role=_role(ROLE_DEVELOPER))
+
+    child = subagent_registry(parent)
+
+    names = _names(child)
+    assert names == set(_role_tools(ROLE_DEVELOPER)) - {"subagent_spawn"}
+    assert "shell_exec" in names
+    assert "subagent_spawn" not in names

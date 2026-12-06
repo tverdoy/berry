@@ -101,6 +101,7 @@ async def run_turn_handler(session: AsyncSession, job: Job) -> None:
             attempt=attempt,
             registry=wiring.registry,
             executor_factory=wiring.executor_factory,
+            system_prompt=wiring.system_prompt,
         )
 
 

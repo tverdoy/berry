@@ -2,6 +2,8 @@
 
 Проверяется, что ход получает настоящий реестр и сервисы, песочница одна на ход и
 останавливается в любом исходе, а саб-агент работает в песочнице родителя (D1, D3, D5, D9).
+Отдельно проверяется сборка хода сессии роли: реестр сужается до набора роли, а тулз
+вне набора получает `tool_not_found` (D2, D4).
 """
 
 from __future__ import annotations
@@ -14,7 +16,8 @@ from pathlib import Path
 from app.agent.adapters import Done, TextDelta, ToolCall, Usage
 from app.agent.models import TURN_FAILED, TURN_SUCCEEDED, AgentSession, AgentTurn
 from app.agent.runtime import execute_turn
-from app.agent.turns import request_cancel
+from app.agent.sessions import create_role_session
+from app.agent.turns import request_cancel, send_message
 from app.core.config import Settings
 from app.core.db import session_scope
 from app.identity.models import Workspace
@@ -24,10 +27,13 @@ from app.office.events import (
 from app.office.events import (
     APPROVAL_REQUESTED as EVENT_APPROVAL_REQUESTED,
 )
+from app.office.models import Task
+from app.office.roles import ROLE_CEO, get_role
 from app.tools.approvals import DECISION_APPROVE, decide_approval
 from app.tools.catalog import BUILTIN_SPECS
 from app.tools.contracts import (
     SANDBOX_STOPPED,
+    TOOL_CALL_FAILED,
     TOOL_CALL_SUCCEEDED,
     TOOL_MODE_ALLOWED,
     TOOL_MODE_APPROVAL_REQUIRED,
@@ -467,3 +473,128 @@ async def test_wiring_registry_follows_catalog_and_project_policy(
     assert "fs_read" not in {item.name for item in wiring.registry.definitions()}
 
     await wiring.aclose()
+
+
+async def _prepare_role_turn(
+    db_session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    role_key: str = ROLE_CEO,
+    title: str = "Задача офиса",
+) -> tuple[AgentSession, AgentTurn]:
+    """Сессия роли с задачей и ходом: цепочка моделей к этому моменту назначена (D4)."""
+
+    task = Task(
+        workspace_id=workspace_id,
+        project_id=project_id,
+        title=title,
+        description="Описание задачи",
+    )
+    db_session.add(task)
+    await db_session.flush()
+    role_session = await create_role_session(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        role_key=role_key,
+        task_id=task.id,
+    )
+    sent = await send_message(db_session, agent_session=role_session, content="Начни задачу")
+    await db_session.commit()
+    return role_session, sent.turn
+
+
+async def test_wiring_registry_follows_role_tool_set(
+    db_session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    tmp_path: Path,
+    request_context: None,
+) -> None:
+    """Сборка хода роли: реестр по набору роли и промпт роли (D2, D4)."""
+
+    setup = await prepare_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        models=[ModelSpec(base_url=FIRST_URL, supports_tools=True)],
+    )
+    assert setup.turn_id
+    role_session, turn = await _prepare_role_turn(
+        db_session, workspace_id=workspace_id, project_id=project_id
+    )
+
+    wiring = await build_turn_wiring(
+        turn_id=turn.id,
+        session_factory=session_factory,
+        driver=FakeDriver(),
+        settings=Settings(sandbox_root=str(tmp_path / "sandbox")),
+    )
+    assert wiring is not None
+    role = get_role(ROLE_CEO)
+    assert role is not None
+
+    assert set(wiring.registry.names()) == set(role.tool_names)
+    assert wiring.registry.get("shell_exec") is None
+    assert wiring.role is not None
+    assert wiring.role.allow_mcp is False
+    assert wiring.system_prompt is not None
+    assert "Ты — CEO команды" in wiring.system_prompt
+    assert "Задача офиса" in wiring.system_prompt
+    assert role_session.role_key == ROLE_CEO
+
+    await wiring.aclose()
+
+
+async def test_role_turn_reports_tool_not_found_outside_role_set(
+    db_session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    tmp_path: Path,
+    request_context: None,
+) -> None:
+    """Тулз вне набора роли не исполняется: модель получает отказ с кодом (D2)."""
+
+    setup = await prepare_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        models=[ModelSpec(base_url=FIRST_URL, supports_tools=True)],
+    )
+    assert setup.turn_id
+    role_session, turn = await _prepare_role_turn(
+        db_session, workspace_id=workspace_id, project_id=project_id
+    )
+    adapter = ScriptedAdapter(
+        [
+            ToolCall(id="call_1", name="shell_exec", arguments={"command": "ls"}),
+            Usage(5, 3, 0),
+            Done("tool_calls"),
+        ],
+        [TextDelta("Готово"), Done("stop")],
+    )
+
+    async with turn_wiring(
+        turn_id=turn.id,
+        session_factory=session_factory,
+        driver=FakeDriver(),
+        settings=Settings(sandbox_root=str(tmp_path / "sandbox")),
+    ) as wiring:
+        assert wiring is not None
+        result = await execute_turn(
+            turn_id=turn.id,
+            job_id=turn.job_id,
+            factory=RecordingFactory({FIRST_URL: adapter}),
+            registry=wiring.registry,
+            executor_factory=wiring.executor_factory,
+            system_prompt=wiring.system_prompt,
+        )
+
+    assert result == TURN_SUCCEEDED
+    calls = await _tool_calls(db_session, role_session.id)
+    assert [(call.name, call.status, call.error_code) for call in calls] == [
+        ("shell_exec", TOOL_CALL_FAILED, "tool_not_found")
+    ]

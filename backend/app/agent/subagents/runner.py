@@ -1,18 +1,18 @@
 """Порождение саб-агента: дочерняя сессия, свой ход и урезанный реестр тулзов (D9).
 
 Саб-агент — дочерняя сессия агента с собственным ходом: задание приходит сообщением
-пользователя, ответ — сообщением ассистента. Набор тулзов сужается до тулзов родителя
-без `subagent_spawn` (глубина 1) и, если модель указала `allowed_tools`, до перечисленных.
-Песочница — родительского хода, а расход моделей пишется в сессию родителя с назначением
-`subagent` и ссылкой на дочернюю сессию.
+пользователя, ответ — сообщением ассистента. Набор тулзов сужается до набора роли
+родительской сессии без `subagent_spawn` (глубина 1) и, если модель указала
+`allowed_tools`, до перечисленных. Песочница — родительского хода, а расход моделей
+пишется в сессию родителя с назначением `subagent` и ссылкой на дочернюю сессию.
 """
 
 from __future__ import annotations
 
 import time
 import uuid
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Callable, Sequence
+from typing import Any, cast
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -88,17 +88,36 @@ class _SubagentRegistry:
 def build_subagent_registry(
     parent: ToolRegistry, *, allowed: Sequence[str] | None = None
 ) -> ToolRegistry:
-    """Реестр саб-агента: тулзы родителя без `subagent_spawn` и по списку разрешённых.
+    """Реестр саб-агента: набор роли без `subagent_spawn` и по списку разрешённых.
+
+    Набор тулзов роли приходит в ход через реестр родителя: сборка хода сужает реестр
+    до тулзов роли сессии, поэтому саб-агент получает те же тулзы, но без порождения
+    саб-агентов (D2, D9).
 
     Вложенное порождение запрещено: тулз `subagent_spawn` в реестр саб-агента не
     попадает, поэтому модель получает ошибку вместо второй дочерней сессии (D9).
+    Тулз вне набора роли саб-агенту неизвестен: его вызов получает `tool_not_found`.
     """
 
-    names = [item.name for item in parent.definitions() if item.name != SUBAGENT_TOOL_NAME]
+    names = [name for name in _known_names(parent) if name != SUBAGENT_TOOL_NAME]
     if allowed is not None:
         wanted = set(allowed)
         names = [name for name in names if name in wanted]
     return _SubagentRegistry(parent, tuple(names))
+
+
+def _known_names(parent: ToolRegistry) -> tuple[str, ...]:
+    """Имена тулзов, известные реестру родителя: и предложенные, и отключённые.
+
+    Отключённый политикой проекта тулз остаётся известным реестру: вызов получает
+    `tool_disabled`, а не `tool_not_found` (D3). Реестр без списка имён (подменённый
+    в тестах) даёт только те тулзы, которые предложены модели.
+    """
+
+    known = cast("Callable[[], tuple[str, ...]] | None", getattr(parent, "names", None))
+    if known is not None:
+        return known()
+    return tuple(item.name for item in parent.definitions())
 
 
 class SubagentRunner:

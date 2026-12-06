@@ -15,7 +15,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +27,10 @@ from app.agent.turns import FINAL_STATUSES
 from app.core.config import Settings, get_settings
 from app.core.db import get_session_factory
 from app.core.logging import get_logger
+from app.office.contracts import RoleContext
+from app.office.models import Task
+from app.office.prompts import build_role_system_prompt
+from app.office.roles import RoleDefinition, get_role
 from app.tools.builtin.fs import FsListTool, FsReadTool, FsSearchTool, FsWriteTool
 from app.tools.builtin.git import (
     GitCommitTool,
@@ -68,6 +72,9 @@ log = get_logger(__name__)
 # Причина остановки песочницы при завершении хода.
 REASON_TURN_FINISHED = "turn_finished"
 
+# Название задачи в промпте роли, когда задача недоступна: шаг без задачи — редкость.
+DEFAULT_TASK_TITLE = "Задача офиса"
+
 # Обнаружение тулзов MCP происходит до первого вызова: вызова тулза ещё нет.
 DISCOVERY_TOOL_CALL_ID = uuid.UUID(int=0)
 
@@ -96,6 +103,48 @@ def builtin_tools() -> dict[str, BuiltinTool]:
         SubagentSpawnTool(),
     )
     return {tool.name: tool for tool in tools}
+
+
+@dataclass(frozen=True, slots=True)
+class _TurnRole:
+    """Роль сессии хода: контекст для реестра и определение для промпта (D2, D4)."""
+
+    context: RoleContext
+    definition: RoleDefinition
+
+
+def _turn_role(agent_session: AgentSession) -> _TurnRole | None:
+    """Роль сессии хода: None — у сессии нет роли (D1, D4).
+
+    Каталог ролей живёт в слое офиса, а слой тулзов берёт его по ключу сессии:
+    неизвестный ключ означает обычную сессию без набора тулзов (D2).
+    """
+
+    if agent_session.role_key is None:
+        return None
+    definition = get_role(agent_session.role_key)
+    if definition is None:
+        log.warning("wiring.role_unknown", role_key=agent_session.role_key)
+        return None
+    return _TurnRole(context=definition.to_context(), definition=definition)
+
+
+async def _turn_task(session: AsyncSession, agent_session: AgentSession) -> Task | None:
+    """Задача сессии роли: её название и описание попадают в промпт роли (D4)."""
+
+    if agent_session.task_id is None:
+        return None
+    return await session.get(Task, agent_session.task_id)
+
+
+def _role_system_prompt(role: _TurnRole, task: Task | None) -> str:
+    """Системный промпт роли: инструкция роли и контекст задачи (D4)."""
+
+    return build_role_system_prompt(
+        role=role.definition,
+        task_title=task.title if task is not None else DEFAULT_TASK_TITLE,
+        task_description=task.description if task is not None else "",
+    )
 
 
 class _TurnSandbox:
@@ -242,10 +291,12 @@ class TurnWiring:
         "_closed",
         "_mcp",
         "_registry",
+        "_role",
         "_sandbox",
         "_services",
         "_session_id",
         "_settings",
+        "_system_prompt",
         "_turn_id",
     )
 
@@ -259,6 +310,8 @@ class TurnWiring:
         sandbox: SandboxManager | None,
         mcp: McpService | None,
         settings: Settings | None = None,
+        role: RoleContext | None = None,
+        system_prompt: str | None = None,
     ) -> None:
         self._session_id = session_id
         self._turn_id = turn_id
@@ -267,6 +320,8 @@ class TurnWiring:
         self._sandbox = sandbox
         self._mcp = mcp
         self._settings = settings if settings is not None else get_settings()
+        self._role = role
+        self._system_prompt = system_prompt
         self._closed = False
 
     @property
@@ -280,6 +335,18 @@ class TurnWiring:
         """Сервисы хода: песочница, git и MCP; саб-агент берётся из зависимостей хода (D9)."""
 
         return self._services
+
+    @property
+    def role(self) -> RoleContext | None:
+        """Контекст роли сессии хода: None — у сессии нет роли (D1, D4)."""
+
+        return self._role
+
+    @property
+    def system_prompt(self) -> str | None:
+        """Системный промпт хода: промпт роли или None у сессии без роли (D4)."""
+
+        return self._system_prompt
 
     def executor_factory(self, scope: TurnToolScope) -> ToolExecutor:
         """Исполнитель хода или саб-агента на общих сервисах (D1, D9).
@@ -332,6 +399,9 @@ async def build_turn_wiring(
 
     None — ход не исполняется: его нет, он завершён или отменён до начала. Обнаружение
     тулзов MCP происходит в начале хода; недоступный сервер пропускается (D8).
+
+    Сессия роли офиса задаёт набор тулзов реестра и системный промпт роли: без роли
+    ход получает весь каталог и встроенный промпт ассистента (D2, D4).
     """
 
     config = settings if settings is not None else get_settings()
@@ -348,6 +418,10 @@ async def build_turn_wiring(
         workspace_id = agent_session.workspace_id
         project_id = agent_session.project_id
         session_id = agent_session.id
+        # Роль сессии задаёт и реестр хода, и системный промпт (D2, D4).
+        role = _turn_role(agent_session)
+        task = await _turn_task(session, agent_session)
+    system_prompt = _role_system_prompt(role, task) if role is not None else None
 
     host_git = (
         git
@@ -407,6 +481,7 @@ async def build_turn_wiring(
             project_id=project_id,
             builtins=builtin_tools(),
             mcp=turn_mcp,
+            role=role.context if role is not None else None,
         )
     return TurnWiring(
         session_id=session_id,
@@ -416,6 +491,8 @@ async def build_turn_wiring(
         sandbox=sandbox,
         mcp=mcp,
         settings=config,
+        role=role.context if role is not None else None,
+        system_prompt=system_prompt,
     )
 
 

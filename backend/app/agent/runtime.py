@@ -154,6 +154,7 @@ async def execute_turn(
     registry: ToolRegistry = EMPTY_TOOL_REGISTRY,
     factory: AdapterFactory | None = None,
     executor_factory: ToolExecutorFactory | None = None,
+    system_prompt: str | None = None,
 ) -> str:
     """Исполняет ход и возвращает его итоговое состояние.
 
@@ -163,6 +164,9 @@ async def execute_turn(
 
     `executor_factory` собирает исполнитель вызовов тулзов на ход: без него тулзов у
     хода нет, и неожиданный вызов тулза завершает ход отказом (D11).
+
+    `system_prompt` — системный промпт хода: сборка хода передаёт его для сессии
+    роли офиса, а без него ход берёт встроенный промпт ассистента (D1, D4).
     """
 
     settings = get_settings()
@@ -177,6 +181,7 @@ async def execute_turn(
                 registry=registry,
                 factory=factory,
                 executor_factory=executor_factory,
+                system_prompt=system_prompt,
             )
     except TimeoutError:
         state.result = await _finish(state, error_code=TURN_TIMEOUT_CODE)
@@ -210,10 +215,11 @@ async def _run(
     registry: ToolRegistry,
     factory: AdapterFactory | None,
     executor_factory: ToolExecutorFactory | None,
+    system_prompt: str | None = None,
 ) -> None:
     if not await _begin(state, job_id=job_id, attempt=attempt):
         return
-    prepared = await _prepare(state)
+    prepared = await _prepare(state, system_prompt=system_prompt)
     if prepared is None:
         state.result = TURN_FAILED
         return
@@ -656,9 +662,13 @@ async def _fail_interrupted(session: AsyncSession, *, turn: AgentTurn) -> None:
 
 
 async def _prepare(
-    state: TurnState,
+    state: TurnState, *, system_prompt: str | None = None
 ) -> tuple[list[ResolvedModel], Conversation, str] | None:
-    """Цепочка моделей и контекст хода: воркер разрешает модель заново перед вызовом (D6)."""
+    """Цепочка моделей и контекст хода: воркер разрешает модель заново перед вызовом (D6).
+
+    Системный промпт приходит из сборки хода: у сессии роли офиса он свой, а у
+    остальных сессий — встроенный промпт ассистента (D1, D4).
+    """
 
     if state.session_id is None:
         return None
@@ -673,13 +683,15 @@ async def _prepare(
             workspace_id=agent_session.workspace_id,
             project_id=agent_session.project_id,
         )
-        project = await session.get(Project, agent_session.project_id)
-        project_name = project.name if project is not None else "проект"
-        system_prompt = build_system_prompt(project_name)
+        prompt = system_prompt
+        if prompt is None:
+            project = await session.get(Project, agent_session.project_id)
+            project_name = project.name if project is not None else "проект"
+            prompt = build_system_prompt(project_name)
         conversation = await load_conversation(
-            session, agent_session=agent_session, system_prompt=system_prompt
+            session, agent_session=agent_session, system_prompt=prompt
         )
-    return chain, conversation, system_prompt
+    return chain, conversation, prompt
 
 
 async def compact_conversation(
