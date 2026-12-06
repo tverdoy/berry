@@ -214,6 +214,8 @@ class SandboxRunInfo:
     container_name: str | None = None
     base_commit: str | None = None
     image: str | None = None
+    # uid процесса кода агента в контейнере: по нему проверяется изоляция stdio-сервера MCP (D8).
+    sandbox_uid: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,6 +289,23 @@ class SandboxDriver(Protocol):
         """Жив ли контейнер."""
 
 
+class SandboxChannel(Protocol):
+    """Построчный канал к процессу песочницы: stdin, stdout и закрытие.
+
+    Канал нужен stdio-серверу MCP: обмен идёт напрямую через потоки процесса,
+    без промежуточных файлов в контейнере (D8).
+    """
+
+    async def write_line(self, line: str) -> None:
+        """Отправляет строку процессу."""
+
+    async def read_line(self) -> str:
+        """Читает строку от процесса."""
+
+    async def aclose(self) -> None:
+        """Закрывает канал и освобождает процесс."""
+
+
 class SandboxManager(Protocol):
     """Менеджер песочницы хода: ленивое создание и остановка в любом исходе."""
 
@@ -308,6 +327,11 @@ class SandboxManager(Protocol):
         self, ctx: ToolRunContext, command: str, *, user: str | None = None
     ) -> SandboxProcess:
         """Запускает долгоживущий процесс в песочнице хода."""
+
+    async def open_channel(
+        self, ctx: ToolRunContext, command: str, *, user: str | None = None
+    ) -> SandboxChannel:
+        """Открывает построчный канал к процессу в песочнице хода (D8)."""
 
     async def stop(self, reason: str) -> None:
         """Останавливает песочницу с указанием причины."""

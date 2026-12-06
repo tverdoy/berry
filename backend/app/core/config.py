@@ -90,6 +90,10 @@ class Settings(BaseSettings):
     sandbox_exec_timeout_seconds: int = Field(default=120, ge=1)
     sandbox_output_max_bytes: int = Field(default=65536, ge=1)
     sandbox_mcp_uid: int = Field(default=65534, ge=1)
+    # uid и gid процесса кода агента в контейнере: без них берётся владелец каталога
+    # песочниц, который в типовой развёртке оказывается root (D5).
+    sandbox_uid: int | None = None
+    sandbox_gid: int | None = None
     sandbox_orphan_hours: int = Field(default=6, ge=1)
 
     # Git: первый провайдер — GitHub, базовый адрес настраивается (D7).
@@ -132,7 +136,8 @@ def validate_settings(settings: Settings) -> None:
     мастер-ключа шифрования секретов запрещён: процесс не стартует, пока оператор не задаст
     безопасные значения. Заданный мастер-ключ проверяется на формат в любом окружении.
     Локальные репозитории в production запрещены: адрес репозитория задаёт пользователь,
-    а чтение с хоста выполняет сервер.
+    а чтение с хоста выполняет сервер. Приватные адреса провайдеров и MCP-серверов в
+    production запрещены по той же причине, а uid кода агента в песочнице не может быть 0.
     """
 
     if settings.master_key is not None:
@@ -153,6 +158,13 @@ def validate_settings(settings: Settings) -> None:
         problems.append("BERRY_DATABASE_URL не должен использовать пароль по умолчанию")
     if settings.git_allow_local_repos:
         problems.append("BERRY_GIT_ALLOW_LOCAL_REPOS не допускается в production")
+    if settings.agent_allow_private_provider_urls:
+        problems.append(
+            "BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS не допускается в production: "
+            "настройка открывает доступ к приватным адресам, включая MCP-серверы проекта"
+        )
+    if settings.sandbox_uid == 0 or settings.sandbox_gid == 0:
+        problems.append("BERRY_SANDBOX_UID и BERRY_SANDBOX_GID не должны быть 0 в production")
     if problems:
         raise ConfigurationError("Небезопасная конфигурация для production: " + "; ".join(problems))
 
