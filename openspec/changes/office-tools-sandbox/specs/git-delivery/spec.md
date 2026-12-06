@@ -97,7 +97,7 @@ System SHALL открывать pull request через провайдера git
 - **THEN** ответ содержит номер, адрес, заголовок, ветки, статус и время создания каждого PR
 
 ### Requirement: Коды ошибок git
-System MUST возвращать модели результат с ошибкой и фиксированным кодом: `repository_not_configured`, `git_metadata_tampered`, `push_rejected`, `provider_error`; код MUST сохраняться в записи вызова.
+System MUST возвращать модели результат с ошибкой и фиксированным кодом: `repository_not_configured`, `git_metadata_tampered`, `push_rejected`, `provider_error`, `git_nothing_to_commit`; код MUST сохраняться в записи вызова.
 
 #### Scenario: Код ошибки git
 - **WHEN** вызов git-тулза завершается ошибкой
