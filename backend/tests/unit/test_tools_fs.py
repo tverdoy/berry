@@ -12,6 +12,8 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+from app.tools.builtin import fs
 from app.tools.builtin.fs import (
     FsListTool,
     FsReadTool,
@@ -27,6 +29,7 @@ from app.tools.contracts import (
     ToolRunContext,
     ToolServices,
 )
+from app.tools.sandbox import paths
 from app.tools.sandbox.paths import MAX_READ_BYTES, MAX_WRITE_BYTES
 
 
@@ -377,3 +380,53 @@ async def test_fs_read_allows_git_metadata(tmp_path: Path) -> None:
 
     assert result.is_error is False
     assert result.content == "[core]\n"
+
+
+async def test_fs_search_does_not_follow_symlink_swapped_after_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Подмена файла на симлинк после проверки не читает файл вне рабочей копии (D5)."""
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "outside.py"
+    outside.write_text("def secret_outside():\n    pass\n", encoding="utf-8")
+    target = workspace / "a.py"
+    target.write_text("def inside():\n    pass\n", encoding="utf-8")
+    original = paths.resolve_in_workspace
+    swapped = False
+
+    def swapping(root: Path, candidate: str | Path) -> Path:
+        nonlocal swapped
+        resolved = original(root, candidate)
+        if not swapped and Path(candidate).name == "a.py":
+            swapped = True
+            target.unlink()
+            target.symlink_to(outside)
+        return resolved
+
+    monkeypatch.setattr(paths, "resolve_in_workspace", swapping)
+    monkeypatch.setattr(fs, "resolve_in_workspace", swapping)
+
+    result = await FsSearchTool().execute({"pattern": "def "}, _ctx(workspace))
+
+    assert result.is_error is False
+    assert "secret_outside" not in result.content
+    assert "inside" not in result.content
+
+
+async def test_fs_list_does_not_follow_symlinks(tmp_path: Path) -> None:
+    """Список не разыменовывает символические ссылки: тип и размер — собственные (D5)."""
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("x" * 500, encoding="utf-8")
+    (workspace / "link.txt").symlink_to(outside)
+    (workspace / "note.txt").write_text("привет", encoding="utf-8")
+
+    result = await FsListTool().execute({}, _ctx(workspace))
+
+    assert result.is_error is False
+    assert "link.txt (символическая ссылка)" in result.content
+    assert "500" not in result.content

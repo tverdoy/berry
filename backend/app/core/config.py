@@ -138,8 +138,10 @@ def validate_settings(settings: Settings) -> None:
     Локальные репозитории в production запрещены: адрес репозитория задаёт пользователь,
     а чтение с хоста выполняет сервер. Приватные адреса провайдеров и MCP-серверов в
     production запрещены по той же причине, а uid кода агента в песочнице не может быть 0.
-    uid и gid кода агента в песочнице задаются вместе в любом окружении: заданная только
-    одна настройка оставила бы gid от владельца каталога песочниц.
+    В production uid и gid кода агента в песочнице обязательны: без них действует запасной
+    источник — владелец каталога песочниц, а в контейнерном воркере это root. uid и gid
+    задаются вместе в любом окружении: заданная только одна настройка оставила бы gid от
+    владельца каталога песочниц.
     """
 
     if settings.master_key is not None:
@@ -170,6 +172,11 @@ def validate_settings(settings: Settings) -> None:
         problems.append(
             "BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS не допускается в production: "
             "настройка открывает доступ к приватным адресам, включая MCP-серверы проекта"
+        )
+    if settings.sandbox_uid is None or settings.sandbox_gid is None:
+        problems.append(
+            "BERRY_SANDBOX_UID и BERRY_SANDBOX_GID обязательны в production: "
+            "без них uid кода агента берётся у владельца каталога песочниц"
         )
     if settings.sandbox_uid == 0 or settings.sandbox_gid == 0:
         problems.append("BERRY_SANDBOX_UID и BERRY_SANDBOX_GID не должны быть 0 в production")

@@ -508,3 +508,48 @@ async def test_wait_cancels_when_turn_is_cancelled(
     stored = await _reload(db_session, approval.id)
     assert stored is not None
     assert stored.status == APPROVAL_CANCELLED
+
+
+async def test_wait_reports_cancellation_when_expiry_loses_the_race(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Отмена, пришедшая раньше истечения срока, не превращается в таймаут (D4)."""
+
+    agent_session, turn, call = await _seed_call(
+        db_session, workspace_id=workspace_id, project_id=project_id
+    )
+    approval = await create_approval(
+        db_session,
+        workspace_id=workspace_id,
+        session_id=agent_session.id,
+        turn_id=turn.id,
+        tool_call_id=call.id,
+        tool_name="shell_exec",
+        arguments=ARGUMENTS,
+        timeout_seconds=0,
+    )
+    await db_session.commit()
+
+    async def cancelled_first(*_args: object, **_kwargs: object) -> bool:
+        async with session_scope() as scope:
+            stored = await scope.get(ToolApproval, approval.id)
+            assert stored is not None
+            await cancel_approval(scope, workspace_id=workspace_id, approval=stored)
+        return False
+
+    monkeypatch.setattr("app.tools.approvals._expire_in_own_transaction", cancelled_first)
+
+    with pytest.raises(ToolCancelled):
+        await wait_for_decision(
+            approval_id=approval.id,
+            turn_id=turn.id,
+            workspace_id=workspace_id,
+            poll_seconds=0.05,
+        )
+
+    stored = await _reload(db_session, approval.id)
+    assert stored.status == APPROVAL_CANCELLED

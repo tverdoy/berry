@@ -291,11 +291,16 @@ async def wait_for_decision(
                 now=now,
             )
             if not expired:
-                # Решение принято раньше истечения срока: возвращаем его, а не отказ.
+                # Решение или отмена приняты раньше истечения срока: возвращаем их, а не отказ.
                 decided = await _load(factory, approval_id)
                 if decided.status in (APPROVAL_APPROVED, APPROVAL_DENIED):
                     record_approval(result=decided.status, wait_seconds=time.monotonic() - started)
                     return decided
+                if decided.status == APPROVAL_CANCELLED:
+                    record_approval(
+                        result=APPROVAL_CANCELLED, wait_seconds=time.monotonic() - started
+                    )
+                    raise ToolCancelled("Запрос подтверждения отменён")
             record_approval(result=APPROVAL_EXPIRED, wait_seconds=time.monotonic() - started)
             raise ApprovalExpired("Срок ожидания подтверждения истёк")
         if await _turn_cancelled(factory, turn_id):

@@ -64,6 +64,8 @@ def test_production_with_secure_settings_is_allowed() -> None:
         session_cookie_secure=True,
         database_url=CUSTOM_DATABASE_URL,
         master_key=MASTER_KEY,
+        sandbox_uid=1000,
+        sandbox_gid=1000,
     )
 
     validate_settings(settings)
@@ -194,6 +196,37 @@ def test_production_rejects_root_sandbox_identity(overrides: dict[str, int]) -> 
 
     with pytest.raises(ConfigurationError, match="не должны быть 0 в production"):
         validate_settings(settings)
+
+
+def test_production_requires_explicit_sandbox_identity() -> None:
+    """Без явных uid и gid действует запасной источник — владелец каталога песочниц."""
+
+    settings = Settings(
+        environment="production",
+        session_cookie_secure=True,
+        database_url=CUSTOM_DATABASE_URL,
+        master_key=MASTER_KEY,
+        sandbox_uid=None,
+        sandbox_gid=None,
+    )
+
+    with pytest.raises(
+        ConfigurationError, match="BERRY_SANDBOX_UID и BERRY_SANDBOX_GID обязательны"
+    ):
+        validate_settings(settings)
+
+
+def test_production_allows_explicit_non_root_sandbox_identity() -> None:
+    settings = Settings(
+        environment="production",
+        session_cookie_secure=True,
+        database_url=CUSTOM_DATABASE_URL,
+        master_key=MASTER_KEY,
+        sandbox_uid=1000,
+        sandbox_gid=1000,
+    )
+
+    validate_settings(settings)
 
 
 def test_sandbox_identity_is_allowed_outside_production() -> None:

@@ -12,11 +12,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from app.agent.models import TURN_FAILED, TURN_SUCCEEDED, AgentTurn
+from app.agent.models import TURN_FAILED, TURN_RUNNING, TURN_SUCCEEDED, AgentTurn
 from app.agent.sessions import create_session
 from app.events.models import Event
 from app.tools.contracts import (
     APPROVAL_PENDING,
+    TOOL_CALL_PENDING_APPROVAL,
     TOOL_CALL_RUNNING,
     TOOL_KIND_BUILTIN,
 )
@@ -172,3 +173,119 @@ async def test_sandbox_cleanup_cancels_open_calls_and_approvals(
     ).scalar_one()
     assert stored_call.status == "cancelled"
     assert stored_approval.status == "cancelled"
+
+
+async def test_cleanup_cancels_open_calls_and_approvals_without_sandbox(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ход, потерянный до создания песочницы, тоже закрывается: запись песочницы не нужна (D17)."""
+
+    agent_session = await create_session(
+        db_session, workspace_id=workspace_id, project_id=project_id, created_by=None
+    )
+    turn = AgentTurn(session_id=agent_session.id, status=TURN_FAILED)
+    db_session.add(turn)
+    await db_session.flush()
+    call = AgentToolCall(
+        session_id=agent_session.id,
+        turn_id=turn.id,
+        seq=1,
+        iteration=1,
+        position=1,
+        name="shell_exec",
+        kind=TOOL_KIND_BUILTIN,
+        arguments={"command": "ls"},
+        status=TOOL_CALL_PENDING_APPROVAL,
+    )
+    db_session.add(call)
+    await db_session.flush()
+    approval = ToolApproval(
+        session_id=agent_session.id,
+        turn_id=turn.id,
+        tool_call_id=call.id,
+        tool_name="shell_exec",
+        arguments={"command": "ls"},
+        status=APPROVAL_PENDING,
+        expires_at=datetime.now(UTC) + timedelta(minutes=10),
+    )
+    db_session.add(approval)
+    await db_session.commit()
+    call_id = call.id
+    approval_id = approval.id
+
+    monkeypatch.setattr("app.worker.handlers.DockerSandboxDriver", FakeDockerDriver)
+    job = Job(type="sandbox.cleanup", payload={}, queue="default", max_attempts=1)
+
+    await sandbox_cleanup_handler(db_session, job)
+
+    db_session.expire_all()
+    stored_call = (
+        await db_session.execute(select(AgentToolCall).where(AgentToolCall.id == call_id))
+    ).scalar_one()
+    stored_approval = (
+        await db_session.execute(select(ToolApproval).where(ToolApproval.id == approval_id))
+    ).scalar_one()
+    assert stored_call.status == "cancelled"
+    assert stored_approval.status == "cancelled"
+
+
+async def test_cleanup_keeps_open_calls_of_running_turn(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ход, который ещё исполняется, уборка не трогает: его вызовы и запросы остаются открытыми."""
+
+    agent_session = await create_session(
+        db_session, workspace_id=workspace_id, project_id=project_id, created_by=None
+    )
+    turn = AgentTurn(session_id=agent_session.id, status=TURN_RUNNING)
+    db_session.add(turn)
+    await db_session.flush()
+    call = AgentToolCall(
+        session_id=agent_session.id,
+        turn_id=turn.id,
+        seq=1,
+        iteration=1,
+        position=1,
+        name="shell_exec",
+        kind=TOOL_KIND_BUILTIN,
+        arguments={"command": "ls"},
+        status=TOOL_CALL_PENDING_APPROVAL,
+    )
+    db_session.add(call)
+    await db_session.flush()
+    approval = ToolApproval(
+        session_id=agent_session.id,
+        turn_id=turn.id,
+        tool_call_id=call.id,
+        tool_name="shell_exec",
+        arguments={"command": "ls"},
+        status=APPROVAL_PENDING,
+        expires_at=datetime.now(UTC) + timedelta(minutes=10),
+    )
+    db_session.add(approval)
+    await db_session.commit()
+    call_id = call.id
+    approval_id = approval.id
+
+    monkeypatch.setattr("app.worker.handlers.DockerSandboxDriver", FakeDockerDriver)
+    job = Job(type="sandbox.cleanup", payload={}, queue="default", max_attempts=1)
+
+    await sandbox_cleanup_handler(db_session, job)
+
+    db_session.expire_all()
+    stored_call = (
+        await db_session.execute(select(AgentToolCall).where(AgentToolCall.id == call_id))
+    ).scalar_one()
+    stored_approval = (
+        await db_session.execute(select(ToolApproval).where(ToolApproval.id == approval_id))
+    ).scalar_one()
+    assert stored_call.status == TOOL_CALL_PENDING_APPROVAL
+    assert stored_approval.status == APPROVAL_PENDING

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,6 @@ from app.tools.catalog import FS_LIST_SPEC, FS_READ_SPEC, FS_SEARCH_SPEC, FS_WRI
 from app.tools.contracts import ToolResult, ToolRunContext
 from app.tools.sandbox.driver import SandboxUnavailableError
 from app.tools.sandbox.paths import (
-    MAX_READ_BYTES,
     NotARegularFileError,
     PathOutsideWorkspaceError,
     list_directory,
@@ -189,7 +189,7 @@ def _search(root: Path, target: str, regex: re.Pattern[str], limit: int) -> list
         raise NotARegularFileError("Путь не является каталогом")
     found: list[str] = []
     for path in _iter_files(root, base):
-        text = _read_text(path)
+        text = _read_text(root, path)
         if text is None:
             continue
         for number, line in enumerate(text.splitlines(), start=1):
@@ -228,18 +228,21 @@ def _iter_files(root: Path, base: Path) -> Iterator[Path]:
                 yield resolved
 
 
-def _read_text(path: Path) -> str | None:
-    """Текст файла; None — файл бинарный, слишком большой или недоступный."""
+def _read_text(root: Path, path: Path) -> str | None:
+    """Текст файла; None — файл бинарный, слишком большой, нерегулярный или недоступный.
+
+    Чтение идёт через конфайнмент путей: файл открывается по компонентам без
+    следования по символическим ссылкам, а уже открытый дескриптор проверяется на
+    вхождение в корень рабочей копии (D5).
+    """
 
     try:
-        if path.stat().st_size > MAX_READ_BYTES:
-            return None
-        data = path.read_bytes()
-    except OSError:
+        text = read_text_file(root, path)
+    except (AppError, OSError):
         return None
-    if b"\x00" in data:
+    if "\x00" in text:
         return None
-    return data.decode("utf-8", errors="replace")
+    return text
 
 
 def _is_git_metadata(root: Path, candidate: str, resolved: Path) -> bool:
@@ -268,16 +271,22 @@ def _has_git_component(path: Path, root: Path) -> bool:
 
 
 def _entry_line(root: Path, entry: Path) -> str:
-    """Строка списка каталога: путь, тип и размер записи."""
+    """Строка списка каталога: путь, тип и размер записи.
+
+    Тип и размер берутся у самой записи: символическая ссылка не разыменовывается,
+    иначе список раскрывал бы тип и размер файла за пределами рабочей копии (D5).
+    """
 
     name = _relative(root, entry)
-    if entry.is_dir():
-        return f"{name}/ (каталог)"
     try:
-        size = entry.stat().st_size
+        info = entry.lstat()
     except OSError:
-        size = 0
-    return f"{name} ({size} байт)"
+        return f"{name} (недоступно)"
+    if stat.S_ISLNK(info.st_mode):
+        return f"{name} (символическая ссылка)"
+    if stat.S_ISDIR(info.st_mode):
+        return f"{name}/ (каталог)"
+    return f"{name} ({info.st_size} байт)"
 
 
 def _relative(root: Path, path: Path) -> str:

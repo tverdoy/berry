@@ -5,10 +5,10 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, union
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.models import AgentSession
+from app.agent.models import TURN_RUNNING, AgentSession, AgentTurn
 from app.agent.runtime import execute_turn
 from app.agent.stream import CLEANUP_STREAM_JOB, purge_expired
 from app.agent.turns import RUN_TURN_JOB
@@ -23,8 +23,13 @@ from app.events.projections import (
 )
 from app.events.retention import apply_retention
 from app.tools.approvals import cancel_pending_approvals
+from app.tools.contracts import (
+    APPROVAL_PENDING,
+    TOOL_CALL_PENDING_APPROVAL,
+    TOOL_CALL_RUNNING,
+)
 from app.tools.executor import cancel_open_tool_calls
-from app.tools.models import SandboxRun
+from app.tools.models import AgentToolCall, SandboxRun, ToolApproval
 from app.tools.sandbox.cleanup import REASON_ORPHANED, cleanup_orphaned_sandboxes
 from app.tools.sandbox.driver import DockerSandboxDriver
 from app.tools.wiring import turn_wiring
@@ -136,37 +141,53 @@ async def sandbox_cleanup_handler(session: AsyncSession, _: Job) -> None:
 async def cancel_lost_turn_calls(session: AsyncSession, *, now: datetime) -> int:
     """Отменяет открытые вызовы и запросы approval ходов с потерянным исполнителем (D17).
 
-    Ход, чей воркер пал, остаётся в состоянии выполнения: его вызовы тулзов и
-    ожидающие запросы подтверждения переводятся в отмену, чтобы никто не ждал
-    решения, которого не будет.
+    Ход, чей воркер пал, уже не дождётся решения: его вызовы тулзов и ожидающие
+    запросы подтверждения переводятся в отмену, чтобы никто не ждал ответа, которого
+    не будет. Песочница создаётся лениво, поэтому у хода, потерянного на ожидании
+    подтверждения, записи песочницы может не быть: отбор идёт по завершённым ходам с
+    открытыми вызовами и запросами и по осиротевшим песочницам.
     """
 
-    runs = list(
-        (
-            await session.execute(
-                select(SandboxRun).where(
-                    SandboxRun.reason == REASON_ORPHANED,
-                    SandboxRun.finished_at >= now,
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
     cancelled = 0
-    for run in runs:
+    for turn_id in await _lost_turn_ids(session, now=now):
         workspace_id = await session.scalar(
-            select(AgentSession.workspace_id).where(AgentSession.id == run.session_id)
+            select(AgentSession.workspace_id)
+            .join(AgentTurn, AgentTurn.session_id == AgentSession.id)
+            .where(AgentTurn.id == turn_id)
         )
         if workspace_id is None:
             continue
         cancelled += await cancel_open_tool_calls(
-            session, workspace_id=workspace_id, turn_id=run.turn_id, now=now
+            session, workspace_id=workspace_id, turn_id=turn_id, now=now
         )
         cancelled += await cancel_pending_approvals(
-            session, workspace_id=workspace_id, turn_id=run.turn_id, now=now
+            session, workspace_id=workspace_id, turn_id=turn_id, now=now
         )
     return cancelled
+
+
+async def _lost_turn_ids(session: AsyncSession, *, now: datetime) -> list[uuid.UUID]:
+    """Ходы, чьи открытые вызовы и запросы подтверждения никто не закроет."""
+
+    open_calls = (
+        select(AgentToolCall.turn_id)
+        .join(AgentTurn, AgentTurn.id == AgentToolCall.turn_id)
+        .where(
+            AgentToolCall.status.in_((TOOL_CALL_PENDING_APPROVAL, TOOL_CALL_RUNNING)),
+            AgentTurn.status != TURN_RUNNING,
+        )
+    )
+    pending_approvals = (
+        select(ToolApproval.turn_id)
+        .join(AgentTurn, AgentTurn.id == ToolApproval.turn_id)
+        .where(ToolApproval.status == APPROVAL_PENDING, AgentTurn.status != TURN_RUNNING)
+    )
+    orphaned_runs = select(SandboxRun.turn_id).where(
+        SandboxRun.reason == REASON_ORPHANED,
+        SandboxRun.finished_at >= now,
+    )
+    result = await session.execute(union(open_calls, pending_approvals, orphaned_runs))
+    return [row[0] for row in result.all()]
 
 
 register_handler("noop", noop_handler)
