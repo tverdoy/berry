@@ -245,7 +245,7 @@ function SandboxSummary({ sandbox }: { sandbox: SandboxRun }) {
       <span className="assistant-totals__label">Песочница</span>
       <span>статус: {sandbox.status}</span>
       {sandbox.branch ? <span>ветка: {sandbox.branch}</span> : null}
-      {sandbox.worktree_path ? <span>рабочая копия: {sandbox.worktree_path}</span> : null}
+      {sandbox.workspace_path ? <span>рабочая копия: {sandbox.workspace_path}</span> : null}
     </div>
   );
 }

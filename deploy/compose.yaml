@@ -92,6 +92,12 @@ services:
       # поэтому путь на хосте и путь внутри должны совпадать (D5, D6).
       BERRY_SANDBOX_ROOT: ${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
       BERRY_SANDBOX_HOST_ROOT: ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}
+      # Образ песочницы: e2e хватает alpine, полный образ Playwright задаётся переменной.
+      BERRY_SANDBOX_IMAGE: ${BERRY_SANDBOX_IMAGE:-alpine:3.20}
+      # uid и gid кода агента в песочнице совпадают с uid воркера: рабочую копию
+      # создаёт воркер, а пишет в неё процесс песочницы (D5).
+      BERRY_SANDBOX_UID: ${BERRY_SANDBOX_UID:-10001}
+      BERRY_SANDBOX_GID: ${BERRY_SANDBOX_GID:-10001}
     volumes:
       # Доступ к демону Docker: контейнер песочницы запускает воркер (D5).
       - /var/run/docker.sock:/var/run/docker.sock

@@ -412,7 +412,14 @@ test('прокрутка в начало догружает более стар�
       element.scrollTop = 0;
       element.dispatchEvent(new Event('scroll'));
     });
-    await expect(messages).toHaveCount(turnCount * 2);
+    // В ходе без вызовов тулзов на каждое сообщение пользователя приходится один ответ:
+    // сообщения роли tool появляются только у вызовов тулзов.
+    await expect(page.locator('[data-testid="chat-message"][data-role="user"]')).toHaveCount(
+      turnCount,
+    );
+    await expect(page.locator('[data-testid="chat-message"][data-role="assistant"]')).toHaveCount(
+      turnCount,
+    );
 
     const texts = await page.locator('[data-testid="message-text"]').allTextContents();
     expect(new Set(texts).size).toBe(texts.length);

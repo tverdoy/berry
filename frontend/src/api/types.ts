@@ -408,17 +408,20 @@ export interface ToolCallList {
 /** Статус песочницы хода. */
 export type SandboxRunStatus = 'creating' | 'running' | 'stopping' | 'stopped' | 'failed';
 
-/** Песочница сессии: контейнер, рабочая копия и ветка. */
+/** Песочница сессии: контейнер, рабочая копия и ветка (ответ D14). */
 export interface SandboxRun {
   id: string;
+  turn_id: string;
   status: SandboxRunStatus;
-  image?: string | null;
-  container_name?: string | null;
-  worktree_path?: string | null;
-  branch?: string | null;
-  base_commit?: string | null;
-  created_at?: string;
-  updated_at?: string | null;
+  image: string;
+  container_name: string | null;
+  /** Рабочая копия песочницы на диске воркера. */
+  workspace_path: string;
+  branch: string | null;
+  base_commit: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
 }
 
 /** Настройки репозитория проекта: значение токена API не возвращает. */
@@ -450,7 +453,7 @@ export interface McpServer {
   env_names: string[];
   enabled: boolean;
   requires_approval: boolean;
-  timeout_seconds: number;
+  timeout_seconds: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -472,16 +475,16 @@ export interface McpCheckResult {
   message: string | null;
 }
 
-/** Открытый pull request проекта. */
+/** Открытый pull request проекта (ответ D14). */
 export interface PullRequest {
   id: string;
-  session_id: string;
+  session_id: string | null;
   turn_id: string | null;
   provider: string;
   repository: string;
-  number: number;
-  url: string;
-  title: string;
+  number: number | null;
+  url: string | null;
+  title: string | null;
   head_branch: string;
   base_branch: string;
   status: string;
