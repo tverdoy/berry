@@ -50,7 +50,8 @@ TRUNCATE_TABLES = (
     "users, workspaces, memberships, projects, project_members, sessions, invites, "
     "personal_access_tokens, login_attempts, model_assignment_targets, model_assignments, "
     "provider_models, model_providers, agent_usage, agent_stream_events, agent_messages, "
-    "agent_turns, agent_sessions"
+    "agent_turns, agent_sessions, agent_tool_calls, tool_approvals, project_tool_policies, "
+    "sandbox_runs, project_repositories, pull_requests, mcp_servers"
 )
 
 

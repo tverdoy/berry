@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NotRequired, TypedDict
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.engine import CursorResult
@@ -17,25 +17,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.models import (
     STREAM_DELTA,
-    STREAM_TURN_CANCELLED,
-    STREAM_TURN_COMPLETED,
-    STREAM_TURN_FAILED,
-    STREAM_TURN_STARTED,
     AgentSession,
     AgentStreamEvent,
+)
+from app.agent.models import (
+    STREAM_EVENT_TYPES as STREAM_EVENT_TYPES,
 )
 from app.core.config import get_settings
 from app.core.errors import NotFoundError, ValidationError
 
 CLEANUP_STREAM_JOB = "agent.cleanup_stream"
-
-STREAM_EVENT_TYPES = (
-    STREAM_TURN_STARTED,
-    STREAM_DELTA,
-    STREAM_TURN_COMPLETED,
-    STREAM_TURN_FAILED,
-    STREAM_TURN_CANCELLED,
-)
 
 
 async def append_event(
@@ -71,6 +62,269 @@ async def append_event(
     session.add(event)
     await session.flush()
     return event
+
+
+# Идентификатор события потока: UUID объекта или готовая строка.
+Identifier = uuid.UUID | str
+
+
+class ToolCallStartedData(TypedDict):
+    """Данные события начала вызова тулза (D11).
+
+    Имена полей зафиксированы design.md: клиент читает их без преобразований.
+    """
+
+    tool_call_id: str
+    turn_id: str
+    name: str
+    kind: str
+    iteration: int
+    status: NotRequired[str]
+
+
+class ToolCallCompletedData(TypedDict):
+    """Данные события завершения вызова тулза (D11)."""
+
+    tool_call_id: str
+    turn_id: str
+    name: str
+    kind: str
+    status: str
+    duration_ms: NotRequired[int]
+    result_length: NotRequired[int]
+    error_code: NotRequired[str]
+
+
+class ApprovalRequestedData(TypedDict):
+    """Данные события запроса подтверждения (D11)."""
+
+    approval_id: str
+    tool_call_id: str
+    turn_id: str
+    tool_name: str
+    status: str
+    expires_at: str
+    decided_at: NotRequired[str]
+    decided_by: NotRequired[str]
+    comment: NotRequired[str]
+
+
+class ApprovalResolvedData(TypedDict):
+    """Данные события решения по подтверждению (D11).
+
+    Комментарий человека есть только в потоке: в журнале event log хранится
+    его длина (D10).
+    """
+
+    approval_id: str
+    tool_call_id: str
+    turn_id: str
+    tool_name: str
+    status: str
+    decided_at: NotRequired[str]
+    decided_by: NotRequired[str]
+    comment: NotRequired[str]
+
+
+class SubagentStartedData(TypedDict):
+    """Данные события запуска саб-агента (D11)."""
+
+    subagent_session_id: str
+    tool_call_id: str
+    turn_id: str
+    name: str
+    status: NotRequired[str]
+    iterations: NotRequired[int]
+
+
+class SubagentCompletedData(TypedDict):
+    """Данные события завершения саб-агента (D11)."""
+
+    subagent_session_id: str
+    tool_call_id: str
+    turn_id: str
+    name: str
+    status: str
+    iterations: NotRequired[int]
+    result_length: NotRequired[int]
+    duration_ms: NotRequired[int]
+
+
+class TurnCompletedData(TypedDict):
+    """Данные итога хода: счётчики вызовов тулзов и итераций (D11)."""
+
+    tool_calls: NotRequired[int]
+    iterations: NotRequired[int]
+
+
+def tool_call_started_data(
+    *,
+    tool_call_id: Identifier,
+    turn_id: Identifier,
+    name: str,
+    kind: str,
+    iteration: int,
+    status: str | None = None,
+) -> ToolCallStartedData:
+    """Данные события начала вызова тулза: без аргументов и результата."""
+
+    data: ToolCallStartedData = {
+        "tool_call_id": str(tool_call_id),
+        "turn_id": str(turn_id),
+        "name": name,
+        "kind": kind,
+        "iteration": iteration,
+    }
+    if status is not None:
+        data["status"] = status
+    return data
+
+
+def tool_call_completed_data(
+    *,
+    tool_call_id: Identifier,
+    turn_id: Identifier,
+    name: str,
+    kind: str,
+    status: str,
+    duration_ms: int | None = None,
+    result_length: int | None = None,
+    error_code: str | None = None,
+) -> ToolCallCompletedData:
+    """Данные события завершения вызова тулза: результат — только длиной."""
+
+    data: ToolCallCompletedData = {
+        "tool_call_id": str(tool_call_id),
+        "turn_id": str(turn_id),
+        "name": name,
+        "kind": kind,
+        "status": status,
+    }
+    if duration_ms is not None:
+        data["duration_ms"] = duration_ms
+    if result_length is not None:
+        data["result_length"] = result_length
+    if error_code is not None:
+        data["error_code"] = error_code
+    return data
+
+
+def approval_requested_data(
+    *,
+    approval_id: Identifier,
+    tool_call_id: Identifier,
+    turn_id: Identifier,
+    tool_name: str,
+    status: str,
+    expires_at: str,
+) -> ApprovalRequestedData:
+    """Данные события запроса подтверждения: аргументы вызова не попадают."""
+
+    return {
+        "approval_id": str(approval_id),
+        "tool_call_id": str(tool_call_id),
+        "turn_id": str(turn_id),
+        "tool_name": tool_name,
+        "status": status,
+        "expires_at": expires_at,
+    }
+
+
+def approval_resolved_data(
+    *,
+    approval_id: Identifier,
+    tool_call_id: Identifier,
+    turn_id: Identifier,
+    tool_name: str,
+    status: str,
+    decided_at: str | None = None,
+    decided_by: str | None = None,
+    comment: str | None = None,
+) -> ApprovalResolvedData:
+    """Данные события решения: комментарий человека виден только в потоке."""
+
+    data: ApprovalResolvedData = {
+        "approval_id": str(approval_id),
+        "tool_call_id": str(tool_call_id),
+        "turn_id": str(turn_id),
+        "tool_name": tool_name,
+        "status": status,
+    }
+    if decided_at is not None:
+        data["decided_at"] = decided_at
+    if decided_by is not None:
+        data["decided_by"] = decided_by
+    if comment is not None:
+        data["comment"] = comment
+    return data
+
+
+def subagent_started_data(
+    *,
+    subagent_session_id: Identifier,
+    tool_call_id: Identifier,
+    turn_id: Identifier,
+    name: str,
+    status: str | None = None,
+    iterations: int | None = None,
+) -> SubagentStartedData:
+    """Данные события запуска саб-агента: текст задания не попадает."""
+
+    data: SubagentStartedData = {
+        "subagent_session_id": str(subagent_session_id),
+        "tool_call_id": str(tool_call_id),
+        "turn_id": str(turn_id),
+        "name": name,
+    }
+    if status is not None:
+        data["status"] = status
+    if iterations is not None:
+        data["iterations"] = iterations
+    return data
+
+
+def subagent_completed_data(
+    *,
+    subagent_session_id: Identifier,
+    tool_call_id: Identifier,
+    turn_id: Identifier,
+    name: str,
+    status: str,
+    iterations: int | None = None,
+    result_length: int | None = None,
+    duration_ms: int | None = None,
+) -> SubagentCompletedData:
+    """Данные события завершения саб-агента: ответ — только длиной."""
+
+    data: SubagentCompletedData = {
+        "subagent_session_id": str(subagent_session_id),
+        "tool_call_id": str(tool_call_id),
+        "turn_id": str(turn_id),
+        "name": name,
+        "status": status,
+    }
+    if iterations is not None:
+        data["iterations"] = iterations
+    if result_length is not None:
+        data["result_length"] = result_length
+    if duration_ms is not None:
+        data["duration_ms"] = duration_ms
+    return data
+
+
+def turn_completed_data(
+    *,
+    tool_calls: int | None = None,
+    iterations: int | None = None,
+) -> TurnCompletedData:
+    """Данные итога хода: число вызовов тулзов и итераций (D11)."""
+
+    data: TurnCompletedData = {}
+    if tool_calls is not None:
+        data["tool_calls"] = tool_calls
+    if iterations is not None:
+        data["iterations"] = iterations
+    return data
 
 
 async def read_events(

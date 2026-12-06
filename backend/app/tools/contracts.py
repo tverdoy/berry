@@ -1,0 +1,405 @@
+"""Контракты слоя тулзов Phase 3: реестр, исполнитель, песочница, git, MCP, саб-агент.
+
+Контракт — единственная точка, через которую `app/agent` видит возможности слоя.
+Здесь нет реализаций и нет работы с базой: реализации живут в `app/tools/`
+(`catalog`, `registry`, `executor`, `approvals`, `sandbox/`, `git/`, `mcp/`).
+
+Через эти структуры не передаются секреты и содержимое файлов: в журнал событий и в
+поток сессии попадают только идентификаторы, статусы, длительности и длины (D10, D11).
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Protocol
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agent.adapters import ToolDefinition
+from app.core.errors import AppError
+
+# Режимы тулза: отключён, разрешён без подтверждения, требует подтверждения (D3).
+TOOL_MODE_DISABLED = "disabled"
+TOOL_MODE_ALLOWED = "allowed"
+TOOL_MODE_APPROVAL_REQUIRED = "approval_required"
+TOOL_MODES = (TOOL_MODE_DISABLED, TOOL_MODE_ALLOWED, TOOL_MODE_APPROVAL_REQUIRED)
+
+# Виды тулзов: встроенный, тулз MCP-сервера, саб-агент (D2).
+TOOL_KIND_BUILTIN = "builtin"
+TOOL_KIND_MCP = "mcp"
+TOOL_KIND_SUBAGENT = "subagent"
+TOOL_KINDS = (TOOL_KIND_BUILTIN, TOOL_KIND_MCP, TOOL_KIND_SUBAGENT)
+
+# Статусы вызова тулза в таблице состояния (D2).
+TOOL_CALL_PENDING_APPROVAL = "pending_approval"
+TOOL_CALL_RUNNING = "running"
+TOOL_CALL_SUCCEEDED = "succeeded"
+TOOL_CALL_FAILED = "failed"
+TOOL_CALL_DENIED = "denied"
+TOOL_CALL_CANCELLED = "cancelled"
+TOOL_CALL_STATUSES = (
+    TOOL_CALL_PENDING_APPROVAL,
+    TOOL_CALL_RUNNING,
+    TOOL_CALL_SUCCEEDED,
+    TOOL_CALL_FAILED,
+    TOOL_CALL_DENIED,
+    TOOL_CALL_CANCELLED,
+)
+
+# Статусы запроса подтверждения (D4).
+APPROVAL_PENDING = "pending"
+APPROVAL_APPROVED = "approved"
+APPROVAL_DENIED = "denied"
+APPROVAL_EXPIRED = "expired"
+APPROVAL_CANCELLED = "cancelled"
+APPROVAL_STATUSES = (
+    APPROVAL_PENDING,
+    APPROVAL_APPROVED,
+    APPROVAL_DENIED,
+    APPROVAL_EXPIRED,
+    APPROVAL_CANCELLED,
+)
+
+# Статусы песочницы (D5).
+SANDBOX_CREATING = "creating"
+SANDBOX_RUNNING = "running"
+SANDBOX_STOPPING = "stopping"
+SANDBOX_STOPPED = "stopped"
+SANDBOX_FAILED = "failed"
+SANDBOX_STATUSES = (
+    SANDBOX_CREATING,
+    SANDBOX_RUNNING,
+    SANDBOX_STOPPING,
+    SANDBOX_STOPPED,
+    SANDBOX_FAILED,
+)
+
+# Транспорты MCP-сервера (D8).
+MCP_TRANSPORT_HTTP = "http"
+MCP_TRANSPORT_STDIO = "stdio"
+MCP_TRANSPORTS = (MCP_TRANSPORT_HTTP, MCP_TRANSPORT_STDIO)
+
+
+class ToolsError(AppError):
+    """Ошибка слоя тулзов."""
+
+    status_code = 500
+    code = "tools_error"
+    message = "Ошибка слоя тулзов"
+
+
+class ToolCancelled(ToolsError):  # noqa: N818 - имя зафиксировано контрактом слоя
+    """Вызов тулза отменён: ход отменён или песочница остановлена."""
+
+    status_code = 409
+    code = "tool_cancelled"
+    message = "Вызов тулза отменён"
+
+
+class ApprovalExpired(ToolsError):  # noqa: N818 - имя зафиксировано контрактом слоя
+    """Срок ожидания подтверждения истёк."""
+
+    status_code = 409
+    code = "approval_expired"
+    message = "Срок ожидания подтверждения истёк"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolSpec:
+    """Описание тулза для модели и для политики проекта.
+
+    `parameters` — JSON Schema параметров: она уходит провайдеру как есть.
+    `approval_mandatory` помечает тулзы, которые человек подтверждает всегда:
+    режим `allowed` для них отклоняется (D3).
+    """
+
+    name: str
+    description: str
+    parameters: dict[str, Any] = field(default_factory=lambda: {"type": "object"})
+    kind: str = TOOL_KIND_BUILTIN
+    default_mode: str = TOOL_MODE_ALLOWED
+    approval_mandatory: bool = False
+    requires_sandbox: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ToolResult:
+    """Результат вызова тулза: текст для модели и признак ошибки.
+
+    Ошибка тулза — не отказ хода: результат с `is_error` возвращается модели, и ход
+    продолжается (D3).
+    """
+
+    content: str
+    is_error: bool = False
+    error_code: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ToolBinding:
+    """Привязка тулза к реестру хода: спецификация и способ исполнения.
+
+    Встроенный тулз исполняется объектом `builtin`, тулз MCP-сервера — сервисом
+    MCP по `mcp_server_id` и `mcp_tool_name`.
+    """
+
+    spec: ToolSpec
+    builtin: BuiltinTool | None = None
+    mcp_server_id: uuid.UUID | None = None
+    mcp_tool_name: str | None = None
+
+    @property
+    def name(self) -> str:
+        return self.spec.name
+
+    @property
+    def kind(self) -> str:
+        return self.spec.kind
+
+    def definition(self) -> ToolDefinition:
+        """Описание тулза для запроса к модели."""
+
+        return ToolDefinition(
+            name=self.spec.name,
+            description=self.spec.description,
+            parameters=self.spec.parameters,
+        )
+
+
+class BuiltinTool(Protocol):
+    """Встроенный тулз: имя, спецификация и исполнение вызова."""
+
+    name: str
+    spec: ToolSpec
+
+    async def execute(self, arguments: dict[str, Any], ctx: ToolRunContext) -> ToolResult: ...
+
+
+class ToolRegistry(Protocol):
+    """Реестр тулзов хода: описания для модели и поиск привязки по имени."""
+
+    def definitions(self) -> tuple[ToolDefinition, ...]: ...
+
+    def get(self, name: str) -> ToolBinding | None: ...
+
+
+class EmptyToolRegistry:
+    """Пустой реестр: описаний нет, любой вызов тулза неизвестен.
+
+    Поведение Phase 2 сохраняется, пока реестр хода не собран из каталога и
+    политики проекта (D3, D11).
+    """
+
+    def definitions(self) -> tuple[ToolDefinition, ...]:
+        return ()
+
+    def get(self, name: str) -> ToolBinding | None:
+        return None
+
+
+EMPTY_TOOL_REGISTRY = EmptyToolRegistry()
+
+
+@dataclass(frozen=True, slots=True)
+class SandboxRunInfo:
+    """Состояние песочницы хода: запись, рабочая копия, ветка и контейнер."""
+
+    id: uuid.UUID
+    status: str
+    workspace_path: str
+    branch: str | None = None
+    container_name: str | None = None
+    base_commit: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SandboxSpec:
+    """Параметры контейнера песочницы: образ, лимиты и точки монтирования.
+
+    `workspace_path` — рабочая копия на хосте (rw), `mirror_path` — зеркало
+    репозитория, доступное только на чтение (D5, D6).
+    """
+
+    image: str
+    workspace_path: str
+    mirror_path: str | None = None
+    memory: str = "512m"
+    cpus: str = "1"
+    pids_limit: int = 256
+    user: str = "1000:1000"
+    timeout_seconds: float = 60.0
+    network: str = "none"
+
+
+@dataclass(frozen=True, slots=True)
+class ExecResult:
+    """Результат команды в песочнице: код выхода, вывод и признак обрезки."""
+
+    exit_code: int
+    stdout: str = ""
+    stderr: str = ""
+    duration_ms: int = 0
+    truncated: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class SandboxProcess:
+    """Долгоживущий процесс песочницы: контейнер, команда и время старта."""
+
+    container_name: str
+    command: str
+    started_at: datetime
+    pid: int | None = None
+
+
+class SandboxDriver(Protocol):
+    """Драйвер песочницы: запуск контейнера, команды, процессы и остановка."""
+
+    async def start(self, spec: SandboxSpec) -> str:
+        """Запускает контейнер по спецификации и возвращает его имя."""
+
+    async def exec(
+        self, container_name: str, command: str, *, timeout_seconds: float
+    ) -> ExecResult:
+        """Выполняет команду в контейнере."""
+
+    async def spawn(self, container_name: str, command: str) -> SandboxProcess:
+        """Запускает долгоживущий процесс в контейнере."""
+
+    async def stop(self, container_name: str) -> None:
+        """Останавливает и удаляет контейнер."""
+
+    async def is_running(self, container_name: str) -> bool:
+        """Жив ли контейнер."""
+
+
+class SandboxManager(Protocol):
+    """Менеджер песочницы хода: ленивое создание и остановка в любом исходе."""
+
+    async def ensure(self, ctx: ToolRunContext) -> SandboxRunInfo:
+        """Создаёт песочницу при первом обращении и возвращает её состояние."""
+
+    async def stop(self, reason: str) -> None:
+        """Останавливает песочницу с указанием причины."""
+
+
+class GitService(Protocol):
+    """Git-операции хоста: состояние, diff, журнал, коммит, публикация и PR."""
+
+    async def status(self, ctx: ToolRunContext) -> ToolResult: ...
+
+    async def diff(self, ctx: ToolRunContext, *, path: str | None = None) -> ToolResult: ...
+
+    async def log(self, ctx: ToolRunContext, *, limit: int = 20) -> ToolResult: ...
+
+    async def commit(self, ctx: ToolRunContext, *, message: str) -> ToolResult: ...
+
+    async def push(self, ctx: ToolRunContext, *, branch: str | None = None) -> ToolResult: ...
+
+    async def open_pr(
+        self,
+        ctx: ToolRunContext,
+        *,
+        title: str,
+        body: str = "",
+        base: str | None = None,
+    ) -> ToolResult: ...
+
+
+class McpService(Protocol):
+    """MCP-клиент: обнаружение тулзов сервера, вызов и закрытие транспортов."""
+
+    async def discover(self, session: AsyncSession) -> tuple[ToolBinding, ...]:
+        """Тулзы MCP-серверов проекта; недоступный сервер пропускается."""
+
+    async def call(
+        self, binding: ToolBinding, arguments: dict[str, Any], ctx: ToolRunContext
+    ) -> ToolResult:
+        """Вызывает тулз MCP-сервера."""
+
+    async def aclose(self) -> None:
+        """Закрывает транспорты клиента."""
+
+
+class SubagentService(Protocol):
+    """Порождение саб-агента: дочерняя сессия со своим ходом (D9)."""
+
+    async def spawn(self, arguments: dict[str, Any], ctx: ToolRunContext) -> ToolResult:
+        """Запускает саб-агента и возвращает его ответ."""
+
+
+@dataclass(frozen=True, slots=True)
+class ToolServices:
+    """Сервисы, доступные тулзам хода: песочница, git, MCP и саб-агенты.
+
+    Отсутствие сервиса означает, что соответствующая возможность в этом ходу
+    недоступна: тулз возвращает модели ошибку, а не падает.
+    """
+
+    sandbox: SandboxManager | None = None
+    git: GitService | None = None
+    mcp: McpService | None = None
+    subagent: SubagentService | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ToolRunContext:
+    """Контекст вызова тулза: проект, сессия, ход, вызов и сервисы.
+
+    Идентификаторы нужны для записи состояния и событий; секретов в контексте нет.
+    """
+
+    workspace_id: uuid.UUID
+    project_id: uuid.UUID
+    session_id: uuid.UUID
+    turn_id: uuid.UUID
+    tool_call_id: uuid.UUID
+    services: ToolServices = field(default_factory=ToolServices)
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCallRequest:
+    """Запрос на вызов тулза: имя, аргументы и положение в ходе.
+
+    `call_id` — идентификатор вызова от провайдера, по нему результат возвращается
+    в контекст модели. `iteration` — номер итерации хода, `position` — порядок
+    вызова внутри итерации (D1, D2).
+    """
+
+    name: str
+    arguments: dict[str, Any]
+    iteration: int
+    position: int
+    call_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class ToolOutcome:
+    """Итог вызова тулза: статус, результат и ссылки на связанные записи."""
+
+    tool_call_id: uuid.UUID
+    name: str
+    status: str
+    content: str = ""
+    is_error: bool = False
+    error_code: str | None = None
+    duration_ms: int | None = None
+    approval_id: uuid.UUID | None = None
+    sandbox_run_id: uuid.UUID | None = None
+    subagent_session_id: uuid.UUID | None = None
+    mcp_server_id: uuid.UUID | None = None
+
+
+class ToolExecutor(Protocol):
+    """Исполнитель вызовов: политика, подтверждение, запись и события.
+
+    Исполнитель собирается на ход: он держит контекст хода и сервисы, поэтому
+    подтверждение, песочница и саб-агенты доступны всем вызовам хода (D1, D4).
+    """
+
+    async def execute(self, request: ToolCallRequest) -> ToolOutcome: ...
+
+    async def aclose(self) -> None:
+        """Освобождает ресурсы исполнителя."""
