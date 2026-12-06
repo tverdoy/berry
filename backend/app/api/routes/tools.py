@@ -1,23 +1,27 @@
-"""Маршруты Phase 3: каталог тулзов, политика тулзов, вызовы тулзов и песочница сессии.
+"""Маршруты каталога тулзов и политики тулзов проекта (D3, D14).
 
-Заглушка: доменная логика ещё не реализована, обработчики отвечают 501. Схема путей и
-методов зафиксирована design.md (D14) и другими воркерами не меняется.
+Обработчики тонкие: право проверяется через policy-слой, режимы вычисляет слой
+тулзов, а ответ собирается из спецификаций каталога. Вызовы тулзов сессии и
+песочница отдаются маршрутами сессий агентов: `GET …/agent-sessions/{id}/tool-calls`
+и `GET …/agent-sessions/{id}/sandbox`.
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
-from typing import Any, Literal
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_actor, require_csrf
 from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
+from app.core.errors import ValidationError
 from app.identity.policy import Action, ActorContext, authorize
+from app.tools.contracts import TOOL_MODE_ALLOWED, TOOL_MODES, ToolSpec
+from app.tools.executor import catalog_specs, effective_mode, set_tool_mode
 
 router = APIRouter(
     route_class=TransactionalRoute,
@@ -53,56 +57,13 @@ class ToolPolicyResponse(BaseModel):
     mode: str
 
 
-class ToolApprovalSummary(BaseModel):
-    """Запрос подтверждения, связанный с вызовом тулза."""
+def _find_spec(tool_name: str) -> ToolSpec | None:
+    """Спецификация тулза каталога по имени; None — такого тулза нет."""
 
-    id: uuid.UUID
-    status: str
-    decided_by: uuid.UUID | None = None
-    decided_at: datetime | None = None
-    comment: str | None = None
-
-
-class ToolCallItem(BaseModel):
-    id: uuid.UUID
-    turn_id: uuid.UUID
-    seq: int
-    iteration: int
-    name: str
-    kind: str
-    arguments: dict[str, Any]
-    status: str
-    result: str | None = None
-    result_length: int
-    is_error: bool
-    error_code: str | None = None
-    approval: ToolApprovalSummary | None = None
-    sandbox_run_id: uuid.UUID | None = None
-    subagent_session_id: uuid.UUID | None = None
-    mcp_server_id: uuid.UUID | None = None
-    started_at: datetime | None = None
-    finished_at: datetime | None = None
-    created_at: datetime
-
-
-class ToolCallListResponse(BaseModel):
-    tool_calls: list[ToolCallItem]
-
-
-class SandboxRunItem(BaseModel):
-    """Песочница хода: контейнер и рабочая копия репозитория."""
-
-    id: uuid.UUID
-    session_id: uuid.UUID
-    turn_id: uuid.UUID
-    status: str
-    image: str | None = None
-    container_id: str | None = None
-    worktree_path: str | None = None
-    exit_code: int | None = None
-    started_at: datetime | None = None
-    stopped_at: datetime | None = None
-    created_at: datetime
+    for spec in catalog_specs():
+        if spec.name == tool_name:
+            return spec
+    return None
 
 
 @router.get("/tools", response_model=ToolCatalogResponse)
@@ -117,7 +78,21 @@ async def list_tools_endpoint(
     await authorize(
         session, actor, Action.TOOL_READ, workspace_id=workspace_id, project_id=project_id
     )
-    raise HTTPException(status_code=501, detail="Каталог тулзов ещё не реализован")
+    tools: list[ToolItem] = []
+    for spec in catalog_specs():
+        mode = await effective_mode(session, project_id=project_id, spec=spec)
+        tools.append(
+            ToolItem(
+                name=spec.name,
+                description=spec.description,
+                kind=spec.kind,
+                default_mode=spec.default_mode,
+                mode=mode,
+                approval_mandatory=spec.approval_mandatory,
+                requires_sandbox=spec.requires_sandbox,
+            )
+        )
+    return ToolCatalogResponse(tools=tools)
 
 
 @router.put("/tools/{tool_name}", response_model=ToolPolicyResponse)
@@ -135,45 +110,18 @@ async def update_tool_policy_endpoint(
     await authorize(
         session, actor, Action.TOOL_MANAGE, workspace_id=workspace_id, project_id=project_id
     )
-    raise HTTPException(status_code=501, detail="Политика тулзов ещё не реализована")
-
-
-@router.get("/agent-sessions/{session_id}/tool-calls", response_model=ToolCallListResponse)
-async def list_tool_calls_endpoint(
-    workspace_id: uuid.UUID,
-    project_id: uuid.UUID,
-    session_id: uuid.UUID,
-    limit: int = Query(default=200, ge=1, le=500),
-    actor: ActorContext = Depends(get_actor),
-    session: AsyncSession = Depends(get_db_session),
-) -> ToolCallListResponse:
-    """Вызовы тулзов сессии."""
-
-    await authorize(
+    spec = _find_spec(tool_name)
+    if spec is None:
+        raise ValidationError(f"Неизвестный тулз: {tool_name}")
+    if payload.mode not in TOOL_MODES:
+        raise ValidationError(f"Недопустимый режим тулза: {payload.mode}")
+    if payload.mode == TOOL_MODE_ALLOWED and spec.approval_mandatory:
+        raise ValidationError("Тулз с обязательным подтверждением нельзя разрешить без него")
+    await set_tool_mode(
         session,
-        actor,
-        Action.AGENT_SESSION_READ,
         workspace_id=workspace_id,
         project_id=project_id,
+        spec=spec,
+        mode=payload.mode,
     )
-    raise HTTPException(status_code=501, detail="Список вызовов тулзов ещё не реализован")
-
-
-@router.get("/agent-sessions/{session_id}/sandbox", response_model=SandboxRunItem | None)
-async def get_session_sandbox_endpoint(
-    workspace_id: uuid.UUID,
-    project_id: uuid.UUID,
-    session_id: uuid.UUID,
-    actor: ActorContext = Depends(get_actor),
-    session: AsyncSession = Depends(get_db_session),
-) -> SandboxRunItem | None:
-    """Последняя песочница сессии или null."""
-
-    await authorize(
-        session,
-        actor,
-        Action.AGENT_SESSION_READ,
-        workspace_id=workspace_id,
-        project_id=project_id,
-    )
-    raise HTTPException(status_code=501, detail="Песочница сессии ещё не реализована")
+    return ToolPolicyResponse(name=spec.name, mode=payload.mode)

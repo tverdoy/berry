@@ -196,17 +196,20 @@ async with session_scope() as session:
 #### Ключи идемпотентности типов Phase 3
 
 Ключ идемпотентности строится по идентификатору операции, поэтому повторная публикация
-того же состояния не создаёт вторую запись:
+того же состояния не создаёт вторую запись. Операции, которые могут повторяться для одной
+сущности (изменение политики тулзов, репозитория и MCP-сервера), содержат уникальный
+идентификатор изменения `{change_id}` (uuid4): без него второе изменение той же сущности
+совпало бы с первым ключом, и журнал потерял бы последующие изменения.
 
 | Операция | Ключ идемпотентности |
 |---|---|
 | Начало и завершение вызова тулза | `tool_call:{tool_call_id}:started`, `tool_call:{tool_call_id}:completed` |
 | Запрос подтверждения и его решение | `tool_approval:{approval_id}:requested`, `tool_approval:{approval_id}:approved`, `tool_approval:{approval_id}:denied`, `tool_approval:{approval_id}:expired`, `tool_approval:{approval_id}:cancelled` |
-| Изменение политики тулзов | `tool_policy:{policy_id}:updated` |
+| Изменение политики тулзов | `tool_policy:{policy_id}:updated:{change_id}` |
 | Запуск, остановка и отказ песочницы | `sandbox_run:{sandbox_run_id}:started`, `sandbox_run:{sandbox_run_id}:stopped`, `sandbox_run:{sandbox_run_id}:failed` |
-| Настройка, изменение и удаление репозитория | `repository:{repository_id}:configured`, `repository:{repository_id}:updated`, `repository:{repository_id}:removed` |
+| Настройка, изменение и удаление репозитория | `repository:{repository_id}:configured`, `repository:{repository_id}:updated:{change_id}`, `repository:{repository_id}:removed` |
 | Открытие pull request | `pull_request:{pull_request_id}:opened` |
-| Создание, изменение и удаление MCP-сервера | `mcp_server:{server_id}:created`, `mcp_server:{server_id}:updated`, `mcp_server:{server_id}:deleted` |
+| Создание, изменение и удаление MCP-сервера | `mcp_server:{server_id}:created`, `mcp_server:{server_id}:updated:{change_id}`, `mcp_server:{server_id}:deleted` |
 | Запуск и завершение саб-агента | `subagent:{subagent_session_id}:started`, `subagent:{subagent_session_id}:completed` |
 
 ## Чтение и подписка

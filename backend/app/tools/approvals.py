@@ -1,0 +1,392 @@
+"""Запросы подтверждения опасных вызовов тулзов: создание, решение, срок, отмена (D4).
+
+Запрос подтверждения — узкая запись в `tool_approvals`: она переживает перезапуск
+воркера, решение приходит через API, а исполнитель опрашивает статус раз в
+`BERRY_AGENT_APPROVAL_POLL_SECONDS` и проверяет отмену хода (D4).
+
+Аргументы вызова хранятся в состоянии, но в события event log и потока сессии не
+попадают: там только идентификаторы, имя тулза, статус, срок и кто решил (D10, D11).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.agent.models import STREAM_APPROVAL_REQUESTED, STREAM_APPROVAL_RESOLVED
+from app.agent.stream import append_event, approval_requested_data, approval_resolved_data
+from app.agent.turns import is_turn_cancelled
+from app.core.config import get_settings
+from app.core.db import get_session_factory
+from app.core.errors import ConflictError, NotFoundError, ValidationError
+from app.events.publisher import publish
+from app.observability.metrics import record_approval
+from app.tools.contracts import (
+    APPROVAL_APPROVED,
+    APPROVAL_CANCELLED,
+    APPROVAL_DENIED,
+    APPROVAL_EXPIRED,
+    APPROVAL_PENDING,
+    ApprovalExpired,
+    ToolCancelled,
+)
+from app.tools.events import (
+    TOOL_APPROVAL_APPROVED,
+    TOOL_APPROVAL_CANCELLED,
+    TOOL_APPROVAL_DENIED,
+    TOOL_APPROVAL_EXPIRED,
+    TOOL_APPROVAL_REQUESTED,
+)
+from app.tools.models import ToolApproval
+
+# Решения человека по запросу подтверждения.
+DECISION_APPROVE = "approve"
+DECISION_DENY = "deny"
+DECISIONS = (DECISION_APPROVE, DECISION_DENY)
+
+# Событие event log по итоговому статусу запроса.
+_RESOLVED_EVENTS: dict[str, str] = {
+    APPROVAL_APPROVED: TOOL_APPROVAL_APPROVED,
+    APPROVAL_DENIED: TOOL_APPROVAL_DENIED,
+    APPROVAL_EXPIRED: TOOL_APPROVAL_EXPIRED,
+    APPROVAL_CANCELLED: TOOL_APPROVAL_CANCELLED,
+}
+
+# Суффикс ключа идемпотентности события решения.
+_RESOLVED_KEY_SUFFIX: dict[str, str] = {
+    APPROVAL_APPROVED: "approved",
+    APPROVAL_DENIED: "denied",
+    APPROVAL_EXPIRED: "expired",
+    APPROVAL_CANCELLED: "cancelled",
+}
+
+
+def approval_expiry(*, now: datetime, timeout_seconds: int, deadline: datetime | None) -> datetime:
+    """Срок ожидания подтверждения: минимум из настройки и дедлайна хода (D4).
+
+    Дедлайн ограничивает срок: запрос подтверждения не живёт дольше хода, поэтому
+    отказ с кодом `approval_timeout` достижим всегда.
+    """
+
+    expires = now + timedelta(seconds=timeout_seconds)
+    if deadline is not None and deadline < expires:
+        return deadline
+    return expires
+
+
+async def create_approval(
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    session_id: uuid.UUID,
+    turn_id: uuid.UUID,
+    tool_call_id: uuid.UUID,
+    tool_name: str,
+    arguments: dict[str, Any],
+    deadline: datetime | None = None,
+    timeout_seconds: int | None = None,
+    now: datetime | None = None,
+) -> ToolApproval:
+    """Создаёт запрос подтверждения и публикует события запроса (D4).
+
+    Событие аудита и событие потока публикуются в той же транзакции, что и запись
+    запроса: откат отменяет и состояние, и журнал (D10).
+    """
+
+    settings = get_settings()
+    timeout = (
+        timeout_seconds if timeout_seconds is not None else settings.agent_approval_timeout_seconds
+    )
+    moment = now or datetime.now(UTC)
+    approval = ToolApproval(
+        session_id=session_id,
+        turn_id=turn_id,
+        tool_call_id=tool_call_id,
+        tool_name=tool_name,
+        arguments=arguments,
+        status=APPROVAL_PENDING,
+        requested_at=moment,
+        expires_at=approval_expiry(now=moment, timeout_seconds=timeout, deadline=deadline),
+    )
+    session.add(approval)
+    await session.flush()
+    await publish(
+        session,
+        event_type=TOOL_APPROVAL_REQUESTED,
+        payload={
+            "entity_id": str(approval.id),
+            "session_id": str(session_id),
+            "turn_id": str(turn_id),
+            "tool_call_id": str(tool_call_id),
+            "tool_name": tool_name,
+            "status": APPROVAL_PENDING,
+            "expires_at": approval.expires_at.isoformat(),
+        },
+        idempotency_key=f"tool_approval:{approval.id}:requested",
+        workspace_id=workspace_id,
+    )
+    await append_event(
+        session,
+        session_id=session_id,
+        turn_id=turn_id,
+        type=STREAM_APPROVAL_REQUESTED,
+        data=dict(
+            approval_requested_data(
+                approval_id=approval.id,
+                tool_call_id=tool_call_id,
+                turn_id=turn_id,
+                tool_name=tool_name,
+                status=APPROVAL_PENDING,
+                expires_at=approval.expires_at.isoformat(),
+            )
+        ),
+    )
+    return approval
+
+
+async def decide_approval(
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    approval: ToolApproval,
+    decision: str,
+    decided_by: uuid.UUID,
+    comment: str | None = None,
+    now: datetime | None = None,
+) -> ToolApproval:
+    """Принимает решение человека по запросу подтверждения (D4).
+
+    Повторное решение по решённому запросу отклоняется конфликтом: решение
+    человека не переписывается (409). Решение после истечения срока отклоняется
+    тем же конфликтом: запрос к этому моменту уже истёк.
+    """
+
+    if decision not in DECISIONS:
+        raise ValidationError(f"Недопустимое решение по запросу подтверждения: {decision}")
+    if approval.status != APPROVAL_PENDING:
+        raise ConflictError("По запросу подтверждения уже принято решение")
+    moment = now or datetime.now(UTC)
+    if moment >= approval.expires_at:
+        await _expire(session, workspace_id=workspace_id, approval=approval, now=moment)
+        raise ConflictError("Срок ожидания подтверждения истёк")
+    approval.status = APPROVAL_APPROVED if decision == DECISION_APPROVE else APPROVAL_DENIED
+    approval.decided_at = moment
+    approval.decided_by = decided_by
+    approval.comment = comment
+    await session.flush()
+    await _publish_resolved(session, workspace_id=workspace_id, approval=approval)
+    return approval
+
+
+async def expire_approval(
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    approval: ToolApproval,
+    now: datetime | None = None,
+) -> ToolApproval:
+    """Переводит запрос в `expired`: срок ожидания истёк (D4)."""
+
+    return await _expire(session, workspace_id=workspace_id, approval=approval, now=now)
+
+
+async def cancel_approval(
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    approval: ToolApproval,
+    now: datetime | None = None,
+) -> ToolApproval:
+    """Переводит запрос в `cancelled`: ход завершился или отменён (D4)."""
+
+    if approval.status != APPROVAL_PENDING:
+        return approval
+    approval.status = APPROVAL_CANCELLED
+    approval.decided_at = now or datetime.now(UTC)
+    await session.flush()
+    await _publish_resolved(session, workspace_id=workspace_id, approval=approval)
+    return approval
+
+
+async def cancel_pending_approvals(
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    turn_id: uuid.UUID,
+    now: datetime | None = None,
+) -> int:
+    """Отменяет ожидающие запросы хода: он завершился в любом исходе (D4, D17)."""
+
+    result = await session.execute(
+        select(ToolApproval).where(
+            ToolApproval.turn_id == turn_id,
+            ToolApproval.status == APPROVAL_PENDING,
+        )
+    )
+    approvals = list(result.scalars().all())
+    moment = now or datetime.now(UTC)
+    for approval in approvals:
+        await cancel_approval(session, workspace_id=workspace_id, approval=approval, now=moment)
+    return len(approvals)
+
+
+async def wait_for_decision(
+    *,
+    approval_id: uuid.UUID,
+    turn_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    poll_seconds: float | None = None,
+) -> ToolApproval:
+    """Ждёт решения человека: опрос, срок ожидания и отмена хода (D4).
+
+    Возвращает решённый запрос. Истечение срока поднимает `ApprovalExpired` — ход
+    отказывает с кодом `approval_timeout`, отмена хода — `ToolCancelled`.
+    """
+
+    factory = session_factory or get_session_factory()
+    settings = get_settings()
+    interval = poll_seconds if poll_seconds is not None else settings.agent_approval_poll_seconds
+    started = time.monotonic()
+    while True:
+        approval = await _load(factory, approval_id)
+        if approval.status in (APPROVAL_APPROVED, APPROVAL_DENIED):
+            record_approval(result=approval.status, wait_seconds=time.monotonic() - started)
+            return approval
+        if approval.status == APPROVAL_EXPIRED:
+            record_approval(result=APPROVAL_EXPIRED, wait_seconds=time.monotonic() - started)
+            raise ApprovalExpired("Срок ожидания подтверждения истёк")
+        if approval.status == APPROVAL_CANCELLED:
+            record_approval(result=APPROVAL_CANCELLED, wait_seconds=time.monotonic() - started)
+            raise ToolCancelled("Запрос подтверждения отменён")
+        now = datetime.now(UTC)
+        if now >= approval.expires_at:
+            await _expire_in_own_transaction(
+                factory,
+                approval_id=approval_id,
+                workspace_id=workspace_id,
+                now=now,
+            )
+            record_approval(result=APPROVAL_EXPIRED, wait_seconds=time.monotonic() - started)
+            raise ApprovalExpired("Срок ожидания подтверждения истёк")
+        if await _turn_cancelled(factory, turn_id):
+            await _cancel_in_own_transaction(
+                factory,
+                approval_id=approval_id,
+                workspace_id=workspace_id,
+                now=now,
+            )
+            record_approval(result=APPROVAL_CANCELLED, wait_seconds=time.monotonic() - started)
+            raise ToolCancelled("Ход отменён во время ожидания подтверждения")
+        await asyncio.sleep(interval)
+
+
+async def _load(factory: async_sessionmaker[AsyncSession], approval_id: uuid.UUID) -> ToolApproval:
+    async with factory() as session:
+        approval = await session.get(ToolApproval, approval_id)
+        if approval is None:
+            raise NotFoundError("Запрос подтверждения не найден")
+        return approval
+
+
+async def _turn_cancelled(factory: async_sessionmaker[AsyncSession], turn_id: uuid.UUID) -> bool:
+    async with factory() as session:
+        return await is_turn_cancelled(session, turn_id)
+
+
+async def _expire_in_own_transaction(
+    factory: async_sessionmaker[AsyncSession],
+    *,
+    approval_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    now: datetime,
+) -> None:
+    async with factory() as session:
+        approval = await session.get(ToolApproval, approval_id)
+        if approval is None:
+            return
+        await _expire(session, workspace_id=workspace_id, approval=approval, now=now)
+        await session.commit()
+
+
+async def _cancel_in_own_transaction(
+    factory: async_sessionmaker[AsyncSession],
+    *,
+    approval_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    now: datetime,
+) -> None:
+    async with factory() as session:
+        approval = await session.get(ToolApproval, approval_id)
+        if approval is None:
+            return
+        await cancel_approval(session, workspace_id=workspace_id, approval=approval, now=now)
+        await session.commit()
+
+
+async def _expire(
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    approval: ToolApproval,
+    now: datetime | None = None,
+) -> ToolApproval:
+    """Переводит запрос в `expired` и публикует событие аудита (D4)."""
+
+    if approval.status != APPROVAL_PENDING:
+        return approval
+    approval.status = APPROVAL_EXPIRED
+    approval.decided_at = now or datetime.now(UTC)
+    await session.flush()
+    await _publish_resolved(session, workspace_id=workspace_id, approval=approval)
+    return approval
+
+
+async def _publish_resolved(
+    session: AsyncSession, *, workspace_id: uuid.UUID, approval: ToolApproval
+) -> None:
+    """Публикует решение: в журнале — длина комментария, в потоке — сам комментарий."""
+
+    event_type = _RESOLVED_EVENTS[approval.status]
+    suffix = _RESOLVED_KEY_SUFFIX[approval.status]
+    comment = approval.comment or ""
+    await publish(
+        session,
+        event_type=event_type,
+        payload={
+            "entity_id": str(approval.id),
+            "session_id": str(approval.session_id),
+            "turn_id": str(approval.turn_id),
+            "tool_call_id": str(approval.tool_call_id),
+            "tool_name": approval.tool_name,
+            "status": approval.status,
+            "decided_by": str(approval.decided_by) if approval.decided_by is not None else None,
+            "comment_length": len(comment),
+        },
+        idempotency_key=f"tool_approval:{approval.id}:{suffix}",
+        workspace_id=workspace_id,
+    )
+    await append_event(
+        session,
+        session_id=approval.session_id,
+        turn_id=approval.turn_id,
+        type=STREAM_APPROVAL_RESOLVED,
+        data=dict(
+            approval_resolved_data(
+                approval_id=approval.id,
+                tool_call_id=approval.tool_call_id,
+                turn_id=approval.turn_id,
+                tool_name=approval.tool_name,
+                status=approval.status,
+                decided_at=approval.decided_at.isoformat() if approval.decided_at else None,
+                decided_by=str(approval.decided_by) if approval.decided_by is not None else None,
+                comment=approval.comment,
+            )
+        ),
+    )
