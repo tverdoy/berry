@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Path
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_actor, require_csrf
@@ -38,6 +38,19 @@ router = APIRouter(
 )
 
 McpTransport = Literal["http", "stdio"]
+
+# Лимиты схемы запроса: размер значений секретов и число аргументов ограничены (D8).
+MCP_HEADERS_MAX_COUNT = 32
+MCP_ENV_MAX_COUNT = 32
+MCP_SECRET_VALUE_MAX_LENGTH = 4096
+MCP_ARGS_MAX_COUNT = 64
+MCP_ARG_MAX_LENGTH = 1024
+
+# Имя переменной окружения: буквы, цифры и подчёркивание. Имя попадает в файл
+# переменных окружения, который источник читает перед запуском сервера (D8).
+McpEnvName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]
+McpSecretValue = Annotated[str, StringConstraints(max_length=MCP_SECRET_VALUE_MAX_LENGTH)]
+McpArg = Annotated[str, StringConstraints(max_length=MCP_ARG_MAX_LENGTH)]
 
 
 class McpServerItem(BaseModel):
@@ -67,9 +80,13 @@ class McpServerCreateRequest(BaseModel):
     transport: McpTransport
     url: str | None = Field(default=None, max_length=512)
     command: str | None = Field(default=None, max_length=512)
-    args: list[str] = Field(default_factory=list)
-    headers: dict[str, str] = Field(default_factory=dict)
-    env: dict[str, str] = Field(default_factory=dict)
+    args: list[McpArg] = Field(default_factory=list, max_length=MCP_ARGS_MAX_COUNT)
+    headers: dict[str, McpSecretValue] = Field(
+        default_factory=dict, max_length=MCP_HEADERS_MAX_COUNT
+    )
+    env: dict[McpEnvName, McpSecretValue] = Field(
+        default_factory=dict, max_length=MCP_ENV_MAX_COUNT
+    )
     enabled: bool = True
     requires_approval: bool = True
     timeout_seconds: int | None = Field(default=None, ge=1, le=3600)
@@ -80,9 +97,11 @@ class McpServerUpdateRequest(BaseModel):
     transport: McpTransport | None = None
     url: str | None = Field(default=None, max_length=512)
     command: str | None = Field(default=None, max_length=512)
-    args: list[str] | None = None
-    headers: dict[str, str] | None = None
-    env: dict[str, str] | None = None
+    args: list[McpArg] | None = Field(default=None, max_length=MCP_ARGS_MAX_COUNT)
+    headers: dict[str, McpSecretValue] | None = Field(
+        default=None, max_length=MCP_HEADERS_MAX_COUNT
+    )
+    env: dict[McpEnvName, McpSecretValue] | None = Field(default=None, max_length=MCP_ENV_MAX_COUNT)
     enabled: bool | None = None
     requires_approval: bool | None = None
     timeout_seconds: int | None = Field(default=None, ge=1, le=3600)

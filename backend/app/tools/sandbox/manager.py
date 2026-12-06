@@ -7,12 +7,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,6 +32,7 @@ from app.tools.contracts import (
     SANDBOX_RUNNING,
     SANDBOX_STOPPED,
     ExecResult,
+    SandboxChannel,
     SandboxDriver,
     SandboxProcess,
     SandboxRunInfo,
@@ -42,7 +46,7 @@ from app.tools.events import (
     SANDBOX_RUN_STOPPED,
 )
 from app.tools.models import ProjectRepository, SandboxRun
-from app.tools.sandbox.driver import SandboxExecTimeoutError
+from app.tools.sandbox.driver import SandboxExecTimeoutError, SpawnedProcess
 from app.tools.sandbox.git import (
     HostGitService,
     RepositoryConfig,
@@ -57,6 +61,69 @@ SessionFactory = Callable[[], AsyncSession]
 
 # Причина отказа песочницы: демон недоступен или рабочая копия не подготовлена.
 REASON_SANDBOX_UNAVAILABLE = "sandbox_unavailable"
+
+# Срок ожидания завершения процесса при закрытии канала.
+CHANNEL_CLOSE_TIMEOUT_SECONDS = 5.0
+
+
+class SandboxChannelClosedError(ToolsError):
+    """Процесс песочницы завершился: канал больше не принимает обмен."""
+
+    status_code = 503
+    code = "sandbox_channel_closed"
+    message = "Процесс песочницы завершился"
+
+
+@runtime_checkable
+class ProcessSpawner(Protocol):
+    """Драйвер песочницы, отдающий потоки запущенного процесса (D8)."""
+
+    async def spawn_process(
+        self, container_name: str, command: str, *, user: str | None = None
+    ) -> SpawnedProcess: ...
+
+
+class ProcessChannel:
+    """Построчный канал к процессу песочницы: stdin и stdout процесса (D8).
+
+    Промежуточных файлов в контейнере нет: запрос уходит в stdin процесса,
+    ответ приходит из stdout.
+    """
+
+    def __init__(self, process: SpawnedProcess) -> None:
+        self._process = process
+
+    async def write_line(self, line: str) -> None:
+        """Пишет строку запроса в stdin процесса."""
+
+        writer = self._process.stdin
+        if writer is None:
+            raise SandboxChannelClosedError("Процесс песочницы не принимает ввод")
+        writer.write(line.encode("utf-8") + b"\n")
+        await writer.drain()
+
+    async def read_line(self) -> str:
+        """Читает строку ответа из stdout процесса."""
+
+        reader = self._process.stdout
+        if reader is None:
+            raise SandboxChannelClosedError("Процесс песочницы не отдаёт вывод")
+        raw = await reader.readline()
+        if not raw:
+            raise SandboxChannelClosedError("Процесс песочницы завершился")
+        return raw.decode("utf-8", errors="replace").rstrip("\r\n")
+
+    async def aclose(self) -> None:
+        """Закрывает потоки и останавливает процесс."""
+
+        writer = self._process.stdin
+        if writer is not None:
+            writer.close()
+            with contextlib.suppress(Exception):
+                await writer.wait_closed()
+        self._process.terminate()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._process.wait(), timeout=CHANNEL_CLOSE_TIMEOUT_SECONDS)
 
 
 @dataclass(slots=True)
@@ -181,6 +248,22 @@ class SandboxManagerImpl:
         container = self._require_container(state)
         return await self._driver.spawn(container, command, user=user)
 
+    async def open_channel(
+        self, ctx: ToolRunContext, command: str, *, user: str | None = None
+    ) -> SandboxChannel:
+        """Открывает построчный канал к процессу в песочнице хода (D8).
+
+        Канал работает поверх потоков процесса: stdio-сервер MCP пишет в stdin и
+        читает stdout процесса, запущенного от своего uid.
+        """
+
+        state = await self._ensure_state(ctx)
+        container = self._require_container(state)
+        if not isinstance(self._driver, ProcessSpawner):
+            raise ToolsError("Драйвер песочницы не умеет открывать канал процесса")
+        process = await self._driver.spawn_process(container, command, user=user)
+        return ProcessChannel(process)
+
     async def stop(self, reason: str) -> None:
         """Останавливает песочницу с указанием причины."""
 
@@ -218,6 +301,7 @@ class SandboxManagerImpl:
             container_name=state.container_name,
             base_commit=state.base_commit,
             image=self._settings.sandbox_image,
+            sandbox_uid=self._sandbox_ids()[0],
         )
 
     async def _load_repository(self, ctx: ToolRunContext) -> RepositoryConfig | None:
@@ -272,13 +356,36 @@ class SandboxManagerImpl:
         await self._start_record(state)
 
     def _sandbox_user(self) -> str:
-        """Пользователь контейнера — владелец каталога песочниц (D5)."""
+        """Пользователь контейнера: настройки оператора, иначе владелец каталога (D5)."""
+
+        uid, gid = self._sandbox_ids()
+        return f"{uid}:{gid}"
+
+    def _sandbox_ids(self) -> tuple[int, int]:
+        """uid и gid процесса кода агента в контейнере (D5).
+
+        Заданные настройки важнее владельца каталога песочниц: в типовой развёртке
+        каталог принадлежит root, и код агента исполняется в контейнере как root —
+        тогда uid MCP-сервера не отличается от uid кода агента и изоляция секретов
+        не работает.
+        """
+
+        settings = self._settings
+        uid = settings.sandbox_uid
+        gid = settings.sandbox_gid
+        if uid is not None and gid is not None:
+            return uid, gid
+        owner_uid, owner_gid = self._sandbox_root_owner()
+        return (uid if uid is not None else owner_uid, gid if gid is not None else owner_gid)
+
+    def _sandbox_root_owner(self) -> tuple[int, int]:
+        """Владелец каталога песочниц: запасной источник uid и gid."""
 
         try:
             stat = self.sandbox_root.stat()
         except OSError:
-            return "1000:1000"
-        return f"{stat.st_uid}:{stat.st_gid}"
+            return 1000, 1000
+        return stat.st_uid, stat.st_gid
 
     def _mask_secrets(self, result: ExecResult) -> ExecResult:
         """Маскирует значения известных секретов в выводе команды (D5)."""

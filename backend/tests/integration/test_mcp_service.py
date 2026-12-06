@@ -2,7 +2,8 @@
 
 HTTP-сервер — фиктивный MCP-сервер из ``scripts/fake_mcp_server.py`` через
 ASGI-транспорт. stdio-сервер — подменённый менеджер песочницы: команды выполняются
-локально в тестовом каталоге, а путь ``/run/berry`` отображается в него.
+локально в тестовом каталоге, путь ``/run/berry`` отображается в него, а обмен
+идёт через потоки локального процесса сервера.
 """
 
 from __future__ import annotations
@@ -14,7 +15,6 @@ import sys
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -98,19 +98,47 @@ class ExecCall:
     stdin: bytes | None
 
 
+class LocalChannel:
+    """Канал подменённого менеджера: потоки локального процесса сервера."""
+
+    def __init__(self, process: asyncio.subprocess.Process) -> None:
+        self._process = process
+
+    async def write_line(self, line: str) -> None:
+        writer = self._process.stdin
+        assert writer is not None
+        writer.write(line.encode("utf-8") + b"\n")
+        await writer.drain()
+
+    async def read_line(self) -> str:
+        reader = self._process.stdout
+        assert reader is not None
+        raw = await reader.readline()
+        return raw.decode("utf-8", errors="replace").rstrip("\r\n")
+
+    async def aclose(self) -> None:
+        writer = self._process.stdin
+        if writer is not None:
+            writer.close()
+        if self._process.returncode is None:
+            self._process.terminate()
+
+
 class FakeSandbox:
     """Подменённый менеджер песочницы: команды выполняются локально.
 
-    Путь ``/run/berry`` внутри песочницы отображается в тестовый каталог, а команды
-    ``stat`` возвращают эмулированные uid контейнера: uid кода агента и uid
-    MCP-сервера различаются, как в настоящей песочнице.
+    Путь ``/run/berry`` внутри песочницы отображается в тестовый каталог. Владелец
+    файла в песочнице задаётся правами контейнера: локально смена владельца
+    недоступна, поэтому команда ``chown`` фиксируется, а ``stat`` отвечает
+    зафиксированным uid. uid кода агента и uid MCP-сервера различаются, как в
+    настоящей песочнице.
     """
 
     def __init__(self, root: Path, *, agent_uid: int = 1000) -> None:
         self._root = root
         self._agent_uid = agent_uid
         self.exec_calls: list[ExecCall] = []
-        self.spawn_calls: list[str] = []
+        self.channel_calls: list[tuple[str, str | None]] = []
         self._owners: dict[str, int] = {}
         self._processes: list[asyncio.subprocess.Process] = []
 
@@ -119,6 +147,8 @@ class FakeSandbox:
             id=uuid.uuid4(),
             status="running",
             workspace_path=str(self._root),
+            sandbox_uid=self._agent_uid,
+            container_name="fake-sandbox",
         )
 
     async def exec(
@@ -132,7 +162,7 @@ class FakeSandbox:
     ) -> ExecResult:
         self.exec_calls.append(ExecCall(command=command, user=user, stdin=stdin))
         process = await asyncio.create_subprocess_shell(
-            self._prepare(command, user),
+            self._prepare(command),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -147,18 +177,20 @@ class FakeSandbox:
     async def spawn(
         self, ctx: ToolRunContext, command: str, *, user: str | None = None
     ) -> SandboxProcess:
-        self.spawn_calls.append(command)
+        raise AssertionError("процесс запускается только через канал")
+
+    async def open_channel(
+        self, ctx: ToolRunContext, command: str, *, user: str | None = None
+    ) -> LocalChannel:
+        self.channel_calls.append((command, user))
         process = await asyncio.create_subprocess_shell(
-            self._prepare(command, user),
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
+            self._prepare(command),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
         )
         self._processes.append(process)
-        return SandboxProcess(
-            container_name="fake-sandbox",
-            command=command,
-            started_at=datetime.now(UTC),
-        )
+        return LocalChannel(process)
 
     async def stop(self, reason: str) -> None:
         for process in self._processes:
@@ -166,32 +198,20 @@ class FakeSandbox:
                 process.terminate()
         self._processes.clear()
 
-    def _prepare(self, command: str, user: str | None) -> str:
-        """Отображает путь песочницы и эмулирует uid контейнера."""
+    def _prepare(self, command: str) -> str:
+        """Отображает путь песочницы и фиксирует владельца файла."""
 
         prepared = command.replace("/run/berry", str(self._root))
-        if prepared.startswith("chown "):
-            # Владелец файла в песочнице задаётся правами контейнера: локально chown
-            # недоступен, поэтому команда эмулируется как успешная.
-            return "echo chowned"
-        match = re.search(r"cat > (\S+)", prepared)
+        match = re.search(r"chown (\d+):(\d+) (\S+)", prepared)
         if match is not None:
-            self._owners[match.group(1)] = _uid_of(user) or self._agent_uid
-        if "stat -c %u ." in prepared:
-            return f"echo {self._agent_uid}"
+            # Владелец файла в песочнице задаётся правами контейнера: локально chown
+            # недоступен, поэтому команда фиксируется без смены владельца.
+            self._owners[match.group(3)] = int(match.group(1))
+            return ":"
         match = re.search(r"stat -c %u (\S+)", prepared)
         if match is not None:
             return f"echo {self._owners.get(match.group(1), self._agent_uid)}"
         return prepared
-
-
-def _uid_of(user: str | None) -> int | None:
-    """uid из строки пользователя песочницы ``uid:gid``."""
-
-    if not user:
-        return None
-    head = user.split(":")[0]
-    return int(head) if head.isdigit() else None
 
 
 @pytest_asyncio.fixture
@@ -438,12 +458,21 @@ async def test_stdio_secrets_are_passed_through_file_not_arguments(
     secret_calls = [call for call in fake_sandbox.exec_calls if "cat >" in call.command]
     assert len(secret_calls) == 1
     secret_call = secret_calls[0]
-    assert secret_call.user == "65534:65534"
+    # Файл секретов создаёт воркер от root, владельцем файла становится uid сервера.
+    assert secret_call.user == "0:0"
     assert secret_call.stdin is not None
     assert b"env-s3cret" in secret_call.stdin
     assert "env-s3cret" not in secret_call.command
+    chown_calls = [call for call in fake_sandbox.exec_calls if call.command.startswith("chown ")]
+    assert chown_calls
+    assert all(call.user == "0:0" for call in chown_calls)
+    assert all("65534:65534" in call.command for call in chown_calls)
     assert all("env-s3cret" not in call.command for call in fake_sandbox.exec_calls)
-    assert all("env-s3cret" not in command for command in fake_sandbox.spawn_calls)
+    # Процесс сервера запускается от uid MCP-сервера, а секретов в команде нет.
+    assert len(fake_sandbox.channel_calls) == 1
+    command, user = fake_sandbox.channel_calls[0]
+    assert user == "65534:65534"
+    assert "env-s3cret" not in command
     await service.aclose()
 
 
@@ -477,7 +506,9 @@ async def test_stdio_start_is_refused_when_uid_matches_agent_code(
 
     assert result.is_error is True
     assert result.error_code == MCP_UNAVAILABLE
-    assert sandbox.spawn_calls == []
+    # Проверка изоляции идёт до создания каталога и файла секретов.
+    assert sandbox.exec_calls == []
+    assert sandbox.channel_calls == []
     await service.aclose()
 
 

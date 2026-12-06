@@ -40,6 +40,11 @@ TIMEOUT_EXIT_CODES = (124, 137, 143)
 TIMEOUT_TOLERANCE_MS = 500
 # Таймауты обращений к демону Docker.
 DAEMON_TIMEOUT_SECONDS = 60.0
+# Предел длины строки в потоках процесса: ответ MCP-сервера может быть больше
+# стандартных 64 КиБ, а обмен построчный.
+PROCESS_LINE_LIMIT_BYTES = 1024 * 1024
+# Пользователь, от которого воркер выполняет служебные команды песочницы: root.
+ROOT_USER = "0:0"
 # Команда, удерживающая контейнер живым: образ может не содержать `tail`.
 KEEPALIVE_COMMAND = ("sh", "-c", "while true; do sleep 3600; done")
 
@@ -170,6 +175,7 @@ class SubprocessCommandRunner:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env=_merged_env(env),
+            limit=PROCESS_LINE_LIMIT_BYTES,
         )
         try:
             stdout, stderr = await asyncio.wait_for(
@@ -191,6 +197,7 @@ class SubprocessCommandRunner:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env=_merged_env(env),
+            limit=PROCESS_LINE_LIMIT_BYTES,
         )
         return _ProcessHandle(process)
 
@@ -289,7 +296,8 @@ class DockerSandboxDriver:
         self._docker = docker_binary or shutil.which("docker") or "docker"
         self._sandbox_root = str(Path(sandbox_root).resolve()) if sandbox_root else None
         self._host_root = str(Path(host_root).resolve()) if host_root else None
-        self._processes: dict[str, SpawnedProcess] = {}
+        # Долгоживущие процессы контейнера: по контейнеру их список, порядок — по запуску.
+        self._processes: dict[str, list[SpawnedProcess]] = {}
 
     def host_path(self, path: str) -> str:
         """Путь на хосте для монтирования каталога песочниц."""
@@ -368,6 +376,12 @@ class DockerSandboxDriver:
         args = [self._docker, "exec", "-i"]
         if user:
             args += ["--user", user]
+        if user == ROOT_USER:
+            # Контейнер песочницы запущен с `--cap-drop ALL`: сменить владельца
+            # файла секретов на uid MCP-сервера без расширенных прав нельзя.
+            # Расширенные права получает только исполнитель от root, команды
+            # кода агента выполняются без них (D8).
+            args += ["--privileged"]
         args += [
             container_name,
             "timeout",
@@ -411,12 +425,7 @@ class DockerSandboxDriver:
     ) -> SandboxProcess:
         """Запускает долгоживущий процесс в контейнере."""
 
-        args = [self._docker, "exec", "-i"]
-        if user:
-            args += ["--user", user]
-        args += [container_name, "sh", "-c", command]
-        process = await self._runner.spawn(args)
-        self._processes[container_name] = process
+        process = await self.spawn_process(container_name, command, user=user)
         return SandboxProcess(
             container_name=container_name,
             command=command,
@@ -424,11 +433,27 @@ class DockerSandboxDriver:
             pid=process.pid,
         )
 
+    async def spawn_process(
+        self, container_name: str, command: str, *, user: str | None = None
+    ) -> SpawnedProcess:
+        """Запускает долгоживущий процесс и отдаёт его вместе с потоками (D8).
+
+        Потоки процесса нужны stdio-серверу MCP: обмен идёт через stdin и stdout
+        процесса, без промежуточных файлов в контейнере.
+        """
+
+        args = [self._docker, "exec", "-i"]
+        if user:
+            args += ["--user", user]
+        args += [container_name, "sh", "-c", command]
+        process = await self._runner.spawn(args)
+        self._processes.setdefault(container_name, []).append(process)
+        return process
+
     async def stop(self, container_name: str) -> None:
         """Останавливает и удаляет контейнер песочницы."""
 
-        process = self._processes.pop(container_name, None)
-        if process is not None:
+        for process in self._processes.pop(container_name, []):
             process.terminate()
         try:
             result = await self._runner.run(
@@ -482,6 +507,9 @@ class DockerSandboxDriver:
         return [line.strip() for line in names.splitlines() if line.strip()]
 
     async def process_for(self, container_name: str) -> SpawnedProcess | None:
-        """Долгоживущий процесс контейнера: нужен MCP-серверу stdio (D8)."""
+        """Последний запущенный процесс контейнера: нужен MCP-серверу stdio (D8)."""
 
-        return self._processes.get(container_name)
+        processes = self._processes.get(container_name)
+        if not processes:
+            return None
+        return processes[-1]

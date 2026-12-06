@@ -1,17 +1,30 @@
-"""JSON-RPC-клиент MCP: инициализация, тулзы, вызов, ошибки, таймаут и обрезка (D8).
+"""MCP: клиент JSON-RPC и контракты сервиса stdio-серверов (D8).
 
 Транспорт подменяется: HTTP-проверки идут через фиктивный MCP-сервер
 ``scripts/fake_mcp_server.py`` (ASGI-транспорт), stdio — через фиктивный процесс
-с построчным обменом.
+с построчным обменом. Здесь же проверяются правила сервиса: проверка изоляции по
+uid, имя переменной окружения и лимиты схемы запроса.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from typing import Any
 
 import httpx
+import pytest
+from app.api.routes.mcp_servers import McpServerCreateRequest
+from app.core.config import get_settings
+from app.core.errors import ValidationError
+from app.tools.contracts import (
+    ExecResult,
+    SandboxChannel,
+    SandboxProcess,
+    SandboxRunInfo,
+    ToolRunContext,
+)
 from app.tools.mcp.client import (
     MCP_ERROR,
     MCP_TIMEOUT,
@@ -24,6 +37,14 @@ from app.tools.mcp.client import (
     result_to_text,
     truncate_text,
 )
+from app.tools.mcp.service import (
+    MCP_STDIO_REQUIRES_TURN,
+    McpToolService,
+    SandboxStdioChannel,
+    validate_env_names,
+)
+from app.tools.models import McpServer
+from pydantic import ValidationError as PydanticValidationError
 from scripts.fake_mcp_server import create_app
 
 
@@ -324,3 +345,152 @@ def test_truncate_text_keeps_limit_in_bytes() -> None:
 
     assert truncate_text("ыыы", 4) == "ыы"
     assert truncate_text("короткий", 100) == "короткий"
+
+
+class StubSandbox:
+    """Песочница подменена: uid кода агента и вызовы менеджера заданы тестом."""
+
+    def __init__(self, *, agent_uid: int | None) -> None:
+        self._agent_uid = agent_uid
+        self.exec_calls: list[tuple[str, str | None]] = []
+        self.channel_calls: list[tuple[str, str | None]] = []
+
+    async def ensure(self, ctx: ToolRunContext) -> SandboxRunInfo:
+        return SandboxRunInfo(
+            id=uuid.uuid4(),
+            status="running",
+            workspace_path="/workspace",
+            sandbox_uid=self._agent_uid,
+        )
+
+    async def exec(
+        self,
+        ctx: ToolRunContext,
+        command: str,
+        *,
+        timeout_seconds: float | None = None,
+        user: str | None = None,
+        stdin: bytes | None = None,
+    ) -> ExecResult:
+        self.exec_calls.append((command, user))
+        return ExecResult(exit_code=0, stdout="")
+
+    async def open_channel(
+        self, ctx: ToolRunContext, command: str, *, user: str | None = None
+    ) -> SandboxChannel:
+        self.channel_calls.append((command, user))
+        raise AssertionError("канал не должен открываться")
+
+    async def spawn(
+        self, ctx: ToolRunContext, command: str, *, user: str | None = None
+    ) -> SandboxProcess:
+        raise AssertionError("процесс не должен запускаться")
+
+    async def stop(self, reason: str) -> None:
+        return None
+
+
+def _stdio_server() -> McpServer:
+    """Сервер проекта с транспортом stdio."""
+
+    return McpServer(
+        id=uuid.uuid4(),
+        project_id=uuid.uuid4(),
+        name="local",
+        transport="stdio",
+        command="server",
+        args=[],
+        header_names=[],
+        env_names=[],
+        enabled=True,
+        requires_approval=True,
+        timeout_seconds=30,
+    )
+
+
+def _tool_ctx() -> ToolRunContext:
+    """Контекст хода для вызовов сервиса."""
+
+    return ToolRunContext(
+        workspace_id=uuid.uuid4(),
+        project_id=uuid.uuid4(),
+        session_id=uuid.uuid4(),
+        turn_id=uuid.uuid4(),
+        tool_call_id=uuid.uuid4(),
+    )
+
+
+async def test_stdio_channel_refuses_when_uid_matches_agent_code() -> None:
+    """Совпадение uid MCP-сервера с uid кода агента запрещает запуск (D8)."""
+
+    sandbox = StubSandbox(agent_uid=get_settings().sandbox_mcp_uid)
+    channel = SandboxStdioChannel(sandbox=sandbox, ctx=_tool_ctx(), server=_stdio_server())
+
+    with pytest.raises(McpClientError) as error:
+        await channel.open()
+
+    assert error.value.code == MCP_UNAVAILABLE
+    # Проверка идёт до создания каталога и файла секретов.
+    assert sandbox.exec_calls == []
+    assert sandbox.channel_calls == []
+
+
+async def test_stdio_channel_refuses_when_agent_uid_is_unknown() -> None:
+    """Неизвестный uid кода агента не даёт запустить stdio-сервер."""
+
+    sandbox = StubSandbox(agent_uid=None)
+    channel = SandboxStdioChannel(sandbox=sandbox, ctx=_tool_ctx(), server=_stdio_server())
+
+    with pytest.raises(McpClientError) as error:
+        await channel.open()
+
+    assert error.value.code == MCP_UNAVAILABLE
+    assert sandbox.exec_calls == []
+
+
+async def test_check_server_for_stdio_without_turn_reports_code() -> None:
+    """Проверка stdio-сервера без контекста хода отвечает отдельным кодом."""
+
+    service = McpToolService(project_id=uuid.uuid4())
+
+    result = await service.check_server(_stdio_server())
+
+    assert result.ok is False
+    assert result.error_code == MCP_STDIO_REQUIRES_TURN
+    assert result.message is not None
+    assert result.tools == ()
+
+
+def test_env_name_is_validated() -> None:
+    """Имя переменной окружения проверяется: имя-команда не принимается."""
+
+    validate_env_names({"TOKEN": "value"})
+
+    with pytest.raises(ValidationError):
+        validate_env_names({"X; id > /tmp/pwn; Y": "value"})
+
+
+def test_request_schema_limits_secret_values_and_arguments() -> None:
+    """Схема запроса ограничивает размер значений, имя переменной и число аргументов."""
+
+    with pytest.raises(PydanticValidationError):
+        McpServerCreateRequest(
+            name="сервер",
+            transport="http",
+            url="https://mcp.example.com/mcp",
+            env={"TOKEN": "x" * 5000},
+        )
+    with pytest.raises(PydanticValidationError):
+        McpServerCreateRequest(
+            name="сервер",
+            transport="http",
+            url="https://mcp.example.com/mcp",
+            env={"BAD;NAME": "value"},
+        )
+    with pytest.raises(PydanticValidationError):
+        McpServerCreateRequest(
+            name="сервер",
+            transport="http",
+            url="https://mcp.example.com/mcp",
+            args=["arg"] * 100,
+        )

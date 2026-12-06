@@ -11,7 +11,6 @@ MCP-серверов требуют подтверждения человека:
 
 from __future__ import annotations
 
-import asyncio
 import json
 import re
 import shlex
@@ -41,15 +40,16 @@ from app.tools.contracts import (
     TOOL_MODE_APPROVAL_REQUIRED,
     ExecResult,
     McpService,
+    SandboxChannel,
     SandboxManager,
     ToolBinding,
     ToolResult,
     ToolRunContext,
+    ToolsError,
     ToolSpec,
 )
 from app.tools.mcp.client import (
     MCP_ERROR,
-    MCP_TIMEOUT,
     MCP_UNAVAILABLE,
     HttpMcpTransport,
     McpClient,
@@ -58,11 +58,16 @@ from app.tools.mcp.client import (
     StdioMcpTransport,
 )
 from app.tools.models import McpServer
+from app.tools.sandbox.driver import ROOT_USER
 
 log = get_logger(__name__)
 
 # Код отказа по адресу сервера: адрес задаёт пользователь, а запрос делает сервер.
 MCP_FORBIDDEN_ADDRESS = "mcp_forbidden_address"
+
+# Код ответа проверки подключения: stdio-сервер запускается в песочнице хода,
+# а проверка без контекста хода не может его запустить.
+MCP_STDIO_REQUIRES_TURN = "mcp_stdio_requires_turn"
 
 # Каталог файлов MCP-сервера внутри песочницы.
 MCP_RUN_DIR = "/run/berry"
@@ -71,8 +76,10 @@ MCP_RUN_DIR = "/run/berry"
 TOOL_NAME_MAX_LENGTH = 64
 TOOL_NAME_UNSAFE = re.compile(r"[^A-Za-z0-9_-]")
 
-# Интервал опроса файла ответов stdio-сервера.
-STDIO_POLL_INTERVAL = 0.05
+# Имя переменной окружения сервера: буквы, цифры и подчёркивание. Имя попадает в
+# файл переменных окружения, который источник читает перед запуском: имя вида
+# "X; id > /tmp/pwn; Y" стало бы командой (D8).
+ENV_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 class McpForbiddenAddressError(ValidationError):
@@ -204,6 +211,7 @@ async def create_server(
     server_id = uuid.uuid4()
     header_map = dict(headers or {})
     env_map = dict(env or {})
+    validate_env_names(env_map)
     server = McpServer(
         id=server_id,
         project_id=project_id,
@@ -277,6 +285,7 @@ async def update_server(
         changed.append("headers")
     if env is not None:
         env_map = dict(env)
+        validate_env_names(env_map)
         server.encrypted_env = _encrypt_mapping(env_map, env_aad(server.id))
         server.env_names = list(env_map)
         changed.append("env")
@@ -346,6 +355,14 @@ class McpToolService(McpService):
                     error=exc.code,
                 )
                 continue
+            except ToolsError:
+                log.info(
+                    "mcp.server_unavailable",
+                    server_id=str(server.id),
+                    transport=server.transport,
+                    error=MCP_UNAVAILABLE,
+                )
+                continue
             for tool in tools:
                 bindings.append(tool_binding(server, tool, used))
         return tuple(bindings)
@@ -372,6 +389,9 @@ class McpToolService(McpService):
             return result
         except McpClientError as exc:
             return ToolResult(content=exc.message, is_error=True, error_code=exc.code)
+        except ToolsError as exc:
+            # Отказ песочницы или закрытый канал: модель получает результат с ошибкой.
+            return ToolResult(content=exc.message, is_error=True, error_code=MCP_UNAVAILABLE)
         finally:
             record_mcp_call(
                 transport=server.transport,
@@ -384,6 +404,16 @@ class McpToolService(McpService):
     ) -> McpCheckResult:
         """Проверяет подключение к серверу: тулзы или код ошибки."""
 
+        if server.transport == MCP_TRANSPORT_STDIO and ctx is None:
+            # stdio-сервер запускается в песочнице хода: без хода его не запустить.
+            return McpCheckResult(
+                ok=False,
+                error_code=MCP_STDIO_REQUIRES_TURN,
+                message=(
+                    "Проверка stdio-сервера MCP требует контекста хода: "
+                    "сервер запускается в песочнице хода"
+                ),
+            )
         try:
             tools = await self._server_tools(server, ctx=ctx)
         except McpClientError as exc:
@@ -510,12 +540,13 @@ class McpToolService(McpService):
 
 
 class SandboxStdioChannel:
-    """Построчный канал к процессу stdio-сервера MCP в песочнице.
+    """Построчный канал к процессу stdio-сервера MCP в песочнице (D8).
 
-    Контракт песочницы не отдаёт потоки процесса, поэтому обмен идёт через FIFO и
-    файл ответов в `/run/berry`: запрос пишется в FIFO, ответ читается из файла.
-    Значения секретов в команды не попадают — файл секретов создаётся из stdin, его
-    владелец и uid процесса — `BERRY_SANDBOX_MCP_UID` (D8).
+    Обмен идёт через потоки процесса: запрос пишется в stdin, ответ читается из
+    stdout, промежуточных файлов в контейнере нет. Секреты лежат в файле
+    `/run/berry/<server_id>/env`: каталог и файл создаёт воркер от root, владелец
+    файла — `BERRY_SANDBOX_MCP_UID`, режим 600. Значения секретов в аргументы
+    `docker exec` не попадают.
     """
 
     def __init__(self, *, sandbox: SandboxManager, ctx: ToolRunContext, server: McpServer) -> None:
@@ -526,75 +557,90 @@ class SandboxStdioChannel:
         self._uid = settings.sandbox_mcp_uid
         self._timeout = float(server.timeout_seconds)
         self._dir = f"{MCP_RUN_DIR}/{server.id}"
-        self._fifo = f"{self._dir}/in"
-        self._out_file = f"{self._dir}/out"
-        self._err_file = f"{self._dir}/err"
         self._env_file = f"{self._dir}/env"
-        self._offset = 0
-        self._buffer = ""
+        self._channel: SandboxChannel | None = None
 
     async def open(self) -> None:
-        """Готовит каталог, FIFO и файл секретов, затем запускает сервер."""
+        """Проверяет изоляцию, готовит файл секретов и запускает сервер."""
 
-        await self._exec(f"mkdir -p {self._dir}")
-        await self._exec(f"chown {self._uid}:{self._uid} {self._dir}")
-        await self._exec(f"chmod 700 {self._dir}")
-        await self._exec(f"rm -f {self._fifo} {self._out_file} {self._err_file} {self._env_file}")
-        await self._exec(f"mkfifo -m 600 {self._fifo}")
-        await self._exec(
-            f"touch {self._out_file} {self._err_file} "
-            f"&& chmod 600 {self._out_file} {self._err_file}"
-        )
-        await self._check_agent_uid()
+        await self._check_isolation()
+        await self._prepare_dir()
         await self._write_secrets()
         await self._spawn()
 
     async def write_line(self, line: str) -> None:
-        """Пишет строку запроса в FIFO сервера."""
+        """Пишет строку запроса в stdin процесса сервера."""
 
-        await self._exec(f"printf '%s\\n' {shlex.quote(line)} > {self._fifo}")
+        await self._require_channel().write_line(line)
 
     async def read_line(self) -> str:
-        """Читает строку ответа из файла ответов сервера."""
+        """Читает строку ответа из stdout процесса сервера."""
 
-        deadline = time.monotonic() + self._timeout
-        while True:
-            result = await self._exec(f"tail -c +{self._offset + 1} {self._out_file}")
-            if result.stdout:
-                self._offset += len(result.stdout.encode("utf-8"))
-                self._buffer += result.stdout
-                while "\n" in self._buffer:
-                    line, self._buffer = self._buffer.split("\n", 1)
-                    if line.strip():
-                        return line
-            if time.monotonic() >= deadline:
-                raise McpClientError("MCP-сервер не ответил за отведённое время", code=MCP_TIMEOUT)
-            await asyncio.sleep(STDIO_POLL_INTERVAL)
+        return await self._require_channel().read_line()
 
     async def aclose(self) -> None:
-        """Закрывает канал: процесс сервера живёт до остановки песочницы."""
+        """Закрывает канал: процесс сервера останавливается."""
 
-        self._buffer = ""
+        channel, self._channel = self._channel, None
+        if channel is not None:
+            await channel.aclose()
 
-    async def _check_agent_uid(self) -> None:
-        """Отказывает в запуске, если uid сервера совпадает с uid кода агента."""
+    def _require_channel(self) -> SandboxChannel:
+        """Канал процесса сервера: без него обмен невозможен."""
 
-        result = await self._exec("stat -c %u .")
-        owner = _parse_uid(result.stdout)
-        if owner is not None and owner == self._uid:
+        channel = self._channel
+        if channel is None:
+            raise McpClientError("Процесс stdio-сервера MCP не запущен", code=MCP_UNAVAILABLE)
+        return channel
+
+    async def _check_isolation(self) -> None:
+        """Отказывает в запуске, если uid сервера совпадает с uid кода агента.
+
+        Проверка идёт до создания каталога и файла секретов: при совпадении uid
+        агент прочитал бы и файл секретов, и окружение процесса сервера. Сравнивается
+        фактический uid кода агента в контейнере, а не владелец рабочей копии (D8).
+        """
+
+        info = await self._sandbox.ensure(self._ctx)
+        agent_uid = info.sandbox_uid
+        if agent_uid is None:
+            raise McpClientError(
+                "uid кода агента в песочнице неизвестен: запуск stdio-сервера запрещён",
+                code=MCP_UNAVAILABLE,
+            )
+        if agent_uid == self._uid:
             raise McpClientError(
                 "uid MCP-сервера совпадает с uid кода агента: запуск запрещён",
                 code=MCP_UNAVAILABLE,
             )
 
+    async def _prepare_dir(self) -> None:
+        """Каталог файлов сервера: его создаёт воркер от root.
+
+        Владелец каталога — uid MCP-сервера: код агента с другим uid каталог не
+        откроет, а сервер прочитает свой файл секретов.
+        """
+
+        await self._exec(f"mkdir -p {self._dir}", user=ROOT_USER)
+        await self._exec(f"chown {self._uid}:{self._uid} {self._dir}", user=ROOT_USER)
+        await self._exec(f"chmod 700 {self._dir}", user=ROOT_USER)
+
     async def _write_secrets(self) -> None:
-        """Создаёт файл секретов: значения приходят из stdin, а не из аргументов."""
+        """Создаёт файл секретов: значения приходят из stdin, а не из аргументов.
+
+        Файл создаёт воркер от root, владельцем файла становится uid MCP-сервера,
+        режим — 600: код агента с другим uid файл не прочитает (D8).
+        """
 
         env = server_env(self._server)
-        payload = "".join(f"{name}={_shell_quote(value)}\n" for name, value in env.items()).encode()
-        user = f"{self._uid}:{self._uid}"
-        await self._exec(f"umask 077; cat > {self._env_file}", user=user, stdin=payload)
-        result = await self._exec(f"stat -c %u {self._env_file}", user=user)
+        validate_env_names(env)
+        payload = "".join(f"{name}={_shell_quote(value)}\n" for name, value in env.items()).encode(
+            "utf-8"
+        )
+        await self._exec(f"umask 077; cat > {self._env_file}", user=ROOT_USER, stdin=payload)
+        await self._exec(f"chown {self._uid}:{self._uid} {self._env_file}", user=ROOT_USER)
+        await self._exec(f"chmod 600 {self._env_file}", user=ROOT_USER)
+        result = await self._exec(f"stat -c %u {self._env_file}", user=ROOT_USER)
         owner = _parse_uid(result.stdout)
         if owner != self._uid:
             raise McpClientError(
@@ -607,22 +653,16 @@ class SandboxStdioChannel:
 
         Команда и аргументы собираются в одну строку: команда может содержать
         собственные ключи запуска, а секретов в строке нет — они лежат в файле
-        переменных окружения.
+        переменных окружения, который источник читает перед запуском.
         """
 
         parts = [*shlex.split(self._server.command or ""), *self._server.args]
         if not parts:
             raise McpClientError("Команда stdio-сервера MCP не задана", code=MCP_UNAVAILABLE)
         command_line = " ".join(shlex.quote(part) for part in parts)
-        inner = (
-            f"set -a; . {self._env_file}; set +a; "
-            f"( while :; do sleep 3600; done > {self._fifo} ) & "
-            f"exec 0< {self._fifo}; "
-            f"exec 1>> {self._out_file}; exec 2>> {self._err_file}; "
-            f"exec {command_line}"
-        )
-        await self._sandbox.spawn(
-            self._ctx, f"sh -c {shlex.quote(inner)}", user=f"{self._uid}:{self._uid}"
+        inner = f"set -a; . {self._env_file}; set +a; exec {command_line}"
+        self._channel = await self._sandbox.open_channel(
+            self._ctx, inner, user=f"{self._uid}:{self._uid}"
         )
 
     async def _exec(
@@ -647,6 +687,18 @@ def _validate_transport(transport: str) -> None:
 
     if transport not in (MCP_TRANSPORT_HTTP, MCP_TRANSPORT_STDIO):
         raise ValidationError(f"Неподдерживаемый транспорт MCP-сервера: {transport}")
+
+
+def validate_env_names(env: Mapping[str, str]) -> None:
+    """Проверяет имена переменных окружения сервера.
+
+    Имя попадает в файл переменных окружения, который источник читает перед
+    запуском сервера: имя вида "X; id > /tmp/pwn; Y" стало бы командой (D8).
+    """
+
+    for name in env:
+        if not ENV_NAME_PATTERN.match(name):
+            raise ValidationError(f"Недопустимое имя переменной окружения: {name}")
 
 
 def _validate_approval(requires_approval: bool) -> None:

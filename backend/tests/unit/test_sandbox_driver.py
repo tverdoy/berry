@@ -1,14 +1,25 @@
-"""Драйвер песочницы: состав аргументов `docker`, обрезка вывода, таймаут, ошибки демона."""
+"""Драйвер песочницы и канал процесса: аргументы `docker`, потоки, обрезка, таймаут.
+
+Канал менеджера песочницы проверяется на подменённом драйвере: процесс запускается
+локально, строки идут через настоящие потоки процесса (D5, D8).
+"""
 
 from __future__ import annotations
 
 import asyncio
 import uuid
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from app.tools.contracts import SandboxSpec
+from app.tools.contracts import (
+    ExecResult,
+    SandboxProcess,
+    SandboxRunInfo,
+    SandboxSpec,
+    ToolRunContext,
+)
 from app.tools.sandbox.driver import (
     CommandResult,
     DockerSandboxDriver,
@@ -16,6 +27,8 @@ from app.tools.sandbox.driver import (
     SandboxUnavailableError,
     SpawnedProcess,
 )
+from app.tools.sandbox.manager import SandboxManagerImpl, SandboxState
+from sqlalchemy.ext.asyncio import AsyncSession
 
 CONTAINER_PREFIX = "berry-sandbox-"
 
@@ -409,3 +422,171 @@ async def test_host_path_maps_worker_root_to_host_root() -> None:
     assert driver.host_path("/worker/sandbox/runs/1/workspace") == "/host/sandbox/runs/1/workspace"
     assert driver.host_path("/worker/sandbox") == "/host/sandbox"
     assert driver.host_path("/other/path") == "/other/path"
+
+
+class FakeSpawnedProcess:
+    """Долгоживущий процесс с настоящими потоками: ввод и вывод проверяются."""
+
+    def __init__(self, process: asyncio.subprocess.Process) -> None:
+        self._process = process
+        self.terminated = False
+
+    @property
+    def pid(self) -> int | None:
+        return self._process.pid
+
+    @property
+    def stdin(self) -> asyncio.StreamWriter | None:
+        return self._process.stdin
+
+    @property
+    def stdout(self) -> asyncio.StreamReader | None:
+        return self._process.stdout
+
+    @property
+    def stderr(self) -> asyncio.StreamReader | None:
+        return self._process.stderr
+
+    async def wait(self) -> int:
+        return await self._process.wait()
+
+    def terminate(self) -> None:
+        self.terminated = True
+        if self._process.returncode is None:
+            self._process.terminate()
+
+
+class FakeChannelDriver:
+    """Драйвер песочницы подменён: контейнер и процесс задаёт тест."""
+
+    def __init__(self, process: SpawnedProcess) -> None:
+        self._process = process
+        self.started: list[SandboxSpec] = []
+        self.spawned: list[tuple[str, str, str | None]] = []
+
+    async def start(self, spec: SandboxSpec) -> str:
+        self.started.append(spec)
+        return "berry-sandbox-test"
+
+    async def exec(
+        self,
+        container_name: str,
+        command: str,
+        *,
+        timeout_seconds: float,
+        user: str | None = None,
+        stdin: bytes | None = None,
+    ) -> ExecResult:
+        return ExecResult(exit_code=0, stdout="", duration_ms=1)
+
+    async def spawn(
+        self, container_name: str, command: str, *, user: str | None = None
+    ) -> SandboxProcess:
+        self.spawned.append((container_name, command, user))
+        return SandboxProcess(
+            container_name=container_name,
+            command=command,
+            started_at=datetime.now(UTC),
+        )
+
+    async def spawn_process(
+        self, container_name: str, command: str, *, user: str | None = None
+    ) -> SpawnedProcess:
+        self.spawned.append((container_name, command, user))
+        return self._process
+
+    async def stop(self, container_name: str) -> None:
+        return None
+
+    async def is_running(self, container_name: str) -> bool:
+        return True
+
+
+def _no_session() -> AsyncSession:
+    """Сессия БД не нужна: состояние песочницы задаёт тест."""
+
+    raise AssertionError("менеджер без БД не должен открывать сессию")
+
+
+class ManagerWithoutDb(SandboxManagerImpl):
+    """Менеджер песочницы без БД: контейнер и состояние заданы тестом."""
+
+    def __init__(self, driver: FakeChannelDriver) -> None:
+        super().__init__(session_factory=_no_session, driver=driver)
+
+    async def ensure(self, ctx: ToolRunContext) -> SandboxRunInfo:
+        self._state = SandboxState(
+            id=uuid.uuid4(),
+            session_id=ctx.session_id,
+            turn_id=ctx.turn_id,
+            workspace_id=ctx.workspace_id,
+            workspace_path=Path("/workspace"),
+            container_name="berry-sandbox-test",
+        )
+        return self._info(self._state)
+
+
+def _ctx() -> ToolRunContext:
+    """Контекст хода для вызовов менеджера."""
+
+    return ToolRunContext(
+        workspace_id=uuid.uuid4(),
+        project_id=uuid.uuid4(),
+        session_id=uuid.uuid4(),
+        turn_id=uuid.uuid4(),
+        tool_call_id=uuid.uuid4(),
+    )
+
+
+async def test_spawn_process_returns_process_with_streams(tmp_path: Path) -> None:
+    """Долгоживущий процесс отдаёт потоки: их читает MCP-сервер stdio (D8)."""
+
+    runner = FakeRunner()
+    driver = _driver(runner)
+    name = await driver.start(_spec(tmp_path, uuid.uuid4()))
+
+    process = await driver.spawn_process(name, "python -m server", user="65534:65534")
+
+    args = runner.spawned[-1]
+    assert args[args.index("--user") + 1] == "65534:65534"
+    assert args[-3:] == ["sh", "-c", "python -m server"]
+    assert process is runner.process
+    assert await driver.process_for(name) is process
+
+
+async def test_open_channel_spawns_process_and_forwards_lines() -> None:
+    """Канал менеджера запускает процесс и передаёт строки через его потоки."""
+
+    process = await asyncio.create_subprocess_exec(
+        "cat",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+    )
+    driver = FakeChannelDriver(FakeSpawnedProcess(process))
+    manager = ManagerWithoutDb(driver)
+
+    channel = await manager.open_channel(_ctx(), "server --flag", user="65534:65534")
+    await channel.write_line("привет")
+    line = await channel.read_line()
+    await channel.aclose()
+
+    assert driver.spawned == [("berry-sandbox-test", "server --flag", "65534:65534")]
+    assert line == "привет"
+
+
+async def test_open_channel_closes_process_on_aclose() -> None:
+    """Закрытие канала останавливает процесс песочницы."""
+
+    process = await asyncio.create_subprocess_exec(
+        "cat",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+    )
+    spawned = FakeSpawnedProcess(process)
+    driver = FakeChannelDriver(spawned)
+    manager = ManagerWithoutDb(driver)
+
+    channel = await manager.open_channel(_ctx(), "server")
+    await channel.aclose()
+
+    assert spawned.terminated is True

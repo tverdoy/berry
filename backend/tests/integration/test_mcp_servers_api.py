@@ -355,3 +355,56 @@ class _BrokenTransport(httpx.AsyncBaseTransport):
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("соединение отклонено", request=request)
+
+
+async def test_env_name_with_shell_metacharacters_is_rejected(
+    team: Team, project_id: uuid.UUID
+) -> None:
+    """Имя переменной окружения проверяется: имя-команда не принимается."""
+
+    response = await _create_server(
+        team, project_id, transport="stdio", command="server", env={"X; id > /tmp/pwn; Y": "value"}
+    )
+
+    assert response.status_code == 400, response.text
+    assert response.json()["error"]["code"] == "validation_error"
+
+
+async def test_secret_value_longer_than_limit_is_rejected(
+    team: Team, project_id: uuid.UUID
+) -> None:
+    """Значение секрета длиннее лимита не принимается."""
+
+    response = await _create_server(team, project_id, headers={"Authorization": "x" * 5000})
+
+    assert response.status_code == 400, response.text
+    assert response.json()["error"]["code"] == "validation_error"
+
+
+async def test_too_many_arguments_are_rejected(team: Team, project_id: uuid.UUID) -> None:
+    """Число аргументов сервера ограничено."""
+
+    response = await _create_server(team, project_id, args=[f"arg-{index}" for index in range(100)])
+
+    assert response.status_code == 400, response.text
+    assert response.json()["error"]["code"] == "validation_error"
+
+
+async def test_check_for_stdio_server_without_turn_reports_code(
+    team: Team, project_id: uuid.UUID
+) -> None:
+    """Проверка stdio-сервера без контекста хода отвечает отдельным кодом."""
+
+    created = await _create_server(team, project_id, transport="stdio", command="server", url=None)
+    assert created.status_code == 201, created.text
+
+    response = await team.owner.client.post(
+        f"{_base(team, project_id)}/{created.json()['id']}/check",
+        headers=csrf_headers(team.owner.csrf),
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok"] is False
+    assert body["error_code"] == "mcp_stdio_requires_turn"
+    assert body["tools"] == []
