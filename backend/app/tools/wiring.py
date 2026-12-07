@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent.models import AgentSession, AgentTurn
 from app.agent.turns import FINAL_STATUSES
+from app.coo.tools.imp_create import ImpCreateTool
 from app.core.config import Settings, get_settings
 from app.core.db import get_session_factory
 from app.core.logging import get_logger
@@ -111,6 +112,8 @@ def builtin_tools() -> dict[str, BuiltinTool]:
         ArtifactCreateTool(),
         ArtifactListTool(),
         OpenSurfaceTool(),
+        # Тулз слоя COO: реестр сужает его до набора роли `coo` (D12, D13).
+        ImpCreateTool(),
     )
     return {tool.name: tool for tool in tools}
 

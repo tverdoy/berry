@@ -111,12 +111,18 @@ REASON_PROJECTION_LAGGED = "projection_lagged"
 # Коды ошибок COO: модель получает их в результате тулза, маршрут — в ответе (D13).
 ERROR_INVALID_FINDINGS = "invalid_findings"
 ERROR_TOO_MANY_FINDINGS = "too_many_findings"
+# Дубль открытого предложения по теме: частичный уникальный индекс (D7).
+ERROR_IMP_ALREADY_OPEN = "imp_already_open"
+# Доказательства с текстовыми полями: в доказательствах только числа и ссылки (D7).
+ERROR_INVALID_EVIDENCE = "invalid_evidence"
 ERROR_IMP_NOT_ACCEPTED = "imp_not_accepted"
 ERROR_IMP_ALREADY_CONVERTED = "imp_already_converted"
 ERROR_IMP_ALREADY_DECIDED = "imp_already_decided"
 COO_ERROR_CODES = (
     ERROR_INVALID_FINDINGS,
     ERROR_TOO_MANY_FINDINGS,
+    ERROR_IMP_ALREADY_OPEN,
+    ERROR_INVALID_EVIDENCE,
     ERROR_IMP_NOT_ACCEPTED,
     ERROR_IMP_ALREADY_CONVERTED,
     ERROR_IMP_ALREADY_DECIDED,

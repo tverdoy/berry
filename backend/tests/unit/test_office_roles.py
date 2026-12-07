@@ -89,7 +89,9 @@ EXPECTED_TOOLS: dict[str, frozenset[str]] = {
             "open_surface",
         }
     ),
-    "coo": frozenset({"task_comment", "artifact_create", "artifact_list", "open_surface"}),
+    "coo": frozenset(
+        {"imp_create", "task_comment", "artifact_create", "artifact_list", "open_surface"}
+    ),
 }
 
 EXPECTED_MCP: dict[str, bool] = {

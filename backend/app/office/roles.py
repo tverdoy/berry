@@ -73,6 +73,8 @@ TOOL_GIT_COMMIT = "git_commit"
 TOOL_GIT_PUSH = "git_push"
 TOOL_GIT_OPEN_PR = "git_open_pr"
 TOOL_SUBAGENT_SPAWN = "subagent_spawn"
+# Тулз слоя COO: предложение улучшения по находкам анализа (D12, D13).
+TOOL_IMP_CREATE = "imp_create"
 
 
 class HandoffPayload(BaseModel):
@@ -451,15 +453,22 @@ ROLES: Mapping[str, RoleDefinition] = MappingProxyType(
         ROLE_COO: RoleDefinition(
             role_key=ROLE_COO,
             name="COO",
-            purpose=("Ведёт операционную часть: отчёты, заметки и ссылки по задаче."),
+            purpose=(
+                "Ведёт операционную часть: отчёты, заметки, ссылки по задаче и предложения "
+                "улучшения."
+            ),
             instructions=(
                 "Ты — COO. Ты ведёшь операционную часть: отчёты, заметки и ссылки по задаче, "
                 "которые оформляются артефактами, и комментарии к задаче.\n"
+                "Проблемы процесса ты оформляешь предложением улучшения через тулз "
+                "imp_create: перечисли находки анализа, а числа, пороги и ссылки в "
+                "доказательства подставит система — своими числами их подменять не нужно.\n"
                 "Ты не декомпозируешь задачу и не передаёшь её другим ролям: если нужен "
                 "другой исполнитель, скажи об этом в комментарии задачи."
             ),
             tool_names=frozenset(
                 {
+                    TOOL_IMP_CREATE,
                     OFFICE_TOOL_TASK_COMMENT,
                     OFFICE_TOOL_ARTIFACT_CREATE,
                     OFFICE_TOOL_ARTIFACT_LIST,
