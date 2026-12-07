@@ -194,3 +194,25 @@ async def test_unknown_metric_key_is_rejected(client_factory: ClientFactory) -> 
 
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "validation_error"
+
+
+async def test_restricted_project_is_not_disclosed(
+    client_factory: ClientFactory, db_session: AsyncSession
+) -> None:
+    """Закрытый проект без явного доступа не раскрывается: участнику 404 (D15)."""
+
+    team = await create_team(client_factory, roles=("member",))
+    created = await team.owner.client.post(
+        f"/api/workspaces/{team.workspace_id}/projects",
+        json={"name": "Restricted", "visibility": "restricted"},
+        headers=csrf_headers(team.owner.csrf),
+    )
+    assert created.status_code == 201, created.text
+    project_id = str(created.json()["id"])
+    await _seed_closed_bucket(db_session, workspace_id=team.workspace_id, project_id=project_id)
+
+    hidden = await team.by_role("member").client.get(METRICS_URL.format(project_id=project_id))
+    allowed = await team.owner.client.get(METRICS_URL.format(project_id=project_id))
+
+    assert hidden.status_code == 404
+    assert allowed.status_code == 200, allowed.text

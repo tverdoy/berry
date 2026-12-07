@@ -32,15 +32,29 @@ Phase 4 (office core) реализована: change `office-core` закрыт 
 сценарием от чистой установки, `docs/EVENT_LOG.md`, `docs/OPERATIONS.md`, `docs/TOOLS.md`,
 `docs/AGENT_RUNTIME.md`, `docs/SECURITY.md` (пункты 61–85).
 
+Phase 7 (COO) реализуется: change `office-coo` (дельта-спеки по capability
+`coo-metrics`, `coo-insights`, `improvements` и `identity-access`), ветка
+`feat/office-coo`, работа в worktree `.worktrees/phase7`. Backend слоя закрыт:
+контракты и схема (миграции `0015_coo` и `0016_event_retention_metrics`), проекция метрик из
+журнала, чтение агрегатов, детекция застреваний и аномалий, находки, предложения улучшения
+с доказательствами и тулзом `imp_create`, триаж и превращение в задачу, периодическая
+задача `coo.analyze`, права `coo.read`/`coo.run`/`imp.read`/`imp.triage`,
+маршруты метрик, находок, анализа и IMP, поверхности `coo`/`improvements`. Разделы 8.2
+(ревью безопасности) и 8.3 (документация и рабочая память) закрыты.
+
 ## Текущий фокус
 
-Phase 5 — workflow engine: ветка `feat/office-workflow-engine` сведена с `feat/office-core`
-(merge `897720e`) и запушена; поля событий и миграция `0014_approvals_plan_run` закрыты и
-запушены (`ec95b6b`). Идёт волна 1: планы, подтверждение версии и маршруты (2.4–2.7, 6.3)
-и сервисы прогонов, попыток и бюджетов (3.1–3.6, 4.1, 4.3–4.6, 7.1–7.5). Дальше — движок в
-воркере и handoff по плану (4.2, 5.1–5.7, 6.1, 6.2, 6.4, 3.7), фронтенд (8), фиктивный
-провайдер, eval и e2e (9), сквозные проверки (10). Работа идёт в worktree
-`.worktrees/office-workflow-engine`; у каждого параллельного исполнителя своя тестовая БД.
+Phase 7 — COO: change `office-coo`, ветка `feat/office-coo`, работа в worktree
+`.worktrees/phase7`. Backend слоя закрыт (задачи 1.1–1.8 и 2.1–5.4); разделы 8.2
+(ревью безопасности) и 8.3 (документация и рабочая память) закрыты. Раздел 6 (фронтенд) и
+раздел 7 (фиктивный провайдер, eval, e2e) закрывает параллельный исполнитель в этом же
+worktree: `frontend/**`, `backend/scripts/fake_provider.py` и `backend/evals/**` — не моя зона.
+У каждого исполнителя своя тестовая БД.
+
+Phase 5 (движок workflow) и Phase 6 (поверхности) в дереве есть, но ветки
+`feat/office-workflow-engine` и `feat/office-surfaces` не предки `feat/office-coo` (`git merge-base --is-ancestor`
+→ 1), а change `office-workflow-engine` и `office-surfaces` ещё не архивированы: слияние
+и архивация этих change — отдельная работа.
 
 Раздел 9 закрыт: сквозной сценарий покрыт e2e по шагам (включая fallback-цепочку), сценарий
 из `docs/AGENT_RUNTIME.md` воспроизведён на чистой установке, чеклист безопасности пополнен
@@ -148,6 +162,30 @@ Phase 4 — office core: все задачи change закрыты, офисны
 - Eval-набор: три офисных сценария по пути воркера; e2e: карточки вопроса и приёмки в чате,
   живое обновление поверхности задачи, сквозной сценарий Phase 4.
 
+## Что уже сделано в Phase 7
+
+- Change `office-coo`: proposal, дизайн с решениями D1–D17, дельта-спеки по capability
+  `coo-metrics`, `coo-insights`, `improvements` и `identity-access`.
+- Слой COO: `app/coo/{contracts,models,events,projection,metrics,detection,findings,`
+  `improvements,triage,analysis}.py` и тулз `imp_create` в `app/coo/tools/`; миграции
+  `0015_coo` и `0016_event_retention_metrics` (класс удержания `metrics`).
+- Метрики считаются из журнала событий, а не из таблиц состояния: суточные корзины
+  `coo_metric_buckets` по проекту, метрике и разрезу, агрегаты только по закрытым окнам,
+  перцентили p50 и p90 по гистограмме, пометка `consistency: eventual` с `lag_events` и `base_seq`.
+- Детекция: правила застреваний (задача, прогон, истёкший вопрос или подтверждение, истёкший
+  lease попытки) и правила аномалий по базовому окну проекта.
+- IMP: доказательства только из чисел и идентификаторов (текстовые поля отклоняются), тулз
+  `imp_create` у роли `coo`, триаж человеком, превращение принятого предложения в задачу
+  доски через `tasks.imp_id`.
+- Права `coo.read`, `coo.run`, `imp.read`, `imp.triage` и области `coo:read`, `coo:write`,
+  `imp:read`, `imp:write`; 13 настроек `BERRY_COO_*`; метрики `coo_*` и span `coo.analysis`.
+- Поверхности `coo`, `improvements` и `improvement` в реестре `app/office/surfaces.py` и в
+  тулзе `open_surface`; уведомление вида `imp_proposed` участникам с правом `imp.triage`.
+- Ревью безопасности Phase 7 (раздел 8.2): чеклист `docs/SECURITY.md` пополнен пунктами
+  86–94; две утечки границ проекта исправлены (см. «Расхождения с артефактами»).
+- Документация Phase 7: `docs/COO.md`, разделы в `docs/EVENT_LOG.md`, `docs/ACCESS.md`,
+  `docs/OPERATIONS.md`, `docs/DEVELOPMENT.md`, `docs/ARCHITECTURE.md` и `docs/OFFICE.md`.
+
 ## Расхождения с артефактами
 
 - Истёкший курсор потока: 409 `stream_cursor_expired` только при `cursor > 0`; курсор 0 — чтение
@@ -201,11 +239,20 @@ Phase 4 — office core: все задачи change закрыты, офисны
   (песочница на `dir_fd`, POSIX-команды в подменённой песочнице MCP, запись в файл `.git`),
   а `mypy` без `--platform linux` падает на `os.mkfifo`. CI на `ubuntu-latest` выполняет их.
 
+- Ревью безопасности Phase 7 (раздел 8.2) нашло две утечки границ проекта: маршруты метрик и
+  находок проверяли право `coo.read` без `project_id`, поэтому закрытый проект оставался виден
+  участнику без явного доступа (200 вместо 404), а список `GET /improvements` без фильтра по
+  проекту отдавал предложения закрытых проектов. Исправлено: `project_id` в `authorize` обоих
+  маршрутов и фильтр списка по видимым проектам — набор тот же, что у policy-слоя
+  (`list_projects`). Закрыто интеграционными тестами Phase 7.
+
 ## Открытые вопросы
 
 - Нужен ли `LISTEN/NOTIFY` для мгновенного старта хода, если задержка до 0.5 с окажется
   заметной (не меняет контракт).
-- Срок хранения `agent.usage_recorded` для метрик COO: 90 дней может оказаться мало (Phase 7).
+- Срок хранения `agent.usage_recorded` для метрик COO: события COO получили свой класс
+  удержания `metrics` (`BERRY_COO_EVENT_RETENTION_DAYS`, 365 дней), но расход агента остаётся в
+  классе `default` (90 дней) — стоимость задачи без прогона считается по нему.
 - Критерии приёмки качества ответов в eval-наборе уточняются, когда появятся тулзы и роли
   (Phase 3–4); в Phase 2 набор проверяет инварианты рантайма.
 - Исключение участника из workspace не отзывает его сессии: спека молчит, нужно решение.

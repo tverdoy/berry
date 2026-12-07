@@ -159,20 +159,66 @@
   `session_id` и `turn_id` у вида `plan_change`, ограничения `approvals_session_required` и
   `approvals_plan_change_links`; интеграционный тест видов — `tests/integration/test_approvals_kinds.py`.
 
+## Phase 7 — COO (change `office-coo`, ветка `feat/office-coo`)
+
+- Работа ведётся в worktree `.worktrees/phase7`: в основном дереве ветка `feat/office-core`
+  с чужими незакоммиченными правками.
+- Слой COO: `app/coo/{contracts,models,events,projection,metrics,detection,findings,`
+  `improvements,triage,analysis}.py` и тулз `imp_create` в `app/coo/tools/`; миграции
+  `0015_coo` и `0016_event_retention_metrics` (класс удержания `metrics` для событий COO).
+- Метрики считаются из журнала событий, а не из таблиц состояния: суточные корзины
+  `coo_metric_buckets` по проекту, метрике и разрезу, агрегаты только по закрытым окнам,
+  перцентили p50 и p90 по гистограмме, пометка `consistency: eventual` с `lag_events` и `base_seq`.
+- Детекция: правила застреваний (задача, прогон, истёкший вопрос или подтверждение, истёкший
+  lease попытки) и правила аномалий по базовому окну проекта.
+- IMP: доказательства только из чисел и идентификаторов (текстовые поля отклоняются), тулз
+  `imp_create` у роли `coo`, триаж человеком, превращение принятого предложения в задачу
+  доски через `tasks.imp_id`.
+- Права `coo.read`, `coo.run`, `imp.read`, `imp.triage` и области `coo:read`, `coo:write`,
+  `imp:read`, `imp:write`; 13 настроек `BERRY_COO_*`; метрики `coo_*` и span `coo.analysis`.
+- Поверхности `coo`, `improvements` и `improvement` в реестре `app/office/surfaces.py` и в
+  тулзе `open_surface`; уведомление вида `imp_proposed` участникам с правом `imp.triage`.
+- Раздел 8.2 закрыт: ревью безопасности нашло две утечки границ проекта — маршруты метрик и
+  находок проверяли `coo.read` без `project_id`, а список `GET /improvements` без фильтра по
+  проекту отдавал предложения закрытых проектов. Исправлено и закрыто тестами
+  `tests/integration/test_coo_metrics_routes.py::test_restricted_project_is_not_disclosed`,
+  `tests/integration/test_coo_findings_routes.py::test_restricted_project_is_not_disclosed`,
+  `tests/integration/test_coo_imp_routes.py::test_list_hides_improvements_of_restricted_project` и
+  `tests/integration/test_coo_imp_routes.py::test_explicit_grant_opens_restricted_project_improvements`.
+- Чеклист `docs/SECURITY.md` пополнен пунктами 86–94; `docs/EVENT_LOG.md`, `docs/ACCESS.md`,
+  `docs/OPERATIONS.md`, `docs/DEVELOPMENT.md`, `docs/ARCHITECTURE.md` и `docs/OFFICE.md` синхронизированы с кодом;
+  `docs/COO.md` — документ слоя.
+- Миграции на чистой базе: `alembic upgrade head` до `0016_event_retention_metrics`,
+  `alembic check` без новых операций, `alembic downgrade -1` и повторный `upgrade` — без ошибок.
+- Проверки после правок: `ruff format`, `ruff check` и `mypy --platform linux` по шести
+  изменённым файлам — чисто, exit 0; unit (16 файлов) — 172 passed, exit 0;
+  integration COO (12 файлов) на базе, созданной с нуля с применением миграций, — 96 passed,
+  exit 0. Прогон на изолированной базе pytest дал те же 96 зелёных тестов, но завис на финальном
+  `DROP DATABASE` (известное ограничение окружения), поэтому итоговый прогон сделан на
+  заранее мигрированной базе `berry_test_phase7_i`.
+- Сценарий из `docs/COO.md` воспроизводится на чистой установке по коду и тестам: пример
+  расчёта из документа проверяется проекцией (`test_coo_metrics.py::test_projection_matches_doc_example`),
+  закрытые окна — `test_only_closed_windows_are_published`, свежесть — `test_freshness_marks_eventual_until_projection_catches_up`,
+  стоимость задачи — `test_task_cost_sums_finished_runs` и `test_task_cost_sums_role_session_usage`, пересборка
+  проекции с начала журнала — `test_rebuild_from_scratch_gives_same_buckets`. Браузерный e2e на стенде
+  не выполнялся: dev-стек общий с соседней сессией.
+
 ## В работе
 
-- Phase 5 (workflow engine), волна 1: планы, подтверждение версии и маршруты (2.4–2.7, 6.3) и
-  сервисы прогонов, попыток и бюджетов (3.1–3.6, 4.1, 4.3–4.6, 7.1–7.5).
-- Phase 5, далее: движок в воркере и handoff по плану (4.2, 5.1–5.7, 6.1, 6.2, 6.4, 3.7),
-  фронтенд (8.1–8.5), фиктивный провайдер, eval и e2e (9.1–9.3), сквозные проверки (10.1–10.3).
+- Phase 7 (COO), ветка `feat/office-coo`, worktree `.worktrees/phase7`: раздел 6 (фронтенд) и
+  раздел 7 (фиктивный провайдер, eval, e2e) — у параллельного исполнителя; разделы 8.1–8.3
+  закрыты.
+- Слияние и архивация change `office-workflow-engine` и `office-surfaces` — отдельная работа: их
+  ветки не предки `feat/office-coo`.
 - Мердж ветки `chore/archive-office-tools-sandbox` в `trunk`.
 
 ## Дальше
 
 1. Смержить ветку `chore/archive-office-tools-sandbox` в `trunk`.
 2. Открыть PR по ветке `feat/office-core` и смержить его после ревью человека.
-3. Закрыть Phase 5 (workflow engine).
-4. Держать `AGENTS.md` и `memory-bank/` в синхроте с реальным состоянием репо.
+3. Закрыть Phase 7 (COO): фронтенд, фиктивный провайдер, eval и e2e, сквозные проверки.
+4. Слить и заархивировать change `office-workflow-engine` и `office-surfaces`.
+5. Держать `AGENTS.md` и `memory-bank/` в синхроте с реальным состоянием репо.
 
 ## Известные ограничения
 

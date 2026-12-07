@@ -1,7 +1,9 @@
 # Security
 
 Ревью безопасности Phase 1 (change `office-foundation`), Phase 2 (change
-`office-agent-runtime`), Phase 3 (change `office-tools-sandbox`) и Phase 4 (change `office-core`).
+`office-agent-runtime`), Phase 3 (change `office-tools-sandbox`), Phase 4 (change `office-core`),
+Phase 5 (change `office-workflow-engine`), Phase 6 (change `office-surfaces`) и Phase 7
+(change `office-coo`).
 Каждый пункт чеклиста закрыт и подкреплён автоматической проверкой: расхождение чеклиста с
 тестами ловит `tests/unit/test_security_doc.py`.
 
@@ -21,6 +23,7 @@
 - Git-доставка: токен репозитория, публикация только ветки песочницы, PR через API git-хоста.
 - Офис: тексты задач, комментариев, вопросов, ответов, сводок приёмки, значения payload handoff и содержимое артефактов вне событий, логов, метрик и спанов.
 - Офис: наборы тулзов ролей, право на приёмку, контракты handoff и границы workspace в маршрутах задач, вопросов, подтверждений, артефактов и уведомлений.
+- COO: доказательства предложений улучшения и находок состоят из чисел, кодов и идентификаторов; тексты задач, вопросов, ответов, значения payload handoff и содержимое планов не попадают в события, метрики, логи и спаны; границы workspace и закрытых проектов в маршрутах метрик, находок, анализа и IMP; права и области personal access token.
 
 ## Чеклист
 
@@ -111,6 +114,15 @@
 | 83 | Чтение артефактов и уведомлений не публикует событий и не раскрывает чужой workspace | закрыт | `tests/integration/test_office_artifact_routes.py::test_reading_artifacts_publishes_no_events`, `tests/integration/test_office_artifacts.py::test_list_task_artifacts_hides_other_workspace`, `tests/integration/test_office_artifacts.py::test_get_artifact_hides_other_workspace`, `tests/integration/test_office_notification_routes.py::test_mark_read_of_foreign_notification_is_not_found` |
 | 84 | Тулзы вопроса, приёмки и артефакта вне шага задачи отклоняются: у хода основной сессии шага нет | закрыт | `tests/integration/test_office_questions.py::test_ask_human_tool_outside_step_is_invalid_arguments`, `tests/integration/test_office_artifacts.py::test_artifact_create_tool_outside_step_requires_task_id` |
 | 85 | Отмена задачи запрашивает отмену хода шага и закрывает его ожидающие вопросы и подтверждения; песочницу отменённого хода останавливает воркер | закрыт | `tests/integration/test_office_step_cancel.py::test_cancel_task_requests_turn_cancel_and_cancels_step`, `tests/integration/test_office_step_cancel.py::test_cancel_task_cancels_queued_turn_before_it_starts`, `tests/integration/test_office_step_cancel.py::test_cancelled_turn_stops_sandbox` |
+| 86 | Доказательства IMP и находок состоят из чисел, кодов и идентификаторов: текстовые и неизвестные поля отклоняются | закрыт | `tests/unit/test_coo_improvements.py::test_evidence_has_no_text_fields`, `tests/unit/test_coo_improvements.py::test_validate_evidence_rejects_text_field`, `tests/unit/test_coo_improvements.py::test_validate_evidence_rejects_nested_text_field`, `tests/unit/test_coo_findings.py::test_text_value_is_rejected`, `tests/integration/test_coo_improvements.py::test_evidence_with_text_fields_is_rejected` |
+| 87 | Тексты задач, вопросов, ответов и значения payload handoff не попадают в контекст и промпт хода COO, в находки и в доказательства IMP | закрыт | `tests/integration/test_coo_analysis.py::test_turn_context_has_no_private_texts`, `tests/integration/test_coo_improvements.py::test_evidence_has_no_task_question_and_handoff_texts` |
+| 88 | События COO и уведомления о предложении не содержат текстов: только идентификаторы, числа, коды и длины; классы удержания заданы реестром | закрыт | `tests/unit/test_coo_events.py::test_payload_with_private_text_is_rejected`, `tests/unit/test_coo_events.py::test_definitions_cover_designed_types_and_retention_classes`, `tests/integration/test_coo_imp_notifications.py::test_imp_notification_event_contains_identifiers_only`, `tests/integration/test_coo_imp_routes.py::test_owner_accepts_improvement_and_audit_event_is_published` |
+| 89 | Метрики, находки, анализ и предложения улучшения не раскрывают чужой workspace: ответ 404 | закрыт | `tests/integration/test_coo_metrics_routes.py::test_foreign_project_is_not_disclosed`, `tests/integration/test_coo_findings_routes.py::test_foreign_project_is_not_disclosed`, `tests/integration/test_coo_imp_routes.py::test_foreign_workspace_is_not_disclosed`, `tests/integration/test_coo_analysis.py::test_manual_run_returns_analysis_and_requires_coo_run` |
+| 90 | Закрытый проект не раскрывается в маршрутах метрик, находок и списка предложений: участник без явного доступа получает 404, список ограничен видимыми проектами | закрыт | `tests/integration/test_coo_metrics_routes.py::test_restricted_project_is_not_disclosed`, `tests/integration/test_coo_findings_routes.py::test_restricted_project_is_not_disclosed`, `tests/integration/test_coo_imp_routes.py::test_list_hides_improvements_of_restricted_project`, `tests/integration/test_coo_imp_routes.py::test_explicit_grant_opens_restricted_project_improvements` |
+| 91 | Права Phase 7: чтение метрик и находок открыто всем ролям, запуск анализа — owner и admin, триаж IMP — owner, admin и member; области personal access token разделены | закрыт | `tests/unit/test_policy.py::test_coo_and_imp_permissions`, `tests/unit/test_policy.py::test_coo_and_imp_token_scopes`, `tests/integration/test_coo_metrics_routes.py::test_token_scope_is_required`, `tests/integration/test_coo_findings_routes.py::test_token_scope_is_required`, `tests/integration/test_coo_imp_routes.py::test_token_scope_is_required_for_read`, `tests/integration/test_coo_imp_routes.py::test_convert_requires_task_create_scope` |
+| 92 | Изменяющие маршруты COO и IMP требуют CSRF-токен, отказ в триаже фиксируется событием отказа | закрыт | `tests/integration/test_coo_analysis.py::test_manual_run_without_csrf_is_refused`, `tests/integration/test_coo_imp_routes.py::test_decision_requires_triage_right`, `tests/integration/test_api_security.py::test_every_mutating_route_requires_csrf_token` |
+| 93 | Тулз создания IMP не доверяет числам модели и принимает только находки своего проекта и своего анализа | закрыт | `tests/integration/test_coo_imp_tool.py::test_model_cannot_substitute_numbers`, `tests/integration/test_coo_imp_tool.py::test_tool_reports_invalid_findings`, `tests/integration/test_coo_improvements.py::test_finding_of_another_project_is_rejected`, `tests/integration/test_coo_improvements.py::test_finding_of_another_analysis_is_rejected` |
+| 94 | Поверхность предложения улучшения открывается только для предложения своего проекта | закрыт | `tests/integration/test_office_open_surface.py::test_improvement_of_other_project_is_rejected_without_event` |
 
 ## Требования к эксплуатации
 
@@ -160,6 +172,18 @@
 - Ход, ждущий ответа человека, держит исполнителя воркера: выделенный пул ходов ожидания — Phase 6.
 - Ожидание человека ограничено сроком вопроса и подтверждения: истёкший срок закрывает ход отказом,
   а не оставляет задачу в подвешенном состоянии (пункт 75).
+
+## Остаточные риски Phase 7
+
+- Тексты задач, вопросов, ответов, названия и описания предложения улучшения и комментарий
+  решения хранятся в БД открытым текстом: их читают участники с правом чтения, а чужой
+  workspace и закрытый проект не раскрываются (пункты 89, 90).
+- Метрики COO считаются по журналу событий: журнал хранит длительности и коды отказов, но не
+  текст причины, поэтому разбор причины требует чтения задачи вручную.
+- Анализ COO запускает ход агента: модель получает числа и идентификаторы находок, а не приватные
+  тексты; провайдер модели должен оставаться доверенным (пункт 87).
+- Список предложений без фильтра по проекту ограничен видимыми проектами: при большом числе
+  workspace участника запрос перебирает проекты каждого из них.
 
 ## Что не входит в Phase 3
 

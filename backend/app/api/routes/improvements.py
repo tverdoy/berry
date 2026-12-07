@@ -9,6 +9,7 @@ policy-слой (`authorize`) до операции, изменяющие зап
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -35,6 +36,8 @@ from app.core.db import get_db_session
 from app.core.errors import NotFoundError, ValidationError
 from app.identity.models import Membership, Project
 from app.identity.policy import Action, ActorContext, authorize
+from app.identity.roles import Role
+from app.identity.workspaces import list_projects
 from app.office.models import Task
 
 router = APIRouter(route_class=TransactionalRoute, tags=["improvements"])
@@ -178,10 +181,10 @@ async def _workspace_of_project(session: AsyncSession, *, project_id: uuid.UUID)
     return project.workspace_id
 
 
-async def _authorized_workspace_ids(
+async def _authorized_workspaces(
     session: AsyncSession, actor: ActorContext, action: Action
-) -> list[uuid.UUID]:
-    """Workspace участника, в которых действие разрешено.
+) -> list[tuple[uuid.UUID, Role]]:
+    """Workspace участника, в которых действие разрешено, вместе с ролью.
 
     Право проверяется до операции: участник без членства не видит чужие workspace (404),
     а недостаточная роль или область токена дают 403 с событием отказа.
@@ -195,9 +198,33 @@ async def _authorized_workspace_ids(
     workspace_ids = list(result.scalars().all())
     if not workspace_ids:
         raise NotFoundError("Workspace не найден")
+    workspaces: list[tuple[uuid.UUID, Role]] = []
     for workspace_id in workspace_ids:
-        await authorize(session, actor, action, workspace_id=workspace_id)
-    return workspace_ids
+        authorization = await authorize(session, actor, action, workspace_id=workspace_id)
+        workspaces.append((workspace_id, authorization.role))
+    return workspaces
+
+
+async def _visible_project_ids(
+    session: AsyncSession,
+    workspaces: Sequence[tuple[uuid.UUID, Role]],
+    *,
+    user_id: uuid.UUID,
+) -> list[uuid.UUID]:
+    """Проекты, видимые участнику: закрытый проект без явного доступа скрыт.
+
+    Набор тот же, что и у policy-слоя: владелец и администратор видят все проекты
+    workspace, остальные роли — проекты уровня workspace и те, к которым у участника
+    есть явный доступ.
+    """
+
+    project_ids: list[uuid.UUID] = []
+    for workspace_id, role in workspaces:
+        projects = await list_projects(
+            session, workspace_id=workspace_id, user_id=user_id, role=role
+        )
+        project_ids.extend(project.id for project in projects)
+    return project_ids
 
 
 async def _find_task(session: AsyncSession, *, task_id: uuid.UUID) -> Task:
@@ -220,6 +247,7 @@ async def list_improvements_endpoint(
 
     if status is not None and status not in IMP_STATUSES:
         raise ValidationError(f"status должен быть одним из: {', '.join(IMP_STATUSES)}")
+    visible_project_ids: list[uuid.UUID] | None = None
     if project_id is not None:
         workspace_id = await _workspace_of_project(session, project_id=project_id)
         await authorize(
@@ -227,11 +255,16 @@ async def list_improvements_endpoint(
         )
         workspace_ids = [workspace_id]
     else:
-        workspace_ids = await _authorized_workspace_ids(session, actor, Action.IMP_READ)
+        workspaces = await _authorized_workspaces(session, actor, Action.IMP_READ)
+        workspace_ids = [workspace_id for workspace_id, _ in workspaces]
+        # Список без фильтра по проекту ограничен видимыми проектами: предложения
+        # закрытого проекта в него не попадают.
+        visible_project_ids = await _visible_project_ids(session, workspaces, user_id=actor.user_id)
     items = await list_improvements(
         session,
         workspace_ids=workspace_ids,
         project_id=project_id,
+        project_ids=visible_project_ids,
         status=status,
         limit=limit,
         offset=offset,

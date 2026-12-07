@@ -9,6 +9,7 @@ from typing import Any
 from app.coo.contracts import IMP_ACCEPTED, IMP_CONVERTED, IMP_PROPOSED, IMP_REJECTED
 from app.coo.models import CooAnalysis, CooFinding, Improvement
 from app.core.config import get_settings
+from app.identity.models import ProjectMember
 from app.office.models import Task
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -643,3 +644,71 @@ async def test_token_scope_is_required_for_read(
     denied = await read_events(db_session, event_type="identity.access_denied")
     assert denied[-1].payload["action"] == "imp.read"
     assert denied[-1].payload["reason"] == "missing_token_scope"
+
+
+async def test_list_hides_improvements_of_restricted_project(
+    client_factory: ClientFactory, db_session: AsyncSession
+) -> None:
+    """Предложения закрытого проекта в общий список участника не попадают (D15)."""
+
+    team = await create_team(client_factory, roles=("member",))
+    open_project_id = await _create_project(team, name="Open")
+    created = await team.owner.client.post(
+        f"/api/workspaces/{team.workspace_id}/projects",
+        json={"name": "Restricted", "visibility": "restricted"},
+        headers=csrf_headers(team.owner.csrf),
+    )
+    assert created.status_code == 201, created.text
+    restricted_project_id = str(created.json()["id"])
+    open_improvement, _ = await _seed_proposed(
+        db_session, team=team, project_id=open_project_id, title="Открытое предложение"
+    )
+    restricted_improvement, _ = await _seed_proposed(
+        db_session, team=team, project_id=restricted_project_id, title="Закрытое предложение"
+    )
+
+    listed = await team.by_role("member").client.get(IMPROVEMENTS_URL)
+    owner_listed = await team.owner.client.get(IMPROVEMENTS_URL)
+
+    assert listed.status_code == 200, listed.text
+    assert [item["id"] for item in listed.json()] == [str(open_improvement.id)]
+    assert all(item["id"] != str(restricted_improvement.id) for item in listed.json())
+    # Владелец закрытый проект видит: его предложения в список попадают.
+    assert owner_listed.status_code == 200, owner_listed.text
+    assert {item["id"] for item in owner_listed.json()} == {
+        str(open_improvement.id),
+        str(restricted_improvement.id),
+    }
+
+
+async def test_explicit_grant_opens_restricted_project_improvements(
+    client_factory: ClientFactory, db_session: AsyncSession
+) -> None:
+    """Явный доступ участника к закрытому проекту открывает его предложения (D15)."""
+
+    team = await create_team(client_factory, roles=("member",))
+    created = await team.owner.client.post(
+        f"/api/workspaces/{team.workspace_id}/projects",
+        json={"name": "Restricted", "visibility": "restricted"},
+        headers=csrf_headers(team.owner.csrf),
+    )
+    assert created.status_code == 201, created.text
+    project_id = str(created.json()["id"])
+    improvement, _ = await _seed_proposed(
+        db_session, team=team, project_id=project_id, title="Предложение закрытого проекта"
+    )
+
+    before = await team.by_role("member").client.get(IMPROVEMENTS_URL)
+    db_session.add(
+        ProjectMember(
+            project_id=uuid.UUID(project_id),
+            user_id=team.by_role("member").user_id,
+        )
+    )
+    await db_session.commit()
+    after = await team.by_role("member").client.get(IMPROVEMENTS_URL)
+
+    assert before.status_code == 200, before.text
+    assert before.json() == []
+    assert after.status_code == 200, after.text
+    assert [item["id"] for item in after.json()] == [str(improvement.id)]

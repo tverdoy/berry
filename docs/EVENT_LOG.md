@@ -20,7 +20,7 @@ Append-only журнал доменных событий — источник и
 | `schema_version` | int | да | версия схемы payload |
 | `correlation_id` | text | да | связь с запросом, логами и трейсом |
 | `idempotency_key` | text | да | ключ идемпотентности операции |
-| `retention_class` | text | да | `default` или `audit` |
+| `retention_class` | text | да | `default`, `audit` или `metrics` |
 | `payload` | jsonb | да | валидный JSON по схеме типа |
 | `created_at` | timestamptz | да | время вставки строки |
 
