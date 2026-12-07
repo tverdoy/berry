@@ -357,7 +357,7 @@ async def test_change_budget_keeps_spend(
     run.spent_tokens = 500
     await db_session.flush()
 
-    await budgets.change_budget(db_session, run=run, cost_usd=9.0, tokens=1000)
+    await budgets.change_budget(db_session, run=run, limits={"cost_usd": 9.0, "tokens": 1000})
 
     limits = budgets.run_limits(run)
     assert limits[budgets.LIMIT_COST_USD] == 9.0
@@ -371,6 +371,123 @@ async def test_change_budget_keeps_spend(
     assert payload["limits"][budgets.LIMIT_COST_USD] == 9.0
     assert payload["previous_limits"][budgets.LIMIT_COST_USD] != 9.0
     assert payload["spent_cost_usd"] == 2.0
+
+
+async def test_change_budget_removes_limit_with_null(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+) -> None:
+    """Явный null снимает лимит: сохранённое значение — `None` (D12)."""
+
+    run, _ = await _run(db_session, workspace_id, project_id)
+    await budgets.change_budget(db_session, run=run, limits={"cost_usd": 9.0})
+
+    await budgets.change_budget(db_session, run=run, limits={"cost_usd": None})
+
+    limits = budgets.run_limits(run)
+    assert limits[budgets.LIMIT_COST_USD] is None
+    assert limits[budgets.LIMIT_TOKENS] == int(get_settings().workflow_budget_tokens)
+    assert run.limits[budgets.LIMIT_COST_USD] is None
+
+
+async def test_change_budget_keeps_absent_key(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+) -> None:
+    """Ключа в теле нет — лимит не меняется (D12)."""
+
+    run, _ = await _run(db_session, workspace_id, project_id)
+    await budgets.change_budget(db_session, run=run, limits={"cost_usd": 9.0})
+
+    await budgets.change_budget(db_session, run=run, limits={"tokens": 500})
+
+    limits = budgets.run_limits(run)
+    assert limits[budgets.LIMIT_COST_USD] == 9.0
+    assert limits[budgets.LIMIT_TOKENS] == 500
+
+
+async def test_run_limits_falls_back_to_settings_for_missing_key(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+) -> None:
+    """Отсутствующий в сохранённых лимитах ключ — лимит настройки (D12)."""
+
+    settings = get_settings()
+    run, _ = await _run(db_session, workspace_id, project_id)
+    run.limits = {budgets.LIMIT_COST_USD: 1.0}
+    await db_session.flush()
+
+    limits = budgets.run_limits(run)
+    assert limits[budgets.LIMIT_COST_USD] == 1.0
+    assert limits[budgets.LIMIT_TOKENS] == int(settings.workflow_budget_tokens)
+
+
+async def test_removed_cost_limit_does_not_exhaust_budget(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+) -> None:
+    """Снятый лимит стоимости не исчерпывает бюджет (D12)."""
+
+    run, attempt = await _run(db_session, workspace_id, project_id)
+    await _usage(
+        db_session,
+        workspace_id,
+        project_id,
+        attempt=attempt,
+        cost=Decimal("0.250000"),
+        input_tokens=100,
+        output_tokens=40,
+    )
+    run.limits = {
+        budgets.LIMIT_COST_USD: 0.1,
+        budgets.LIMIT_TOKENS: 1_000_000,
+        budgets.LIMIT_MAX_ITERATIONS: 50,
+        budgets.LIMIT_MAX_REWORK: 5,
+    }
+    await db_session.flush()
+
+    assert (await budgets.check_budget(db_session, run=run)).exhausted is True
+
+    await budgets.change_budget(db_session, run=run, limits={"cost_usd": None})
+
+    status = await budgets.check_budget(db_session, run=run)
+    assert status.exhausted is False
+    assert status.limits[budgets.LIMIT_COST_USD] is None
+
+
+async def test_removed_iteration_limit_is_not_reached(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+) -> None:
+    """Снятый лимит итераций не останавливает прогон (D12)."""
+
+    run, _ = await _run(db_session, workspace_id, project_id)
+    run.limits = {
+        budgets.LIMIT_COST_USD: 100.0,
+        budgets.LIMIT_TOKENS: 1_000_000,
+        budgets.LIMIT_MAX_ITERATIONS: 2,
+        budgets.LIMIT_MAX_REWORK: 5,
+    }
+    run.iterations = 2
+    await db_session.flush()
+
+    assert budgets.check_limits(run).iteration_limit_reached is True
+
+    await budgets.change_budget(db_session, run=run, limits={"max_iterations": None})
+
+    limits = budgets.check_limits(run)
+    assert limits.iteration_limit_reached is False
+    assert limits.limits[budgets.LIMIT_MAX_ITERATIONS] is None
 
 
 async def test_iteration_limit_stops_run(

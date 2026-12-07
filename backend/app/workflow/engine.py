@@ -5,12 +5,14 @@
 движок не вызывает: ход попытки исполняется как ход агента, а сборка исполнителя
 остаётся в слое тулзов (D1, D8).
 
-Две задачи очереди:
+Три задачи очереди:
 
 - `workflow.node` — исполнение попытки: lease, сборка `turn_wiring`, `execute_turn`,
   heartbeat и завершение попытки по итогу хода (D8);
 - `workflow.advance` — продвижение прогона: завершение попыток с завершённым ходом,
-  ретраи, выбор ребра, создание следующей попытки и постановка `workflow.node` (D10).
+  ретраи, выбор ребра, создание следующей попытки и постановка `workflow.node` (D10);
+- `workflow.cancel_run` — отмена прогона по сигналу офиса: попытка, ход, ожидающие
+  вопросы и подтверждения (D10).
 
 Продвижение идемпотентно и идёт под блокировкой прогона: два сигнала подряд не
 создают две попытки (D10). Ноды без модели (`gate`, `question`, `human_approval`)
@@ -65,7 +67,7 @@ from app.office.steps import wait_for_human as wait_step_for_human
 from app.office.tasks import change_task_status
 from app.tools.wiring import turn_wiring
 from app.worker.models import Job
-from app.worker.queue import AGENT_QUEUE, enqueue
+from app.worker.queue import AGENT_QUEUE, enqueue, register_handler
 from app.workflow.attempts import (
     AttemptConflictError,
     claim_attempt,
@@ -105,9 +107,17 @@ from app.workflow.contracts import (
     OUTCOME_HUMAN_REJECT,
     OUTCOME_SUCCESS,
     RUN_ACTIVE_STATUSES,
+    RUN_FINAL_STATUSES,
 )
 from app.workflow.models import NodeAttempt, WorkflowRun, WorkflowVersion
-from app.workflow.runs import advance_run, complete_run, fail_run, resume_run, select_next_node
+from app.workflow.runs import (
+    advance_run,
+    cancel_run,
+    complete_run,
+    fail_run,
+    resume_run,
+    select_next_node,
+)
 from app.workflow.runs import wait_for_human as wait_run_for_human
 from app.workflow.steps import (
     DEFAULT_NODE_ROLE,
@@ -122,6 +132,9 @@ log = get_logger(__name__)
 # ведёт прогон (D8, D10).
 WORKFLOW_NODE_JOB = "workflow.node"
 WORKFLOW_ADVANCE_JOB = "workflow.advance"
+
+# Тип задачи отмены прогона: сигнал офиса об отмене задачи с прогоном (D10).
+WORKFLOW_CANCEL_JOB = "workflow.cancel_run"
 
 # Код отказа прогона при достижении лимита шагов задачи: код офиса (office-runner).
 STEP_LIMIT_ERROR_CODE = ERROR_STEP_LIMIT_REACHED
@@ -238,6 +251,28 @@ async def workflow_advance_handler(session: AsyncSession, job: Job) -> None:
             return
         if not await _advance_once(session, run=current):
             return
+
+
+async def workflow_cancel_handler(session: AsyncSession, job: Job) -> None:
+    """Отменяет прогон по сигналу офиса: попытка, ход, вопросы и подтверждения (D10).
+
+    Отменяет прогон сервис `runs.cancel_run`: активная попытка переходит в
+    `cancelled`, ход получает запрос отмены, ожидающие вопросы и подтверждения
+    отменяются. Повторный сигнал о завершённом прогоне ничего не меняет: прогон уже
+    в итоговом статусе, а отменить его нельзя (409 сервиса `runs.cancel_run`).
+    """
+
+    run_id = _uuid_field(job.payload, "run_id")
+    run = await session.get(WorkflowRun, run_id)
+    if run is None:
+        return
+    task_id = job.payload.get("task_id")
+    if task_id is not None and str(task_id) != str(run.task_id):
+        return
+    if run.status in RUN_FINAL_STATUSES:
+        # Прогон уже завершён: повторный сигнал ничего не меняет.
+        return
+    await cancel_run(session, workspace_id=run.workspace_id, run=run)
 
 
 async def enqueue_node(session: AsyncSession, *, attempt: NodeAttempt) -> Job:
@@ -957,3 +992,9 @@ def _uuid_field(payload: dict[str, Any], name: str) -> uuid.UUID:
         return uuid.UUID(str(raw))
     except ValueError as exc:
         raise ValidationError(f"Некорректный идентификатор {name}") from exc
+
+
+# Обработчик отмены прогона регистрируется в модуле движка: воркер импортирует
+# `app.workflow.engine`, поэтому регистрация не зависит от состава
+# `app.worker.handlers` (D10).
+register_handler(WORKFLOW_CANCEL_JOB, workflow_cancel_handler)

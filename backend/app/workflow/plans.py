@@ -31,6 +31,7 @@ from app.office.approvals import DECISION_APPROVE, DECISION_DENY, create_approva
 from app.office.contracts import APPROVAL_KIND_PLAN_CHANGE, NOTIFICATION_ACCEPTANCE_REQUESTED
 from app.office.models import Approval, Task
 from app.office.notifications import create_notifications, get_recipient_resolver
+from app.office.workflow_signals import signal_advance
 from app.workflow.contracts import (
     ERROR_INVALID_PLAN,
     RUN_ACTIVE_STATUSES,
@@ -421,6 +422,8 @@ async def decide_version(
         idempotency_key=f"workflow_version:{version.id}:{version.status}",
         workspace_id=workspace_id,
     )
+    # Решение по версии возвращает прогон в работу: сигнал движку (D10).
+    await signal_advance(session, task_id=plan.task_id)
     return version
 
 

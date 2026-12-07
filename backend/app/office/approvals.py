@@ -61,6 +61,7 @@ from app.office.events import (
     APPROVAL_REQUESTED as EVENT_APPROVAL_REQUESTED,
 )
 from app.office.models import Approval, Task
+from app.office.workflow_signals import signal_advance
 from app.tools.contracts import ApprovalExpired, ToolCancelled
 
 # Решения человека по подтверждению.
@@ -327,6 +328,9 @@ async def decide_approval(
     if not decided:
         raise _conflict(approval)
     await _publish_resolved(session, workspace_id=workspace_id, approval=approval)
+    if approval.task_id is not None:
+        # Решение человека возвращает прогон в работу: сигнал движку (D10).
+        await signal_advance(session, task_id=approval.task_id)
     return approval
 
 

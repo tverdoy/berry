@@ -154,14 +154,21 @@ def resolve_limits(
 
 
 def run_limits(run: WorkflowRun) -> dict[str, float | int | None]:
-    """Лимиты прогона: сохранённые значения, а для отсутствующих — настройки."""
+    """Лимиты прогона: сохранённые значения, снятый лимит — `None` (D12).
+
+    Ключ со значением `null` — лимит снят участником: настройка не подставляется.
+    Отсутствующий ключ — лимит настройки: так читаются прогоны, созданные до снятия
+    лимита. Испорченное значение тоже даёт лимит настройки.
+    """
 
     stored = run.limits or {}
     defaults = settings_limits()
     limits: dict[str, float | int | None] = {}
     for key in LIMIT_KEYS:
         value = stored.get(key)
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        if key in stored and value is None:
+            limits[key] = None
+        elif isinstance(value, bool) or not isinstance(value, (int, float)):
             limits[key] = defaults[key]
         else:
             limits[key] = value
@@ -293,13 +300,15 @@ async def change_budget(
     session: AsyncSession,
     *,
     run: WorkflowRun,
-    cost_usd: float | None = None,
-    tokens: int | None = None,
-    max_iterations: int | None = None,
-    max_rework: int | None = None,
+    limits: Mapping[str, Any] | None = None,
     changed_by: uuid.UUID | None = None,
 ) -> WorkflowRun:
     """Меняет лимиты активного прогона и публикует `workflow.budget_changed` (D12).
+
+    Ключ в `limits` — «применить», отсутствующий ключ — «не менять», а `null` —
+    «снять лимит»: снятый лимит сохраняется в `run.limits` как `None` и больше не
+    ограничивает прогон. Снятие лимита — осознанное действие участника с правом
+    `workflow.write`, настройки его не ограничивают.
 
     Накопленный расход не меняется: лимит ниже расхода допустим, но новые попытки
     не создаются, пока лимит не поднимут. Лимит может быть и выше значения
@@ -307,17 +316,19 @@ async def change_budget(
     """
 
     previous = run_limits(run)
-    limits = dict(previous)
-    if cost_usd is not None:
-        limits[LIMIT_COST_USD] = _positive_float(cost_usd, LIMIT_COST_USD)
-    if tokens is not None:
-        limits[LIMIT_TOKENS] = _positive_int(tokens, LIMIT_TOKENS)
-    if max_iterations is not None:
-        limits[LIMIT_MAX_ITERATIONS] = _positive_int(max_iterations, LIMIT_MAX_ITERATIONS)
-    if max_rework is not None:
-        limits[LIMIT_MAX_REWORK] = _positive_int(max_rework, LIMIT_MAX_REWORK)
+    updated = dict(previous)
+    for key in LIMIT_KEYS:
+        if limits is None or key not in limits:
+            continue
+        value = limits[key]
+        if value is None:
+            updated[key] = None
+        elif key == LIMIT_COST_USD:
+            updated[key] = _positive_float(value, LIMIT_COST_USD)
+        else:
+            updated[key] = _positive_int(value, key)
 
-    run.limits = {key: value for key, value in limits.items() if value is not None}
+    run.limits = {key: updated[key] for key in LIMIT_KEYS}
     await session.flush()
     await publish(
         session,
@@ -328,7 +339,7 @@ async def change_budget(
             "project_id": str(run.project_id),
             "task_id": str(run.task_id),
             "previous_limits": event_limits(previous),
-            "limits": event_limits(limits),
+            "limits": event_limits(updated),
             "spent_cost_usd": float(run.spent_cost_usd),
             "spent_tokens": int(run.spent_tokens),
             "changed_by": str(changed_by) if changed_by is not None else None,
@@ -421,13 +432,20 @@ async def _usage_sum(session: AsyncSession, *, turn_ids: list[uuid.UUID]) -> Run
     return RunSpend(cost_usd=cost, tokens=tokens)
 
 
-def _positive_float(value: float, name: str) -> float:
+def _positive_float(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValidationError(f"Лимит {name} должен быть числом")
     if value <= 0:
         raise ValidationError(f"Лимит {name} должен быть положительным")
     return float(value)
 
 
-def _positive_int(value: int, name: str) -> int:
-    if value < 1:
+def _positive_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValidationError(f"Лимит {name} должен быть числом")
+    if isinstance(value, float) and not value.is_integer():
+        raise ValidationError(f"Лимит {name} должен быть целым числом")
+    number = int(value)
+    if number < 1:
         raise ValidationError(f"Лимит {name} должен быть не меньше единицы")
-    return int(value)
+    return number

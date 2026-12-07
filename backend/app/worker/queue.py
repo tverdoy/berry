@@ -48,6 +48,7 @@ PERIODIC_JOBS: dict[str, int] = {
     "agent.cleanup_stream": 3600,
     "sandbox.cleanup": 3600,
     "office.recover": 60,
+    "workflow.recover": 30,
 }
 
 _handlers: dict[str, JobHandler] = {}

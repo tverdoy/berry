@@ -477,12 +477,12 @@ async def test_change_budget_updates_limits_and_keeps_spend(
     assert events[0].payload["changed_by"] == str(team.owner.user_id)
 
 
-async def test_change_budget_keeps_limits_of_other_keys(
+async def test_change_budget_keeps_limits_of_absent_keys(
     client_factory: ClientFactory,
     db_session: AsyncSession,
     request_context: None,
 ) -> None:
-    """Ключ со значением null лимит не меняет: остальные лимиты сохраняются (D12)."""
+    """Ключа в теле нет — лимит не меняется: остальные лимиты сохраняются (D12)."""
 
     team = await create_team(client_factory, roles=())
     project_id = await _create_project(team)
@@ -497,7 +497,7 @@ async def test_change_budget_keeps_limits_of_other_keys(
 
     second = await team.owner.client.put(
         f"/api/tasks/{task.id}/workflow/budget",
-        json={"limits": {"cost_usd": None, "tokens": 500000}},
+        json={"limits": {"tokens": 500000}},
         headers=csrf_headers(team.owner.csrf),
     )
 
@@ -506,6 +506,44 @@ async def test_change_budget_keeps_limits_of_other_keys(
     assert limits["cost_usd"] == 7.5
     assert limits["max_rework"] == 3
     assert limits["tokens"] == 500000
+
+
+async def test_change_budget_removes_limit_with_null(
+    client_factory: ClientFactory,
+    db_session: AsyncSession,
+    request_context: None,
+) -> None:
+    """Явный null снимает лимит: в ответе ключ остаётся со значением null (D12)."""
+
+    team = await create_team(client_factory, roles=())
+    project_id = await _create_project(team)
+    task, _, _ = await _run(db_session, team=team, project_id=project_id)
+
+    first = await team.owner.client.put(
+        f"/api/tasks/{task.id}/workflow/budget",
+        json={"limits": {"cost_usd": 7.5, "tokens": 500000}},
+        headers=csrf_headers(team.owner.csrf),
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["run"]["limits"]["cost_usd"] == 7.5
+
+    removed = await team.owner.client.put(
+        f"/api/tasks/{task.id}/workflow/budget",
+        json={"limits": {"cost_usd": None}},
+        headers=csrf_headers(team.owner.csrf),
+    )
+
+    assert removed.status_code == 200, removed.text
+    limits = removed.json()["run"]["limits"]
+    assert set(limits) == LIMIT_KEYS
+    assert limits["cost_usd"] is None
+    assert limits["tokens"] == 500000
+
+    db_session.expire_all()
+    events = await read_events(db_session, event_type=BUDGET_CHANGED)
+    assert len(events) == 2
+    assert events[-1].payload["limits"].get("cost_usd") is None
+    assert events[-1].payload["previous_limits"]["cost_usd"] == 7.5
 
 
 async def test_change_budget_without_run_is_not_found(

@@ -131,7 +131,11 @@ class RunOnlyResponse(BaseModel):
 
 
 class BudgetLimitsRequest(BaseModel):
-    """Лимиты прогона в запросе: `null` — лимит не меняется (D12)."""
+    """Лимиты прогона в запросе: ключ — «применить», `null` — «снять лимит» (D12).
+
+    Отсутствующий ключ лимит не меняет: в ответе остаются четыре ключа, а снятый
+    лимит приходит значением `null`.
+    """
 
     cost_usd: float | None = None
     tokens: int | None = None
@@ -330,8 +334,10 @@ async def change_task_workflow_budget_endpoint(
 
     Бюджет меняется и у остановленного прогона: сценарий «продолжение после
     исчерпания» — участник поднимает лимит и перезапускает прогон. Лимит ниже
-    накопленного расхода допустим, но новые попытки тогда не создаются. Ключ со
-    значением `null` лимит не меняет.
+    накопленного расхода допустим, но новые попытки тогда не создаются.
+
+    Ключ в теле — «применить», отсутствующий ключ — «не менять», а явный `null` —
+    «снять лимит»: снятый лимит сохраняется в прогоне и больше не ограничивает его.
     """
 
     task = await _task_of(session, task_id=task_id)
@@ -343,14 +349,11 @@ async def change_task_workflow_budget_endpoint(
         project_id=task.project_id,
     )
     run = await get_run(session, workspace_id=task.workspace_id, task_id=task.id)
-    limits = payload.limits
     await change_budget(
         session,
         run=run,
-        cost_usd=limits.cost_usd,
-        tokens=limits.tokens,
-        max_iterations=limits.max_iterations,
-        max_rework=limits.max_rework,
+        # Только переданные ключи: отсутствующий — «не менять», `null` — «снять».
+        limits=payload.limits.model_dump(exclude_unset=True),
         changed_by=actor.user_id,
     )
     return RunOnlyResponse(run=_run_view(run))

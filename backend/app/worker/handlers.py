@@ -38,6 +38,7 @@ from app.tools.sandbox.driver import DockerSandboxDriver
 from app.tools.wiring import turn_wiring
 from app.worker.models import Job
 from app.worker.queue import register_handler
+from app.workflow import recover as workflow_recover  # noqa: F401 - регистрация обработчика
 from app.workflow.engine import (
     WORKFLOW_ADVANCE_JOB,
     WORKFLOW_NODE_JOB,
