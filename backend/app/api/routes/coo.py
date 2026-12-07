@@ -1,9 +1,12 @@
-"""Маршруты COO: метрики проекта и находки правил детекции (D15).
+"""Маршруты COO: метрики проекта, находки правил детекции и запуск анализа (D15).
 
 Обработчики тонкие: workspace проекта находится по самому проекту, право проверяет
 policy-слой (`authorize`) до чтения, ответ собирается из чисел проекции и сохранённых
 находок. Текстов задач, вопросов и ответов в ответе нет: метрики и находки состоят из
 чисел, кодов, видов и идентификаторов.
+
+Запуск анализа — единственный изменяющий маршрут слоя: право `coo.run`, CSRF и
+идемпотентность по паре «проект и окно» (D11, D15).
 """
 
 from __future__ import annotations
@@ -16,9 +19,16 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_actor
+from app.api.deps import get_actor, require_csrf
 from app.api.transactions import TransactionalRoute
-from app.coo.contracts import FINDING_KINDS, FINDING_STATUSES, METRIC_KEYS, SEVERITIES
+from app.coo.analysis import run_analysis
+from app.coo.contracts import (
+    FINDING_KINDS,
+    FINDING_STATUSES,
+    METRIC_KEYS,
+    SEVERITIES,
+    TRIGGER_MANUAL,
+)
 from app.coo.findings import list_findings
 from app.coo.metrics import closed_window, metrics_freshness, read_series
 from app.core.config import get_settings
@@ -209,4 +219,60 @@ async def project_coo_findings(
             )
             for item in findings
         ],
+    )
+
+
+class CooAnalysisResponse(BaseModel):
+    """Итог запуска анализа COO: анализ, число находок и созданный ход (D11, D15)."""
+
+    project_id: uuid.UUID
+    analysis_id: uuid.UUID
+    status: str
+    window_start: datetime
+    window_end: datetime
+    findings_count: int
+    consistency: str | None
+    base_seq: int | None
+    # Признак нового анализа: False — анализ этого окна уже был.
+    created: bool
+    session_id: uuid.UUID | None
+    turn_id: uuid.UUID | None
+
+
+@router.post("/projects/{project_id}/coo/analysis", response_model=CooAnalysisResponse)
+async def run_project_coo_analysis(
+    project_id: uuid.UUID,
+    _: None = Depends(require_csrf),
+    actor: ActorContext = Depends(get_actor),
+    session: AsyncSession = Depends(get_db_session),
+) -> CooAnalysisResponse:
+    """Ручной запуск анализа COO: право `coo.run` (D11, D15).
+
+    Повторный запуск для того же окна возвращает существующий анализ: второй анализ,
+    второй набор находок и второй ход не создаются (D11).
+    """
+
+    workspace_id = await _workspace_of_project(session, project_id=project_id)
+    await authorize(
+        session, actor, Action.COO_RUN, workspace_id=workspace_id, project_id=project_id
+    )
+    outcome = await run_analysis(
+        session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        trigger=TRIGGER_MANUAL,
+        actor=actor.as_actor(),
+    )
+    return CooAnalysisResponse(
+        project_id=project_id,
+        analysis_id=outcome.analysis.id,
+        status=outcome.analysis.status,
+        window_start=outcome.analysis.window_start,
+        window_end=outcome.analysis.window_end,
+        findings_count=outcome.analysis.findings_count,
+        consistency=outcome.analysis.consistency,
+        base_seq=outcome.analysis.base_seq,
+        created=outcome.created,
+        session_id=outcome.session_id,
+        turn_id=outcome.turn_id,
     )
