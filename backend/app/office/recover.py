@@ -2,22 +2,27 @@
 
 Задача `office.recover` раз в минуту закрывает активные шаги, чей ход уже пришёл к итогу
 или больше никем не исполняется: ход отказал вместе с задачей в очереди, либо его
-исполнитель потерял lease и попытки исчерпаны. Шаг без хода, шаг с живым исполнителем и
-шаг в итоговом состоянии не трогаются.
+исполнитель потерял lease и попытки исчерпаны. Шаг без хода, шаг с живым исполнителем,
+шаг в итоговом состоянии и шаг попытки активного прогона не трогаются: шаг попытки
+ведёт `workflow.recover` (D1, D11).
 
 Закрытие шага — тот же переход, что и в воркере: итог хода, handoff или принятая приёмка
 дают `succeeded`, иначе шаг отказывает с кодом причины хода, а задача переходит в
 `blocked` с уведомлением участникам (D3).
 
 Модуль импортирует `app.agent` (переходы хода) и `app.worker.models` (состояние задачи
-хода); офис не зависит от `app.identity` и не вызывает модели (D1).
+хода); офис не зависит от `app.identity`, не вызывает модели и не импортирует слой
+движка: принадлежность шага попытке активного прогона определяется по таблицам
+`node_attempts` и `workflow_runs` (D1).
 """
 
 from __future__ import annotations
 
+import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import bindparam, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.models import AgentTurn
@@ -39,13 +44,23 @@ RECOVER_INTERVAL_SECONDS = 60
 # (`WORKER_INTERRUPTED_CODE`), чтобы причина шага и хода совпадала.
 TURN_EXECUTOR_LOST_CODE = "worker_interrupted"
 
+# Попытки незавершённого прогона: их шаги ведёт `workflow.recover`, а не офис (D1, D11).
+# Активный прогон — тот, у которого не заполнен `finished_at`; статус прогона офис не
+# дублирует, поэтому условие не расходится с контрактом движка.
+_ACTIVE_RUN_ATTEMPTS = text(
+    "SELECT attempt.id FROM node_attempts AS attempt "
+    "JOIN workflow_runs AS workflow_run ON workflow_run.id = attempt.run_id "
+    "WHERE attempt.id IN :attempt_ids AND workflow_run.finished_at IS NULL"
+).bindparams(bindparam("attempt_ids", expanding=True))
+
 
 async def recover_steps(session: AsyncSession, *, now: datetime | None = None) -> int:
     """Закрывает активные шаги, чей ход завершён или потерял исполнителя (D15).
 
-    Возвращает число закрытых шагов. Шаг в итоговом состоянии, шаг без хода и шаг с
-    живым исполнителем не меняются. Ход, который никто не исполнит, переводится в отказ
-    с кодом потери исполнителя, затем шаг закрывается по итогу хода.
+    Возвращает число закрытых шагов. Шаг в итоговом состоянии, шаг без хода, шаг с
+    живым исполнителем и шаг попытки активного прогона не меняются. Ход, который никто
+    не исполнит, переводится в отказ с кодом потери исполнителя, затем шаг закрывается
+    по итогу хода.
     """
 
     moment = now or datetime.now(UTC)
@@ -61,8 +76,13 @@ async def recover_steps(session: AsyncSession, *, now: datetime | None = None) -
         .scalars()
         .all()
     )
+    engine_attempts = await _active_run_attempt_ids(
+        session, [step.attempt_id for step in steps if step.attempt_id is not None]
+    )
     recovered = 0
     for step in steps:
+        if step.attempt_id is not None and step.attempt_id in engine_attempts:
+            continue
         turn = await session.get(AgentTurn, step.turn_id)
         if turn is None:
             continue
@@ -95,6 +115,17 @@ async def recover_steps(session: AsyncSession, *, now: datetime | None = None) -
             error_code=finished.error_code,
         )
     return recovered
+
+
+async def _active_run_attempt_ids(
+    session: AsyncSession, attempt_ids: Sequence[uuid.UUID]
+) -> set[uuid.UUID]:
+    """Попытки, принадлежащие незавершённому прогону: их шаги ведёт движок."""
+
+    if not attempt_ids:
+        return set()
+    result = await session.execute(_ACTIVE_RUN_ATTEMPTS, {"attempt_ids": list(attempt_ids)})
+    return set(result.scalars().all())
 
 
 async def _executor_lost(session: AsyncSession, *, turn: AgentTurn, now: datetime) -> bool:

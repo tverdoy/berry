@@ -49,7 +49,7 @@
 - [ ] 5.4 Реализовать ноды без модели: `gate` с проверками `artifact_exists` и `artifact_count_min`, `question` и `human_approval` с записью и ожиданием без lease (D9); проверить integration-тестами исходы gate, вопрос и приёмку без слота воркера
 - [ ] 5.5 Подключить сигналы к движку: завершение шага задачи с активным прогоном, ответ на вопрос, решение по подтверждению и подтверждение версии плана ставят `workflow.advance` (D10); проверить integration-тестами каждый сигнал и отсутствие задачи для задачи без прогона
 - [ ] 5.6 Реализовать периодическую задачу `workflow.recover` и зарегистрировать её в `PERIODIC_JOBS` (D11); описать в `docs/OPERATIONS.md`; проверить `tests/integration/test_worker_recovery.py` и тестами потерю исполнителя, завершённый ход, завершённую попытку и потерянный сигнал
-- [ ] 5.7 Научить `office.recover` пропускать шаги активного прогона (D1); проверить integration-тестом, что состояние шага и задачи не меняется
+- [x] 5.7 Научить `office.recover` пропускать шаги активного прогона (D1); проверить integration-тестом, что состояние шага и задачи не меняется
 
 ## 6. Handoff по плану, роли и реестр
 
@@ -91,6 +91,7 @@
 - Миграция `0014_approvals_plan_run`: столбец `approvals.run_id`, необязательные `session_id` и `turn_id` у вида `plan_change`, ограничения `approvals_session_required` и `approvals_plan_change_links`.
 - Поля событий: `run_id` в `workflow.run_started`, `workflow.run_finished` и `workflow.run_cancelled`; `attempt_number` вместо `attempt` в `workflow.attempt_started` и `workflow.attempt_finished`; `project_id`, `run_id` и `plan_version_id` в событиях `approval.*`.
 - Общий маршрут подтверждений (`GET /approvals`, `POST /approvals/{approval_id}/decide`) должен отдавать и принимать решения по подтверждениям вида `plan_change` без сессии — задачи 2.6 и 2.7.
+- `office.recover` определяет шаги попыток активного прогона по таблицам `node_attempts` и `workflow_runs` (условие `finished_at IS NULL`), не импортируя `app.workflow` (D1).
 
 ## Workflow follow-up
 
