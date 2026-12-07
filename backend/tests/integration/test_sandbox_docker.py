@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 from app.tools.contracts import SandboxSpec
+from app.tools.sandbox.daemon import SandboxDaemon
 from app.tools.sandbox.driver import (
     DockerSandboxDriver,
     SandboxUnavailableError,
@@ -129,6 +130,61 @@ async def test_stop_removes_container(
         await docker_driver.stop(name)
 
     assert await docker_driver.is_running(name) is False
+
+
+@pytest_asyncio.fixture
+async def rootless_driver() -> DockerSandboxDriver:
+    """Драйвер в профиле rootless: демон пользователя без прав root (D5)."""
+
+    if os.environ.get("BERRY_TEST_ROOTLESS_DOCKER") != "1":
+        pytest.skip(
+            "BERRY_TEST_ROOTLESS_DOCKER=1 не выставлен: проверка профиля rootless пропущена"
+        )
+    if _docker_binary() is None:
+        pytest.skip("CLI docker не найден в PATH")
+    host = os.environ.get("BERRY_TEST_ROOTLESS_DOCKER_HOST")
+    if host is None:
+        pytest.skip("BERRY_TEST_ROOTLESS_DOCKER_HOST не задан: адрес rootless-демона неизвестен")
+    driver = DockerSandboxDriver(
+        output_max_bytes=65536,
+        daemon=SandboxDaemon(mode="rootless", host=host),
+    )
+    try:
+        await driver.list_sandbox_containers()
+    except SandboxUnavailableError as exc:
+        pytest.skip(f"rootless-демон недоступен: {exc}")
+    return driver
+
+
+async def test_rootless_container_runs_as_worker_user(
+    rootless_driver: DockerSandboxDriver, sandbox_paths: tuple[Path, Path]
+) -> None:
+    """В профиле rootless контейнер работает от пользователя воркера, а не от root (D5)."""
+
+    workspace, _ = sandbox_paths
+    stat = workspace.stat()
+    spec = SandboxSpec(
+        image=IMAGE,
+        workspace_path=str(workspace),
+        memory="256m",
+        cpus="1",
+        pids_limit=64,
+        user=f"{stat.st_uid}:{stat.st_gid}",
+        timeout_seconds=30.0,
+        run_id=uuid.uuid4(),
+    )
+    name = await rootless_driver.start(spec)
+    try:
+        whoami = await rootless_driver.exec(name, "id -u", timeout_seconds=30.0)
+        assert whoami.stdout.strip() != "0"
+
+        write = await rootless_driver.exec(
+            name, "echo данные > /workspace/file.txt; echo exit=$?", timeout_seconds=30.0
+        )
+        assert "exit=0" in write.stdout
+        assert (workspace / "file.txt").read_text(encoding="utf-8").strip() == "данные"
+    finally:
+        await rootless_driver.stop(name)
 
 
 async def test_command_timeout_stops_command(

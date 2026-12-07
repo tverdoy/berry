@@ -8,6 +8,8 @@ import app.agent  # noqa: F401 - регистрация типов событи�
 import pytest
 from app.events.registry import (
     EventValidationError,
+    get_definition,
+    get_latest_definition,
     global_types,
     is_global_type,
     validate_event,
@@ -162,3 +164,35 @@ def test_provider_event_requires_workspace() -> None:
             payload={"entity_id": str(uuid.uuid4()), "name": "OpenAI"},
             workspace_id=None,
         )
+
+
+def test_two_schema_versions_of_one_type_coexist() -> None:
+    """Версии 1 и 2 одного типа зарегистрированы рядом: история не переписывается (D3)."""
+
+    first = get_definition("sandbox.run_started", 1)
+    second = get_definition("sandbox.run_started", 2)
+
+    assert first is not None
+    assert second is not None
+    assert first.payload_model is not second.payload_model
+    latest = get_latest_definition("sandbox.run_started")
+    assert latest is not None
+    assert latest.schema_version == 2
+
+
+def test_event_without_version_uses_the_latest_schema() -> None:
+    """Публикация без версии схемы использует последнюю зарегистрированную (D3)."""
+
+    definition, _ = validate_event(
+        event_type="sandbox.run_started",
+        payload={
+            "entity_id": str(uuid.uuid4()),
+            "session_id": str(uuid.uuid4()),
+            "turn_id": str(uuid.uuid4()),
+            "image": "alpine:3.20",
+            "docker_mode": "remote",
+        },
+        workspace_id=uuid.uuid4(),
+    )
+
+    assert definition.schema_version == 2

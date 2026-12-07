@@ -45,6 +45,9 @@ from app.tools.contracts import (
 # Провайдеры git: первая реализация — GitHub (D7).
 GIT_PROVIDER_GITHUB = "github"
 
+# Режим запуска демона песочницы в записях, созданных до Phase 8 (D3).
+SANDBOX_DOCKER_MODE_UNKNOWN = "unknown"
+
 
 def _in_clause(column: str, values: tuple[str, ...]) -> str:
     """Условие `column IN (...)` из набора допустимых значений.
@@ -86,6 +89,14 @@ class SandboxRun(Base):
     workspace_path: Mapped[str] = mapped_column(String(1024), nullable=False)
     branch: Mapped[str | None] = mapped_column(String(256), nullable=True)
     base_commit: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Режим запуска демона песочницы: local_rootful, rootless, remote или proxy (D3).
+    # В записях, созданных до Phase 8, значение unknown.
+    docker_mode: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default=SANDBOX_DOCKER_MODE_UNKNOWN,
+        server_default=SANDBOX_DOCKER_MODE_UNKNOWN,
+    )
     # Причина остановки или отказа: `orphaned`, `turn_completed`, `cancelled`.
     reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

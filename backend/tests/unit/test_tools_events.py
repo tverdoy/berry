@@ -150,3 +150,76 @@ def test_audit_and_default_retention_classes() -> None:
     assert GIT_PULL_REQUEST_OPENED in audit
     assert TOOL_CALL_STARTED not in audit
     assert SANDBOX_RUN_STARTED not in audit
+
+
+def test_sandbox_run_started_has_two_schema_versions() -> None:
+    """Режим демона добавлен новой версией схемы, прежняя осталась (D3)."""
+
+    definition = get_latest_definition(SANDBOX_RUN_STARTED)
+
+    assert definition is not None
+    assert definition.schema_version == 2
+    assert "docker_mode" in definition.payload_model.model_fields
+
+
+def test_both_versions_of_sandbox_run_started_are_accepted() -> None:
+    """Версии 1 и 2 читаются как записанные: история журнала не переписывается (D3)."""
+
+    payload = {
+        "entity_id": str(uuid.uuid4()),
+        "session_id": str(uuid.uuid4()),
+        "turn_id": str(uuid.uuid4()),
+        "image": "alpine:3.20",
+        "branch": None,
+    }
+
+    definition_v1, normalized_v1 = validate_event(
+        event_type=SANDBOX_RUN_STARTED,
+        payload=payload,
+        schema_version=1,
+        workspace_id=uuid.uuid4(),
+    )
+    definition_v2, normalized_v2 = validate_event(
+        event_type=SANDBOX_RUN_STARTED,
+        payload={**payload, "docker_mode": "rootless"},
+        schema_version=2,
+        workspace_id=uuid.uuid4(),
+    )
+
+    assert definition_v1.schema_version == 1
+    assert "docker_mode" not in normalized_v1
+    assert definition_v2.schema_version == 2
+    assert normalized_v2["docker_mode"] == "rootless"
+
+
+def test_sandbox_run_started_without_mode_is_rejected_in_version_two() -> None:
+    """Версия 2 требует режим: публикация без него отклоняется целиком (D3)."""
+
+    with pytest.raises(EventValidationError):
+        validate_event(
+            event_type=SANDBOX_RUN_STARTED,
+            payload={
+                "entity_id": str(uuid.uuid4()),
+                "session_id": str(uuid.uuid4()),
+                "turn_id": str(uuid.uuid4()),
+                "image": "alpine:3.20",
+            },
+            schema_version=2,
+            workspace_id=uuid.uuid4(),
+        )
+
+
+def test_latest_sandbox_run_started_requires_the_mode() -> None:
+    """Публикация без явной версии берёт последнюю и требует режим (D3)."""
+
+    with pytest.raises(EventValidationError):
+        validate_event(
+            event_type=SANDBOX_RUN_STARTED,
+            payload={
+                "entity_id": str(uuid.uuid4()),
+                "session_id": str(uuid.uuid4()),
+                "turn_id": str(uuid.uuid4()),
+                "image": "alpine:3.20",
+            },
+            workspace_id=uuid.uuid4(),
+        )

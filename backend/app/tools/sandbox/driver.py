@@ -9,7 +9,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
+import re
 import shutil
 import time
 import uuid
@@ -19,9 +21,19 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
+from app.core.config import Settings
 from app.core.logging import get_logger
 from app.core.redaction import redact
+from app.observability.metrics import record_sandbox_daemon
 from app.tools.contracts import ExecResult, SandboxProcess, SandboxSpec, ToolsError
+from app.tools.sandbox.daemon import (
+    CONTAINER_MODE_ENV,
+    SANDBOX_DOCKER_MODE_LOCAL_ROOTFUL,
+    DaemonStatus,
+    SandboxDaemon,
+    parse_daemon_info,
+    sandbox_daemon,
+)
 
 log = get_logger(__name__)
 
@@ -47,6 +59,12 @@ PROCESS_LINE_LIMIT_BYTES = 1024 * 1024
 RUN_DIR = "/run/berry"
 # Команда, удерживающая контейнер живым: образ может не содержать `tail`.
 KEEPALIVE_COMMAND = ("sh", "-c", "while true; do sleep 3600; done")
+
+# Метка рабочей копии в каталоге песочницы: по ней проверяется, что каталог
+# доступен демону по ожидаемому пути (D6).
+WORKSPACE_MARKER = ".berry-sandbox-workspace"
+# Формат вывода `docker info`: версия сервера и параметры безопасности.
+DAEMON_INFO_FORMAT = "{{.ServerVersion}} {{json .SecurityOptions}}"
 
 # Признаки ошибок демона: демон недоступен или не смог разобрать запрос.
 DAEMON_ERROR_MARKERS = (
@@ -210,6 +228,21 @@ def _merged_env(env: Mapping[str, str] | None) -> dict[str, str] | None:
     return {**os.environ, **env}
 
 
+def workspace_marker_path(workspace_path: str | Path) -> Path:
+    """Путь метки рабочей копии: по ней проверяется доступность каталога (D6)."""
+
+    return Path(workspace_path) / WORKSPACE_MARKER
+
+
+def remove_workspace_marker(marker: Path | None) -> None:
+    """Удаляет метку рабочей копии: код агента не должен её видеть (D6)."""
+
+    if marker is None:
+        return
+    with contextlib.suppress(OSError):
+        marker.unlink()
+
+
 def container_identity(run_id: uuid.UUID | None) -> tuple[str, str]:
     """Имя контейнера детерминировано записью песочницы и уникально для неё.
 
@@ -275,11 +308,22 @@ def _is_timeout_result(returncode: int, duration_ms: int, timeout_seconds: float
     return False
 
 
+# Учётные данные в адресе демона: `tcp://user:pass@host` → `tcp://host`.
+_CREDENTIALS_PATTERN = re.compile(r"(?P<scheme>[a-zA-Z][\w+.-]*://)[^/\s@]*@")
+
+
+def strip_address_credentials(text: str) -> str:
+    """Убирает учётные данные из адресов в тексте ошибки демона (D3)."""
+
+    return _CREDENTIALS_PATTERN.sub(r"\g<scheme>", text)
+
+
 def _daemon_message(result: CommandResult) -> str:
     """Короткое сообщение демона без вывода команды и без секретов."""
 
     text = _stderr_text(result).strip()
     text = redact(text)
+    text = strip_address_credentials(text)
     if len(text) > 400:
         text = text[:400]
     return text or "демон Docker не принял команду"
@@ -302,6 +346,7 @@ class DockerSandboxDriver:
         host_root: str | Path | None = None,
         docker_binary: str | None = None,
         clock: Callable[[], float] | None = None,
+        daemon: SandboxDaemon | None = None,
     ) -> None:
         self._runner: CommandRunner = runner or SubprocessCommandRunner()
         self._clock: Callable[[], float] = clock or time.monotonic
@@ -309,12 +354,105 @@ class DockerSandboxDriver:
         self._docker = docker_binary or shutil.which("docker") or "docker"
         self._sandbox_root = str(Path(sandbox_root).resolve()) if sandbox_root else None
         self._host_root = str(Path(host_root).resolve()) if host_root else None
+        # Демон песочницы: режим запуска, адрес и параметры TLS (D2).
+        self._daemon = daemon or SandboxDaemon(mode=SANDBOX_DOCKER_MODE_LOCAL_ROOTFUL)
         # Долгоживущие процессы контейнера: по контейнеру их список, порядок — по запуску.
         self._processes: dict[str, list[SpawnedProcess]] = {}
+
+    @property
+    def daemon(self) -> SandboxDaemon:
+        """Демон песочницы: режим запуска, адрес и параметры TLS (D2)."""
+
+        return self._daemon
+
+    @property
+    def mode(self) -> str:
+        """Режим запуска демона песочницы: попадает в записи, события и спаны (D3)."""
+
+        return self._daemon.mode
+
+    def _env(self) -> dict[str, str]:
+        """Окружение процессов `docker`: адрес демона и параметры TLS (D2)."""
+
+        return self._daemon.env()
+
+    async def daemon_status(self) -> DaemonStatus:
+        """Проверка демона песочницы: доступность и признак rootless (D7).
+
+        Недоступный демон не останавливает воркер: тулзы песочницы отвечают кодом
+        `sandbox_unavailable`, а результат проверки виден в логе и метриках.
+        """
+
+        try:
+            result = await self._runner.run(
+                [self._docker, "info", "--format", DAEMON_INFO_FORMAT],
+                timeout_seconds=DAEMON_TIMEOUT_SECONDS,
+                env=self._env(),
+            )
+        except CommandTimeoutError:
+            return DaemonStatus(
+                reachable=False,
+                error="демон Docker не ответил за отведённое время",
+            )
+        if result.returncode != 0:
+            return DaemonStatus(reachable=False, error=_daemon_message(result))
+        rootless, version = parse_daemon_info(result.stdout.decode("utf-8", errors="replace"))
+        return DaemonStatus(reachable=True, rootless=rootless, version=version)
+
+    def _write_workspace_marker(self, spec: SandboxSpec) -> Path | None:
+        """Метка рабочей копии для проверки на хосте демона (D6).
+
+        Метка нужна только в режиме `remote`: демон на отдельном хосте монтирует путь
+        своего хоста, и без метки нельзя отличить рабочую копию от пустого каталога,
+        который создал сам демон. Метка удаляется сразу после проверки, и код агента
+        её не видит.
+        """
+
+        if not self._daemon.is_remote:
+            return None
+        marker = workspace_marker_path(spec.workspace_path)
+        marker.write_text(spec.run_id.hex if spec.run_id is not None else "", encoding="utf-8")
+        return marker
+
+    async def _check_workspace_on_daemon(self, container_name: str, spec: SandboxSpec) -> None:
+        """Проверяет, что рабочая копия доступна демону по ожидаемому пути (D6).
+
+        На отдельном хосте демон монтирует путь своего хоста: если пути не совпадают,
+        контейнер получает пустой каталог, и песочница не считается рабочей.
+        """
+
+        args = [
+            self._docker,
+            "exec",
+            container_name,
+            "sh",
+            "-c",
+            f"test -f /workspace/{WORKSPACE_MARKER}",
+        ]
+        try:
+            result = await self._runner.run(
+                args, timeout_seconds=DAEMON_TIMEOUT_SECONDS, env=self._env()
+            )
+        except CommandTimeoutError as exc:
+            raise SandboxUnavailableError("Демон Docker не ответил за отведённое время") from exc
+        if result.returncode == 0:
+            return
+        log.warning(
+            "sandbox.workspace_path_mismatch",
+            docker_mode=self._daemon.mode,
+            docker_address=self._daemon.safe_address,
+            workspace_path=spec.workspace_path,
+        )
+        await self.stop(container_name)
+        raise SandboxUnavailableError("Рабочая копия недоступна на хосте демона по ожидаемому пути")
 
     def host_path(self, path: str) -> str:
         """Путь на хосте для монтирования каталога песочниц."""
 
+        if self._daemon.is_remote:
+            # Демон на отдельном хосте: путь рабочей копии должен совпадать на
+            # обоих хостах, иначе монтируется пустой каталог (D6).
+            return path
         if self._host_root is None or self._sandbox_root is None:
             return path
         if path == self._sandbox_root:
@@ -354,6 +492,8 @@ class DockerSandboxDriver:
             run_dir_tmpfs(spec.mcp_uid),
             "-e",
             "GIT_OPTIONAL_LOCKS=0",
+            "-e",
+            f"{CONTAINER_MODE_ENV}={self._daemon.mode}",
             "--label",
             f"{SANDBOX_LABEL}=true",
             "--label",
@@ -366,14 +506,30 @@ class DockerSandboxDriver:
         if spec.mirror_path:
             args += ["-v", f"{self.host_path(spec.mirror_path)}:{spec.mirror_path}:ro"]
         args += [spec.image, *KEEPALIVE_COMMAND]
+        marker = self._write_workspace_marker(spec)
         try:
-            result = await self._runner.run(args, timeout_seconds=DAEMON_TIMEOUT_SECONDS)
-        except CommandTimeoutError as exc:
-            raise SandboxUnavailableError("Демон Docker не ответил за отведённое время") from exc
-        if result.returncode != 0:
-            raise SandboxUnavailableError(_daemon_message(result))
-        log.info("sandbox.container_started", container=name, image=spec.image)
-        return name
+            try:
+                result = await self._runner.run(
+                    args, timeout_seconds=DAEMON_TIMEOUT_SECONDS, env=self._env()
+                )
+            except CommandTimeoutError as exc:
+                raise SandboxUnavailableError(
+                    "Демон Docker не ответил за отведённое время"
+                ) from exc
+            if result.returncode != 0:
+                raise SandboxUnavailableError(_daemon_message(result))
+            log.info(
+                "sandbox.container_started",
+                container=name,
+                image=spec.image,
+                docker_mode=self._daemon.mode,
+                docker_address=self._daemon.safe_address,
+            )
+            if self._daemon.is_remote:
+                await self._check_workspace_on_daemon(name, spec)
+            return name
+        finally:
+            remove_workspace_marker(marker)
 
     async def exec(
         self,
@@ -407,6 +563,7 @@ class DockerSandboxDriver:
                 args,
                 stdin=stdin,
                 timeout_seconds=timeout_seconds + HOST_TIMEOUT_GRACE_SECONDS,
+                env=self._env(),
             )
         except CommandTimeoutError as exc:
             raise SandboxExecTimeoutError(
@@ -455,7 +612,7 @@ class DockerSandboxDriver:
         if user:
             args += ["--user", user]
         args += [container_name, "sh", "-c", command]
-        process = await self._runner.spawn(args)
+        process = await self._runner.spawn(args, env=self._env())
         self._processes.setdefault(container_name, []).append(process)
         return process
 
@@ -466,7 +623,9 @@ class DockerSandboxDriver:
             process.terminate()
         try:
             result = await self._runner.run(
-                [self._docker, "rm", "-f", container_name], timeout_seconds=DAEMON_TIMEOUT_SECONDS
+                [self._docker, "rm", "-f", container_name],
+                timeout_seconds=DAEMON_TIMEOUT_SECONDS,
+                env=self._env(),
             )
         except CommandTimeoutError as exc:
             raise SandboxUnavailableError("Демон Docker не ответил за отведённое время") from exc
@@ -481,6 +640,7 @@ class DockerSandboxDriver:
             result = await self._runner.run(
                 [self._docker, "inspect", "-f", "{{.State.Running}}", container_name],
                 timeout_seconds=DAEMON_TIMEOUT_SECONDS,
+                env=self._env(),
             )
         except CommandTimeoutError as exc:
             raise SandboxUnavailableError("Демон Docker не ответил за отведённое время") from exc
@@ -507,6 +667,7 @@ class DockerSandboxDriver:
                     "{{.Names}}",
                 ],
                 timeout_seconds=DAEMON_TIMEOUT_SECONDS,
+                env=self._env(),
             )
         except CommandTimeoutError as exc:
             raise SandboxUnavailableError("Демон Docker не ответил за отведённое время") from exc
@@ -522,3 +683,27 @@ class DockerSandboxDriver:
         if not processes:
             return None
         return processes[-1]
+
+
+async def check_sandbox_daemon(settings: Settings) -> DaemonStatus:
+    """Проверяет демон песочницы по настройкам и фиксирует результат (D7).
+
+    Недоступный демон не останавливает воркер: тулзы песочницы отвечают кодом
+    `sandbox_unavailable`, а результат проверки виден в логе и метриках. В лог
+    попадает только вид адреса демона: учётные данные наружу не выдаются (D3).
+    """
+
+    daemon = sandbox_daemon(settings)
+    driver = DockerSandboxDriver(daemon=daemon)
+    status = await driver.daemon_status()
+    record_sandbox_daemon(reachable=status.reachable, mode=daemon.mode)
+    log.info(
+        "sandbox.daemon_checked",
+        docker_mode=daemon.mode,
+        docker_address=daemon.safe_address,
+        reachable=status.reachable,
+        rootless=status.rootless,
+        version=status.version,
+        error=status.error,
+    )
+    return status

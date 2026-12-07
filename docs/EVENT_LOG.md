@@ -175,7 +175,8 @@ async with session_scope() as session:
 | `tool.call_started` | `entity_type` (`tool_call`), `entity_id`, `session_id`, `turn_id`, `name`, `kind`, `iteration`, `position` |
 | `tool.call_completed` | `entity_type`, `entity_id`, `session_id`, `turn_id`, `name`, `kind`, `status`, `duration_ms`, `result_length`, `error_code` |
 | `tool.policy_updated` | `entity_type` (`project_tool_policy`), `entity_id`, `project_id`, `tool_name`, `mode`, `previous_mode` |
-| `sandbox.run_started` | `entity_type` (`sandbox_run`), `entity_id`, `session_id`, `turn_id`, `image`, `branch` |
+| `sandbox.run_started` (v1) | `entity_type` (`sandbox_run`), `entity_id`, `session_id`, `turn_id`, `image`, `branch` |
+| `sandbox.run_started` (v2) | `entity_type` (`sandbox_run`), `entity_id`, `session_id`, `turn_id`, `image`, `branch`, `docker_mode` |
 | `sandbox.run_stopped` | `entity_type`, `entity_id`, `session_id`, `turn_id`, `status`, `duration_ms`, `reason` |
 | `sandbox.run_failed` | `entity_type`, `entity_id`, `session_id`, `turn_id`, `error_code` |
 | `repository.configured` | `entity_type` (`project_repository`), `entity_id`, `project_id`, `provider`, `url`, `default_branch` |
@@ -204,6 +205,20 @@ async with session_scope() as session:
 | Открытие pull request | `pull_request:{pull_request_id}:opened` |
 | Создание, изменение и удаление MCP-сервера | `mcp_server:{server_id}:created`, `mcp_server:{server_id}:updated:{change_id}`, `mcp_server:{server_id}:deleted` |
 | Запуск и завершение саб-агента | `subagent:{subagent_session_id}:started`, `subagent:{subagent_session_id}:completed` |
+
+### Версии схемы событий Phase 8
+
+Изменение payload существующего типа — это новая `schema_version`: прежняя версия остаётся
+зарегистрированной, а ранее опубликованные события не переписываются.
+
+| Тип | Версия | Изменение |
+|---|---|---|
+| `sandbox.run_started` | 2 | добавлено поле `docker_mode` — режим запуска демона песочницы |
+
+`sandbox.run_started` версии 2 публикуется для новых запусков песочницы. Версия 1 остаётся
+в журнале без поля `docker_mode` и читается как записанная: по версии схемы выбирается модель
+payload. В событие попадает только имя режима (`local_rootful`, `rootless`, `remote`, `proxy`) —
+адрес демона с учётными данными в журнал не пишется.
 
 ### Актуальные типы Phase 4
 

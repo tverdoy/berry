@@ -113,6 +113,9 @@ services:
       # создаёт воркер, а пишет в неё процесс песочницы (D5).
       BERRY_SANDBOX_UID: ${BERRY_SANDBOX_UID:-10001}
       BERRY_SANDBOX_GID: ${BERRY_SANDBOX_GID:-10001}
+      # Режим запуска демона песочницы: корневой сокет хоста допустим только в
+      # разработке; в production используются профили worker-rootless и worker-remote.
+      BERRY_SANDBOX_DOCKER_MODE: ${BERRY_SANDBOX_DOCKER_MODE:-local_rootful}
     # Группа сокета Docker: воркер не root и запускает контейнеры через демон (D5).
     group_add:
       - ${BERRY_DOCKER_GID:-0}
@@ -120,6 +123,102 @@ services:
       # Доступ к демону Docker: контейнер песочницы запускает воркер (D5).
       - /var/run/docker.sock:/var/run/docker.sock
       # Каталог песочниц: рабочие копии и зеркала репозиториев (D5, D6).
+      - ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}:${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      sandbox-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # Профиль rootless: демон песочницы работает от пользователя воркера, корневой сокет
+  # хоста воркеру не нужен. Каталог песочниц принадлежит тому же пользователю, что и
+  # демон, поэтому BERRY_SANDBOX_UID и BERRY_SANDBOX_GID задаёт оператор (D5).
+  worker-rootless:
+    profiles: ["rootless"]
+    <<: *app-image
+    command: ["python", "-m", "app.worker"]
+    # Воркер работает от пользователя rootless-демона: рабочая копия принадлежит
+    # ему, и контейнер песочницы пишет в неё без ошибки прав (D5).
+    user: "${BERRY_SANDBOX_UID:-10001}:${BERRY_SANDBOX_GID:-10001}"
+    environment:
+      <<: *app-env
+      BERRY_OTEL_SERVICE_NAME: berry-worker
+      BERRY_WORKER_ID: worker-1
+      BERRY_SANDBOX_ROOT: ${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
+      BERRY_SANDBOX_HOST_ROOT: ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}
+      BERRY_SANDBOX_IMAGE: ${BERRY_SANDBOX_IMAGE:-alpine:3.20}
+      BERRY_SANDBOX_UID: ${BERRY_SANDBOX_UID:-10001}
+      BERRY_SANDBOX_GID: ${BERRY_SANDBOX_GID:-10001}
+      BERRY_SANDBOX_DOCKER_MODE: rootless
+      BERRY_SANDBOX_DOCKER_HOST: ${BERRY_SANDBOX_DOCKER_HOST:-unix:///run/user/1000/docker.sock}
+    volumes:
+      # Пользовательский сокет rootless-демона: /var/run/docker.sock не монтируется.
+      - ${BERRY_ROOTLESS_DOCKER_SOCKET:-/run/user/1000/docker.sock}:/run/user/1000/docker.sock
+      - ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}:${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      sandbox-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # Профиль remote: демон песочницы на отдельном хосте по TLS, сокета Docker на хосте
+  # приложения нет вообще. Каталог песочниц должен быть доступен обоим хостам по
+  # одинаковому абсолютному пути, иначе рабочая копия окажется пустой (D6).
+  worker-remote:
+    profiles: ["remote"]
+    <<: *app-image
+    command: ["python", "-m", "app.worker"]
+    environment:
+      <<: *app-env
+      BERRY_OTEL_SERVICE_NAME: berry-worker
+      BERRY_WORKER_ID: worker-1
+      BERRY_SANDBOX_ROOT: ${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
+      BERRY_SANDBOX_HOST_ROOT: ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}
+      BERRY_SANDBOX_IMAGE: ${BERRY_SANDBOX_IMAGE:-alpine:3.20}
+      BERRY_SANDBOX_UID: ${BERRY_SANDBOX_UID:-10001}
+      BERRY_SANDBOX_GID: ${BERRY_SANDBOX_GID:-10001}
+      BERRY_SANDBOX_DOCKER_MODE: remote
+      BERRY_SANDBOX_DOCKER_HOST: ${BERRY_SANDBOX_DOCKER_HOST:-tcp://sandbox-host:2376}
+      BERRY_SANDBOX_DOCKER_CERT_PATH: ${BERRY_SANDBOX_DOCKER_CERT_PATH:-/etc/berry/certs}
+    volumes:
+      # Сокета Docker нет: только каталог песочниц и сертификаты TLS.
+      - ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}:${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
+      - ${BERRY_SANDBOX_CERT_DIR:-/etc/berry/certs}:/etc/berry/certs:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      sandbox-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # Профиль proxy: воркер обращается к ограниченному прокси сокета вместо демона.
+  # Режим допустим только в разработке: прокси ограничивает набор методов API, но не
+  # привилегии контейнера, поэтому в production процесс не стартует (D4).
+  worker-proxy:
+    profiles: ["proxy"]
+    <<: *app-image
+    command: ["python", "-m", "app.worker"]
+    environment:
+      <<: *app-env
+      BERRY_OTEL_SERVICE_NAME: berry-worker
+      BERRY_WORKER_ID: worker-1
+      BERRY_SANDBOX_ROOT: ${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
+      BERRY_SANDBOX_HOST_ROOT: ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}
+      BERRY_SANDBOX_IMAGE: ${BERRY_SANDBOX_IMAGE:-alpine:3.20}
+      BERRY_SANDBOX_UID: ${BERRY_SANDBOX_UID:-10001}
+      BERRY_SANDBOX_GID: ${BERRY_SANDBOX_GID:-10001}
+      BERRY_SANDBOX_DOCKER_MODE: proxy
+      # Адрес прокси задаёт оператор: из контейнера это адрес шлюза, а не 127.0.0.1.
+      BERRY_SANDBOX_DOCKER_HOST: ${BERRY_SANDBOX_PROXY_HOST:-tcp://host.docker.internal:2375}
+    volumes:
       - ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}:${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
     depends_on:
       postgres:

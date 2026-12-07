@@ -233,6 +233,60 @@ def test_only_owner_deletes_workspace() -> None:
         assert not role_allows(role, Action.WORKSPACE_DELETE)
 
 
+# Phase 8 (4.1): фаза не заводит новых ролей и прав. Перечень зафиксирован
+# по состоянию до Phase 8: расхождение означает, что доступ расширен без правки
+# требований, и сборка должна это показать.
+PHASE_EIGHT_ROLES: frozenset[str] = frozenset({"owner", "admin", "member", "viewer"})
+PHASE_EIGHT_ACTIONS: frozenset[str] = frozenset(
+    {
+        "workspace.read",
+        "workspace.update",
+        "workspace.delete",
+        "member.read",
+        "member.invite",
+        "member.update_role",
+        "member.remove",
+        "session.read",
+        "session.revoke",
+        "project.read",
+        "project.create",
+        "project.update",
+        "project.delete",
+        "task.create",
+        "events.read",
+        "provider.read",
+        "provider.manage",
+        "agent_session.read",
+        "agent_session.write",
+        "tool.read",
+        "tool.manage",
+        "approval.read",
+        "approval.decide",
+        "repository.read",
+        "repository.manage",
+        "mcp.read",
+        "mcp.manage",
+        "task.read",
+        "task.write",
+        "question.read",
+        "question.answer",
+        "role.read",
+        "artifact.read",
+        "notification.read",
+        "notification.write",
+    }
+)
+
+
+def test_phase_eight_adds_no_roles_and_no_actions() -> None:
+    """Phase 8 не добавляет ни ролей, ни прав (4.1)."""
+
+    assert {role.value for role in Role} == PHASE_EIGHT_ROLES
+    assert {action.value for action in Action} == PHASE_EIGHT_ACTIONS
+    assert set(ROLE_PERMISSIONS) == set(Action)
+    assert set(ACTION_SCOPES) == set(Action)
+
+
 def test_every_action_has_token_scope() -> None:
     assert set(ACTION_SCOPES) == set(Action)
     assert TOKEN_SCOPES == set(ACTION_SCOPES.values())

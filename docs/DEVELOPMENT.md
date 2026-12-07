@@ -139,6 +139,7 @@ Makefile             команды разработки
 | `BERRY_OTEL_EXPORTER_OTLP_ENDPOINT` | — | куда отправлять спаны |
 | `BERRY_WORKER_ID` | `worker-1` | идентификатор воркера |
 | `BERRY_WORKER_POLL_INTERVAL_SECONDS` | `0.5` | интервал опроса очереди воркером |
+| `BERRY_WORKER_METRICS_HOST` / `BERRY_WORKER_METRICS_PORT` | `0.0.0.0` / `9000` | адрес, на котором воркер отдаёт метрики Prometheus: эндпоинт `/metrics` воркера |
 | `BERRY_EVENT_RETENTION_DAYS` | `90` | срок хранения событий |
 | `BERRY_AUDIT_RETENTION_DAYS` | `365` | срок хранения событий аудита |
 | `BERRY_MASTER_KEY` | — | мастер-ключ шифрования ключей провайдеров (32 байта в hex или base64); в production обязателен |
@@ -166,6 +167,10 @@ Makefile             команды разработки
 | `BERRY_SANDBOX_UID` | — | uid процесса кода агента в контейнере песочницы: без него берётся владелец каталога песочниц (в типовой развёртке — root); в production значение 0 запрещено; задаётся вместе с `BERRY_SANDBOX_GID` |
 | `BERRY_SANDBOX_GID` | — | gid процесса кода агента в контейнере песочницы: без него берётся владелец каталога песочниц (в типовой развёртке — root); в production значение 0 запрещено; задаётся вместе с `BERRY_SANDBOX_UID` |
 | `BERRY_SANDBOX_ORPHAN_HOURS` | `6` | возраст осиротевшей песочницы, после которого её убирает периодическая задача |
+| `BERRY_SANDBOX_DOCKER_MODE` | `local_rootful` | режим запуска демона песочницы: `local_rootful`, `rootless`, `remote` или `proxy`; в production допустимы только `rootless` и `remote` |
+| `BERRY_SANDBOX_DOCKER_HOST` | — | адрес демона песочницы: путь сокета или `tcp`-адрес; без него берётся адрес режима (в `rootless` — пользовательский сокет) |
+| `BERRY_SANDBOX_DOCKER_CERT_PATH` | — | каталог сертификатов TLS демона: `ca.pem`, `cert.pem` и `key.pem`; в `remote` проверка сертификата обязательна |
+| `BERRY_AGENT_MAX_CONCURRENT_WAITING_TURNS` | `16` | предел ходов, ожидающих решения человека: они не занимают слот активного пула |
 | `BERRY_DOCKER_GID` | `0` | gid группы сокета Docker, которую получает воркер в compose: воркер не root, а контейнеры песочницы запускает через демон; Docker Desktop — `0`, Linux — gid группы `docker` (`stat -c '%g' /var/run/docker.sock`) |
 | `BERRY_GIT_API_BASE_URL` | `https://api.github.com` | базовый адрес API git-провайдера (для GitHub Enterprise — свой адрес) |
 | `BERRY_GIT_AUTHOR_NAME` | `berry-agent` | имя автора коммитов агента |

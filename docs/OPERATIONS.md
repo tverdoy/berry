@@ -119,6 +119,18 @@ docker compose -f deploy/compose.yaml logs api | grep "<correlation_id>"
 | `office_questions_total` | `result` | вопросы ролей человеку по результату (`answered`, `expired`, `cancelled`) |
 | `office_question_wait_seconds` | — | сколько ход ждал ответа человека на вопрос |
 | `office_artifacts_total` | `kind` | артефакты задач по виду (`spec`, `report`, `diff`, `pull_request`, `link`, `file`) |
+| `worker_active_turns` | — | активные ходы воркера: занятые слоты активного пула |
+| `worker_waiting_turns` | — | ходы, ожидающие подтверждения, вопроса или приёмки |
+| `worker_waiting_pool_saturated_total` | — | насыщения пула ожидания: ход остался в активном пуле |
+| `worker_turn_wait_seconds` | `kind` | сколько ход ждал человека: `approval`, `question`, `acceptance` |
+| `worker_job_pickup_delay_seconds` | `queue` | задержка взятия задачи воркером |
+| `sandbox_daemon_reachable` | — | достижимость демона песочницы: 1 — доступен |
+| `sandbox_daemon_info` | `mode` | режим запуска демона песочницы |
+| `db_migrations_pending` | — | неприменённые ревизии миграций |
+| `backup_last_success_timestamp_seconds` | — | время последнего успешного бэкапа |
+| `backup_last_duration_seconds` | — | длительность последнего бэкапа |
+| `restore_check_failures_total` | — | неуспешные проверки восстановления |
+| `restore_check_last_success_timestamp_seconds` | — | время последней успешной проверки восстановления |
 | `process_cpu_seconds_total` | `mode` | CPU-время процесса |
 | `process_resident_memory_bytes` | — | пиковая резидентная память |
 | `process_open_fds` | — | открытые дескрипторы |
@@ -142,6 +154,54 @@ histogram_quantile(0.95, sum by (le, path) (rate(http_request_duration_seconds_b
 rate(background_jobs_total{result="failure"}[15m])
 rate(agent_model_calls_total{result="error"}[5m])
 ```
+
+## Алерты Prometheus
+
+Правила поставляются вместе с продуктом: `deploy/prometheus/alerts.yml` — правила,
+`deploy/prometheus/prometheus.yml` — сбор метрик. Каждое правило ссылается на метрику,
+которую приложение экспортирует; сверка правил с реестром метрик проверяется тестом
+`backend/tests/unit/test_alert_rules.py`: неизвестная метрика — падение теста с названием
+правила и метрики.
+
+| Правило | Признак | Порог |
+|---|---|---|
+| `SandboxDaemonUnavailable` | демон песочницы недоступен | `sandbox_daemon_reachable == 0` дольше 5 минут |
+| `WorkerWaitingPoolSaturated` | пул ожидания насыщен | рост `worker_waiting_pool_saturated_total` за 15 минут |
+| `WorkerJobPickupDelayed` | задержка взятия задачи | p95 `worker_job_pickup_delay_seconds` выше 60 секунд дольше 10 минут |
+| `ApiErrorRatioHigh` | доля ошибок API | больше 5% ответов 5xx дольше 10 минут |
+| `DatabaseMigrationsBehind` | отставание миграций | `db_migrations_pending > 0` дольше 10 минут |
+| `BackupStale` | устаревший бэкап | последний успешный бэкап старше 24 часов |
+| `RestoreCheckFailed` | неуспешная проверка восстановления | рост `restore_check_failures_total` за час |
+
+Запуск Prometheus рядом с сервисами compose:
+
+```bash
+docker run --rm -p 9090:9090 \
+  -v "$(pwd)/deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro" \
+  -v "$(pwd)/deploy/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro" \
+  prom/prometheus
+```
+
+Метрики API собираются с `api:8000/metrics`, метрики воркера — с `worker:9000/metrics`:
+воркер отдаёт их отдельным адресом (`BERRY_WORKER_METRICS_PORT`, по умолчанию 9000).
+Эндпоинт не аутентифицирован — публикуйте его только во внутренней сети.
+
+## Нагрузочные критерии
+
+Нагрузочный прогон офиса (`backend/scripts/load_test.py`) проверяет профиль очереди под
+нагрузкой: задачи создаются, ходы исполняются, вопросы и подтверждения отвечаются.
+
+| Критерий | Порог |
+|---|---|
+| Задержка взятия задачи, p95 | не более 2 секунд |
+| Доля ошибок ходов | не более 1% |
+| Ожидания человека | вопросы и подтверждения закрыты, висящих ожиданий нет |
+
+```bash
+cd backend && uv run python scripts/load_test.py --profile office
+```
+
+Невыполнение порога — код выхода 1: прогон красный, а не предупреждение в отчёте.
 
 ## Диагностика по correlation_id
 
@@ -266,19 +326,133 @@ workspace участника, а пути заданы без префикса w
   нужно перечитать историю сессии. Курсор `0` означает чтение с начала и устаревшим не
   считается.
 
+## Обслуживание установки: только CLI и контейнеры
+
+Операции обслуживания — бэкап, восстановление, обновление, проверка восстановления и
+проверка готовности установки — выполняет оператор через CLI и контейнеры. Сетевого
+интерфейса для них нет: в API нет ни одного маршрута бэкапа, восстановления или
+обновления, и фаза не заводит новых прав, ролей и областей токенов.
+
+| Операция | Команда | Где выполняется |
+|---|---|---|
+| Бэкап | `scripts/backup_restore.py backup` | на хосте или в контейнере с Postgres |
+| Проверенное восстановление | `scripts/backup_restore.py restore` | на хосте |
+| Проверка готовности установки | `scripts/verify_install.py` | на хосте |
+| Проверка пути обновления | `scripts/upgrade_check.py` | на хосте |
+| Миграции | `alembic upgrade head` | сервис `migrate` в compose |
+
+Доступ к этим операциям даёт доступ к хосту и к контейнерам, а не роль в системе: прав на
+операции обслуживания в `docs/ACCESS.md` нет. Это проверяется тестами
+`backend/tests/unit/test_policy.py`, `backend/tests/unit/test_access_doc.py` и
+`backend/tests/integration/test_api_security.py`.
+
 ## Резервное копирование
+
+Бэкап снимает процедура `backend/scripts/backup_restore.py`. Дамп делается в собственном
+формате Postgres (`pg_dump -Fc`): файл создаётся с правами `0600`, каталог бэкапа — с
+правами `0700`, целевой путь внутри репозитория запрещён (процедура завершается ненулевым
+кодом и файл не создаётся).
 
 ```bash
 # Дамп
-docker compose -f deploy/compose.yaml exec -T postgres pg_dump -U berry -d berry > backup.sql
-# Восстановление в чистую БД
-docker compose -f deploy/compose.yaml exec -T postgres createdb -U berry berry_restore
-docker compose -f deploy/compose.yaml exec -T postgres psql -U berry -d berry_restore < backup.sql
+cd backend && uv run python scripts/backup_restore.py backup --output /var/backups/berry/berry.dump
+# Восстановление в чистую БД и сверка с исходной
+cd backend && uv run python scripts/backup_restore.py restore \
+  --backup /var/backups/berry/berry.dump \
+  --source-database-url postgresql+asyncpg://berry:berry@localhost:5433/berry \
+  --target-database-url postgresql+asyncpg://berry:berry@localhost:5433/berry_restore
 ```
 
-Восстановление проверяется регулярно: после восстановления сверьте счётчики `events`, `users`,
-`workspaces` и применённую ревизию миграций. Перед деплоем делайте бэкап: миграции обратно
-совместимы (expand/contract), но состояние и event log — единственный источник истины.
+Если утилит Postgres нет на хосте, указывается контейнер с сервером: `--pg-container berry-postgres-1`
+или переменная `BERRY_PG_CONTAINER` — тогда утилиты выполняются через `docker exec`.
+
+### Что попадает в бэкап
+
+В дампе только база. Мастер-ключ шифрования секретов в дамп не входит: процедура ищет его
+по байтам архива и по распакованному SQL и удаляет файл, если ключ найден. Значение ключа
+в отчёт и в текст ошибки не попадает. Ключи провайдеров и токены репозиториев остаются в
+дампе зашифрованными.
+
+### Отдельное хранение мастер-ключа
+
+Мастер-ключ хранится отдельно от бэкапа: в менеджере паролей или в хранилище секретов
+хоста, файл с ключом — с правами `0600`, вне каталога бэкапов и вне репозитория. Копия
+базы без ключа не даёт доступа к ключам провайдеров и токенам репозиториев.
+
+### Порядок восстановления
+
+1. Остановить запись: сервисы `api` и `worker`.
+2. Восстановить дамп в чистую базу: `scripts/backup_restore.py restore` (процедура сама
+   создаёт чистую базу, применяет к ней `alembic upgrade head` и сверяет счётчики
+   состояния и контрольную сумму журнала событий с исходной базой).
+3. Передать мастер-ключ в окружение: `BERRY_MASTER_KEY`. Без ключа секреты остаются
+   зашифрованными, операция с ними завершается ошибкой `secret_decryption_failed`, а
+   значение ключа в тексте ошибки не раскрывается.
+4. Проверить готовность: `GET /health/ready` и `scripts/verify_install.py`.
+5. Запустить запись и убедиться, что проекции догнали журнал.
+
+### Регламент регулярной проверки восстановления
+
+| Что | Как часто | Что делаем |
+|---|---|---|
+| Дамп | ежедневно | `scripts/backup_restore.py backup` в каталог вне репозитория |
+| Проверка восстановления | не реже одного раза в месяц | `scripts/backup_restore.py restore` в чистую базу и сверка |
+| Ротация копий | по политике оператора | старые дампы удаляются, актуальный и предыдущий хранятся |
+
+Проверка восстановления идёт по расписанию cron или таймером systemd. Результат фиксируется
+в метриках: `backup_last_success_timestamp_seconds` и `backup_last_duration_seconds` — после
+успешного бэкапа, `restore_check_last_success_timestamp_seconds` — после успешной проверки
+восстановления, `restore_check_failures_total` растёт при неудаче. Пропущенная проверка
+поднимает алерт `BackupStale` (бэкап старше суток) или `RestoreCheckFailed` (рост счётчика
+отказов).
+
+Перед деплоем делайте бэкап: миграции обратно совместимы (expand/contract), но состояние и
+event log — единственный источник истины.
+
+## Обновление установки и откат (Phase 8)
+
+### Шаги CI-задания проверки апгрейда
+
+Задание `upgrade-path` в `.github/workflows/ci.yml` повторяет путь «предыдущий релиз →
+текущий» на снимке базы предыдущего релиза: состояние предыдущего релиза собирается его
+миграциями и версионированной SQL-фикстурой `backend/tests/fixtures/previous_release/`,
+затем применяются миграции текущего кода. Ключ шага в таблице — тот же, что в имени шага
+CI-задания: расхождение ключей ломает сверку `tests/unit/test_upgrade_procedure.py`.
+
+| Ключ шага | Что делаем |
+|---|---|
+| `previous-tag` | Найти предыдущий тег релиза. Без тега проверка пропускается с сообщением, а при подготовке релиза — падает |
+| `skip` | Пропустить проверку с сообщением: предыдущего тега релиза нет |
+| `release-required` | Упасть с ошибкой: предыдущего тега релиза нет, а сборка готовит релиз |
+| `previous-state` | Собрать состояние предыдущего релиза: его миграции и версионированная SQL-фикстура |
+| `upgrade-path` | Проверить путь обновления: статическая проверка миграций, `alembic upgrade head`, `alembic check`, сверка данных и полный e2e-сценарий |
+| `report` | Сохранить отчёт проверки артефактом сборки |
+
+Локально те же шаги выполняются одной командой:
+
+```bash
+cd backend && uv run python scripts/upgrade_check.py upgrade-path
+```
+
+Код возврата 1 означает расхождение: несовместимую миграцию, расхождение моделей и
+миграций, потерю данных или упавший e2e-сценарий.
+
+### Порядок обновления оператора
+
+| Шаг | Что делаем | Команда |
+|---|---|---|
+| `backup` | Сделать бэкап до обновления | `cd backend && uv run python scripts/backup_restore.py backup --output /var/backups/berry/berry.dump` |
+| `current-version` | Проверить текущую версию и ревизию миграций: ревизия должна совпадать с релизом | `cd backend && uv run alembic current` |
+| `stop-writes` | Остановить запись: API и воркеры | `docker compose -f deploy/compose.yaml stop api worker` |
+| `apply-migrations` | Применить миграции отдельным шагом (тот же ключ `upgrade-path`, что и в CI) | `cd backend && uv run alembic upgrade head` |
+| `start-services` | Запустить API и воркеров | `docker compose -f deploy/compose.yaml up -d api worker` |
+| `readiness` | Проверить готовность сервисов и ревизию миграций | `GET /health/ready` и `cd backend && uv run alembic current` |
+| `rollback` | Откат: восстановить базу из бэкапа и сверить данные со снимком до обновления | `cd backend && uv run python scripts/backup_restore.py restore` из раздела «Резервное копирование», затем сверка счётчиков состояния и журнала событий |
+
+Откат выполняется восстановлением из бэкапа: миграции следуют expand/contract, поэтому
+откат схемы командой `alembic downgrade` не отменяет уже записанные данные. Сверка после
+восстановления — та же, что и в CI-задании: счётчики состояния и журнала событий должны
+совпасть со снимком до обновления.
 
 ## Пороги производительности
 
@@ -286,17 +460,23 @@ docker compose -f deploy/compose.yaml exec -T postgres psql -U berry -d berry_re
 |---|---|
 | Публикация событий | не менее 200 событий/с, p95 ≤ 50 мс |
 | Чтение диапазона (1000 событий) | p95 ≤ 100 мс |
-| Очередь: задержка взятия задачи | не более 2 с |
+| Очередь: задержка взятия задачи | не более 2 с (порог применяется к p95) |
+| Доля ошибок профиля офиса | не более 1 % |
 
 Проверка:
 
 ```bash
-cd backend && uv run python scripts/load_event_log.py
+cd backend && uv run python scripts/load_test.py --profile both
 ```
 
-Скрипт публикует 800 событий восемью параллельными издателями, читает их диапазоном, печатает
-пропускную способность и p95, сравнивает с порогами и удаляет свои события. Невыполнение порога —
-код выхода 1.
+Скрипт — единая точка входа нагрузки. Профиль `journal` публикует события восемью
+параллельными издателями и читает их диапазоном. Профиль `office` проводит параллельные
+задачи через шаг роли с фиктивным провайдером, включая ожидание ответа человека и запрос
+приёмки, и измеряет задержку взятия задачи из очереди и долю ошибок. Разгон — 2 минуты,
+прогон — 10 минут (параметры `--warmup-seconds` и `--duration-seconds`). Скрипт печатает
+измеренные значения, сравнивает их с порогами и удаляет свои события. Невыполнение порога —
+код выхода 1 с перечнем расхождений. CI выполняет оба профиля и сохраняет отчёт артефактом
+сборки (задание `load-test`).
 
 ## Ограничения, о которых стоит знать
 
@@ -321,3 +501,13 @@ cd backend && uv run python scripts/load_event_log.py
 | Ошибки 5xx | `http_errors_total`, логи по `correlation_id`, `/api/diagnostics/<correlation_id>` |
 | Очередь растёт | `background_jobs_total{result="retry"}`, `last_error` в `jobs`, состояние воркера |
 | `audit.publish_failed` в логах | маршрут опубликовал событие до проверки прав: перенесите `authorize` в начало обработчика |
+
+
+## Типовые инциденты Phase 8
+
+| Симптом | Что проверить | Что делать |
+|---|---|---|
+| Демон песочницы недоступен (`SandboxDaemonUnavailable`) | `sandbox_daemon_reachable`, `sandbox_daemon_info{mode}`, лог воркера `sandbox.daemon_check` | проверьте демон и режим доступа (`BERRY_SANDBOX_DOCKER_MODE`); до этого тулзы песочницы отвечают `sandbox_unavailable` |
+| Пул ожидания насыщен (`WorkerWaitingPoolSaturated`) | `worker_waiting_pool_saturated_total`, `worker_waiting_turns`, `worker_turn_wait_seconds` | разберите очередь подтверждений; если люди отвечают долго, поднимите `BERRY_AGENT_MAX_CONCURRENT_WAITING_TURNS` |
+| Бэкап отстал (`BackupStale`) | `backup_last_success_timestamp_seconds`, `backup_last_duration_seconds`, `restore_check_failures_total` | запустите бэкап вручную и проверьте восстановление в чистую базу; бэкап старше суток означает, что отката у установки нет |
+| Апгрейд не удался (`DatabaseMigrationsBehind`) | `db_migrations_pending`, вывод `scripts/upgrade_check.py upgrade-path` | вернитесь на предыдущий релиз, сохранив состояние и event log, и разберитесь с миграциями до повторной попытки |

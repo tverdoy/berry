@@ -20,7 +20,7 @@ from typing import Protocol, runtime_checkable
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import Settings, get_settings
+from app.core.config import SANDBOX_DOCKER_MODE_ROOTLESS, Settings, get_settings
 from app.core.logging import get_logger
 from app.core.redaction import MASK
 from app.events.publisher import publish
@@ -46,7 +46,12 @@ from app.tools.events import (
     SANDBOX_RUN_STOPPED,
 )
 from app.tools.models import AgentToolCall, ProjectRepository, SandboxRun
-from app.tools.sandbox.driver import SandboxExecTimeoutError, SpawnedProcess
+from app.tools.sandbox.daemon import sandbox_daemon
+from app.tools.sandbox.driver import (
+    SandboxExecTimeoutError,
+    SandboxUnavailableError,
+    SpawnedProcess,
+)
 from app.tools.sandbox.git import (
     HostGitService,
     RepositoryConfig,
@@ -223,7 +228,11 @@ class SandboxManagerImpl:
         )
         with start_span(
             "sandbox.exec",
-            attributes={"sandbox.run_id": str(state.id), "sandbox.container": container},
+            attributes={
+                "sandbox.run_id": str(state.id),
+                "sandbox.container": container,
+                "sandbox.docker_mode": self._docker_mode(),
+            },
         ):
             try:
                 result = await self._driver.exec(
@@ -356,6 +365,7 @@ class SandboxManagerImpl:
     async def _start_container(self, state: SandboxState) -> None:
         """Запускает контейнер песочницы и переводит запись в состояние running."""
 
+        self._check_workspace_owner(state)
         spec = SandboxSpec(
             image=self._settings.sandbox_image,
             workspace_path=str(state.workspace_path),
@@ -373,6 +383,40 @@ class SandboxManagerImpl:
         state.container_name = container
         state.started_at = datetime.now(UTC)
         await self._start_record(state)
+
+    def _check_workspace_owner(self, state: SandboxState) -> None:
+        """Владелец рабочей копии в профиле rootless (D5).
+
+        Код агента в песочнице работает от пользователя воркера: если рабочая копия
+        принадлежит другому пользователю, контейнер не сможет в неё писать, и
+        песочница не считается рабочей.
+        """
+
+        if self._settings.sandbox_docker_mode != SANDBOX_DOCKER_MODE_ROOTLESS:
+            return
+        expected = self._settings.sandbox_uid
+        if expected is None:
+            return
+        try:
+            owner = state.workspace_path.stat().st_uid
+        except OSError:
+            return
+        if owner != expected:
+            log.warning(
+                "sandbox.workspace_owner_mismatch",
+                docker_mode=self._settings.sandbox_docker_mode,
+                owner_uid=owner,
+                expected_uid=expected,
+            )
+            raise SandboxUnavailableError(
+                "Рабочая копия принадлежит другому пользователю: "
+                "в режиме rootless код агента работает от владельца каталога песочниц"
+            )
+
+    def _docker_mode(self) -> str:
+        """Режим запуска демона песочницы: попадает в запись, событие и span (D3)."""
+
+        return sandbox_daemon(self._settings).mode
 
     def _sandbox_user(self) -> str:
         """Пользователь контейнера: настройки оператора, иначе владелец каталога (D5)."""
@@ -452,6 +496,7 @@ class SandboxManagerImpl:
                 workspace_path=str(state.workspace_path),
                 branch=state.branch,
                 base_commit=state.base_commit,
+                docker_mode=self._docker_mode(),
             )
             session.add(run)
             await session.flush()
@@ -478,6 +523,7 @@ class SandboxManagerImpl:
                     "turn_id": str(state.turn_id),
                     "image": self._settings.sandbox_image,
                     "branch": state.branch,
+                    "docker_mode": self._docker_mode(),
                 },
                 idempotency_key=f"sandbox_run:{state.id}:started",
                 workspace_id=state.workspace_id,

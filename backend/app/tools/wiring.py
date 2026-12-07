@@ -67,6 +67,7 @@ from app.tools.git.providers import GitHubProvider, GitProvider
 from app.tools.git.service import GitToolService
 from app.tools.mcp.service import McpToolService
 from app.tools.registry import TurnToolRegistry, build_registry
+from app.tools.sandbox.daemon import sandbox_daemon
 from app.tools.sandbox.driver import DockerSandboxDriver
 from app.tools.sandbox.git import HostGitService
 from app.tools.sandbox.manager import SandboxManagerImpl
@@ -429,6 +430,7 @@ async def build_turn_wiring(
             output_max_bytes=config.sandbox_output_max_bytes,
             sandbox_root=config.sandbox_root,
             host_root=config.sandbox_host_root,
+            daemon=sandbox_daemon(config),
         )
     )
     sandbox = SandboxManagerImpl(

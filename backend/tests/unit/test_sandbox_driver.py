@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from app.core.config import Settings
+from app.core.config import ConfigurationError, Settings
 from app.tools.contracts import (
     ExecResult,
     SandboxProcess,
@@ -21,6 +21,7 @@ from app.tools.contracts import (
     SandboxSpec,
     ToolRunContext,
 )
+from app.tools.sandbox.daemon import SandboxDaemon
 from app.tools.sandbox.driver import (
     CommandResult,
     DockerSandboxDriver,
@@ -134,6 +135,12 @@ def _spec(root: Path, run_id: uuid.UUID, *, mcp_uid: int | None = None) -> Sandb
 
 def _driver(runner: FakeRunner, *, output_max_bytes: int = 65536) -> DockerSandboxDriver:
     return DockerSandboxDriver(runner=runner, output_max_bytes=output_max_bytes)
+
+
+def _workspace_entries(workspace_path: str) -> list[str]:
+    """Содержимое рабочей копии: проверка, что метка не осталась в каталоге."""
+
+    return sorted(entry.name for entry in Path(workspace_path).iterdir())
 
 
 async def test_start_contains_isolation_flags_and_labels(tmp_path: Path) -> None:
@@ -454,6 +461,221 @@ async def test_list_sandbox_containers_filters_by_label(tmp_path: Path) -> None:
     assert "label=berry.sandbox=true" in runner.calls[-1]
 
 
+async def test_docker_env_carries_remote_daemon_address(tmp_path: Path) -> None:
+    """Адрес демона и параметры TLS попадают в окружение процессов docker (D2)."""
+
+    runner = FakeRunner()
+    driver = DockerSandboxDriver(
+        runner=runner,
+        daemon=SandboxDaemon(
+            mode="remote",
+            host="tcp://sandbox.example:2376",
+            cert_path="/etc/berry/certs",
+        ),
+    )
+
+    await driver.start(_spec(tmp_path, uuid.uuid4()))
+
+    env = runner.envs[0]
+    assert env is not None
+    assert env["DOCKER_HOST"] == "tcp://sandbox.example:2376"
+    assert env["DOCKER_TLS_VERIFY"] == "1"
+    assert env["DOCKER_CERT_PATH"] == "/etc/berry/certs"
+
+
+async def test_local_rootful_mode_passes_no_daemon_address(tmp_path: Path) -> None:
+    """Без заданного адреса демон выбирается по умолчанию — CLI (D2)."""
+
+    runner = FakeRunner()
+    driver = _driver(runner)
+
+    await driver.start(_spec(tmp_path, uuid.uuid4()))
+
+    env = runner.envs[0]
+    assert env is not None
+    assert "DOCKER_HOST" not in env
+    assert "DOCKER_TLS_VERIFY" not in env
+
+
+async def test_rootless_mode_uses_user_socket(tmp_path: Path) -> None:
+    """Профиль rootless обращается к пользовательскому сокету демона (D5)."""
+
+    runner = FakeRunner()
+    driver = DockerSandboxDriver(runner=runner, daemon=SandboxDaemon(mode="rootless"))
+
+    await driver.start(_spec(tmp_path, uuid.uuid4()))
+
+    env = runner.envs[0]
+    assert env is not None
+    assert env["DOCKER_HOST"].startswith("unix:///run/user/")
+
+
+async def test_proxy_mode_uses_configured_address(tmp_path: Path) -> None:
+    """Режим прокси обращается к ограниченному прокси по его адресу (D2)."""
+
+    runner = FakeRunner()
+    driver = DockerSandboxDriver(
+        runner=runner,
+        daemon=SandboxDaemon(mode="proxy", host="tcp://127.0.0.1:2375"),
+    )
+
+    await driver.start(_spec(tmp_path, uuid.uuid4()))
+
+    env = runner.envs[0]
+    assert env is not None
+    assert env["DOCKER_HOST"] == "tcp://127.0.0.1:2375"
+
+
+async def test_unknown_mode_is_rejected() -> None:
+    """Режим вне перечня — отказ конфигурации с перечнем допустимых значений (D2)."""
+
+    with pytest.raises(ConfigurationError, match="BERRY_SANDBOX_DOCKER_MODE"):
+        SandboxDaemon(mode="dockerd")
+
+
+async def test_container_gets_mode_and_not_the_address(tmp_path: Path) -> None:
+    """В контейнер попадает режим, но не адрес демона с учётными данными (D3)."""
+
+    runner = FakeRunner()
+    driver = DockerSandboxDriver(
+        runner=runner,
+        daemon=SandboxDaemon(mode="remote", host="tcp://user:secret@sandbox.example:2376"),
+    )
+
+    await driver.start(_spec(tmp_path, uuid.uuid4()))
+
+    args = runner.calls[0]
+    assert "BERRY_SANDBOX_DOCKER_MODE=remote" in args
+    assert not any("secret" in argument for argument in args)
+
+
+async def test_daemon_error_without_credentials(tmp_path: Path) -> None:
+    """Текст отказа демона не содержит учётных данных адреса (D3)."""
+
+    runner = FakeRunner(
+        CommandResult(
+            returncode=1,
+            stderr=b"Cannot connect to the Docker daemon at tcp://user:secret@sandbox.example:2376",
+        )
+    )
+    driver = DockerSandboxDriver(
+        runner=runner,
+        daemon=SandboxDaemon(mode="remote", host="tcp://user:secret@sandbox.example:2376"),
+    )
+
+    with pytest.raises(SandboxUnavailableError) as error:
+        await driver.start(_spec(tmp_path, uuid.uuid4()))
+
+    assert error.value.code == "sandbox_unavailable"
+    assert "secret" not in str(error.value)
+
+
+async def test_remote_mode_requires_workspace_path_on_daemon(tmp_path: Path) -> None:
+    """Путь рабочей копии на хосте демона проверяется: расхождение — отказ (D6)."""
+
+    runner = FakeRunner()
+    driver = DockerSandboxDriver(
+        runner=runner,
+        daemon=SandboxDaemon(mode="remote", host="tcp://sandbox.example:2376"),
+    )
+    # Запуск контейнера проходит, проверка рабочей копии — нет.
+    runner.results.append(CommandResult(returncode=0))
+    runner.results.append(CommandResult(returncode=1))
+
+    with pytest.raises(SandboxUnavailableError) as error:
+        await driver.start(_spec(tmp_path, uuid.uuid4()))
+
+    assert error.value.code == "sandbox_unavailable"
+    assert runner.calls[-1][1:3] == ["rm", "-f"]
+
+
+async def test_remote_mode_leaves_no_marker_in_the_workspace(tmp_path: Path) -> None:
+    """Метка рабочей копии удаляется после проверки: код агента её не видит (D6)."""
+
+    runner = FakeRunner()
+    driver = DockerSandboxDriver(
+        runner=runner,
+        daemon=SandboxDaemon(mode="remote", host="tcp://sandbox.example:2376"),
+    )
+    spec = _spec(tmp_path, uuid.uuid4())
+
+    await driver.start(spec)
+
+    assert _workspace_entries(spec.workspace_path) == []
+
+
+async def test_local_mode_does_not_check_workspace_path(tmp_path: Path) -> None:
+    """Проверка пути рабочей копии относится к отдельному хосту демона (D6)."""
+
+    runner = FakeRunner()
+    driver = _driver(runner)
+
+    await driver.start(_spec(tmp_path, uuid.uuid4()))
+
+    assert len(runner.calls) == 1
+
+
+async def test_rootless_mode_requires_workspace_owner(tmp_path: Path) -> None:
+    """Рабочая копия другого пользователя: песочница недоступна (D5)."""
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    driver = FakeChannelDriver(FakeProcess())
+    settings = Settings(
+        sandbox_root=str(tmp_path),
+        sandbox_docker_mode="rootless",
+        sandbox_uid=65534,
+        sandbox_gid=65534,
+    )
+    manager = ManagerWithWorkspace(driver, settings, workspace)
+
+    with pytest.raises(SandboxUnavailableError) as error:
+        await manager.ensure(_ctx())
+
+    assert error.value.code == "sandbox_unavailable"
+
+
+async def test_local_mode_does_not_check_workspace_owner(tmp_path: Path) -> None:
+    """Проверка владельца каталога относится к профилю rootless (D5)."""
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    driver = FakeChannelDriver(FakeProcess())
+    settings = Settings(sandbox_root=str(tmp_path), sandbox_docker_mode="local_rootful")
+    manager = ManagerWithWorkspace(driver, settings, workspace)
+
+    info = await manager.ensure(_ctx())
+
+    assert info.container_name == "berry-sandbox-test"
+
+
+async def test_daemon_status_reports_rootless() -> None:
+    """Проверка демона определяет доступность и признак rootless (D7)."""
+
+    runner = FakeRunner(CommandResult(returncode=0, stdout=b'27.1.0 ["name=rootless"]'))
+    driver = _driver(runner)
+
+    status = await driver.daemon_status()
+
+    assert status.reachable is True
+    assert status.rootless is True
+    assert status.version == "27.1.0"
+    assert runner.calls[-1][1:3] == ["info", "--format"]
+
+
+async def test_daemon_status_reports_unreachable_daemon() -> None:
+    """Недоступный демон не поднимает исключение: результат проверки (D7)."""
+
+    runner = FakeRunner(CommandResult(returncode=1, stderr=b"Cannot connect to the Docker daemon"))
+    driver = _driver(runner)
+
+    status = await driver.daemon_status()
+
+    assert status.reachable is False
+    assert status.rootless is False
+    assert status.error
+
+
 async def test_secret_like_output_is_masked(tmp_path: Path) -> None:
     """Значение секрета в выводе команды не попадает в результат."""
 
@@ -602,6 +824,26 @@ class ManagerStartingContainer(ManagerWithoutDb):
 
     async def _start_record(self, state: SandboxState) -> None:
         return None
+
+
+class ManagerWithWorkspace(ManagerStartingContainer):
+    """Менеджер песочницы с заданным путём рабочей копии."""
+
+    def __init__(self, driver: FakeChannelDriver, settings: Settings, workspace: Path) -> None:
+        super().__init__(driver, settings)
+        self._workspace = workspace
+
+    async def ensure(self, ctx: ToolRunContext) -> SandboxRunInfo:
+        state = SandboxState(
+            id=uuid.uuid4(),
+            session_id=ctx.session_id,
+            turn_id=ctx.turn_id,
+            workspace_id=ctx.workspace_id,
+            workspace_path=self._workspace,
+        )
+        await self._start_container(state)
+        self._state = state
+        return self._info(state)
 
 
 def _ctx() -> ToolRunContext:

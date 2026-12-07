@@ -22,6 +22,7 @@ from app.events.projections import (
     workspace_activity_projection,
 )
 from app.events.retention import apply_retention
+from app.observability.metrics import record_migrations_pending
 from app.office.approvals import cancel_pending_approvals
 from app.office.models import Approval
 from app.office.recover import RECOVER_JOB, recover_steps
@@ -34,8 +35,10 @@ from app.tools.contracts import (
 from app.tools.executor import cancel_open_tool_calls
 from app.tools.models import AgentToolCall, SandboxRun
 from app.tools.sandbox.cleanup import REASON_ORPHANED, cleanup_orphaned_sandboxes
-from app.tools.sandbox.driver import DockerSandboxDriver
+from app.tools.sandbox.daemon import sandbox_daemon
+from app.tools.sandbox.driver import DockerSandboxDriver, check_sandbox_daemon
 from app.tools.wiring import turn_wiring
+from app.worker.migrations_check import pending_migrations
 from app.worker.models import Job
 from app.worker.queue import register_handler
 
@@ -134,6 +137,7 @@ async def sandbox_cleanup_handler(session: AsyncSession, _: Job) -> None:
         output_max_bytes=settings.sandbox_output_max_bytes,
         sandbox_root=settings.sandbox_root,
         host_root=settings.sandbox_host_root,
+        daemon=sandbox_daemon(settings),
     )
     moment = datetime.now(UTC)
     result = await cleanup_orphaned_sandboxes(session, driver=driver, now=moment)
@@ -146,6 +150,32 @@ async def sandbox_cleanup_handler(session: AsyncSession, _: Job) -> None:
         workspaces_removed=result.workspaces_removed,
         cancelled=cancelled,
     )
+
+
+async def sandbox_daemon_check_handler(_: AsyncSession, __: Job) -> None:
+    """Проверяет демон песочницы периодически: результат в логе и метриках (D7).
+
+    Задача периодическая (раз в минуту): недоступность демона обнаруживается
+    без первого обращения к песочнице. Отказ проверки не поднимает задачу:
+    тулзы песочницы отвечают кодом `sandbox_unavailable`.
+    """
+
+    await check_sandbox_daemon(get_settings())
+
+
+async def migration_check_handler(session: AsyncSession, _: Job) -> None:
+    """Проверяет отставание схемы базы от ожидаемой ревизии миграций (D8).
+
+    Задача периодическая (раз в минуту): расхождение схемы и кода видно по метрике
+    и алерту, а не только по неуспешному readiness.
+    """
+
+    try:
+        pending = await pending_migrations(session)
+    except Exception:
+        log.exception("worker.migration_check_failed")
+        return
+    record_migrations_pending(pending)
 
 
 async def cancel_lost_turn_calls(session: AsyncSession, *, now: datetime) -> int:
@@ -220,4 +250,6 @@ register_handler("projection.catch_up", projection_catch_up_handler)
 register_handler("projection.rebuild", projection_rebuild_handler)
 register_handler("event_log.apply_retention", retention_handler)
 register_handler("sandbox.cleanup", sandbox_cleanup_handler)
+register_handler("sandbox.daemon_check", sandbox_daemon_check_handler)
+register_handler("worker.migration_check", migration_check_handler)
 register_handler(RECOVER_JOB, office_recover_handler)

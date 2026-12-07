@@ -21,6 +21,100 @@ PUBLIC_PATHS = frozenset(
 )
 
 
+# Phase 8 (4.1, 4.2): набор маршрутов API не расширен. Операции обслуживания
+# (бэкап, восстановление, обновление) выполняет оператор через CLI и контейнеры,
+# сетевого интерфейса для них нет.
+PHASE_EIGHT_API_PATHS: tuple[str, ...] = (
+    "/api/approvals",
+    "/api/approvals/{approval_id}/decide",
+    "/api/artifacts/{artifact_id}",
+    "/api/auth/bootstrap",
+    "/api/auth/bootstrap/status",
+    "/api/auth/invites/{token}",
+    "/api/auth/login",
+    "/api/auth/logout",
+    "/api/auth/me",
+    "/api/auth/register",
+    "/api/auth/sessions/{session_id}",
+    "/api/diagnostics/{correlation_id}",
+    "/api/events",
+    "/api/events/entities/{entity_type}/{entity_id}",
+    "/api/events/stream",
+    "/api/notifications",
+    "/api/notifications/read-all",
+    "/api/notifications/unread-count",
+    "/api/notifications/{notification_id}/read",
+    "/api/projects/{project_id}/questions",
+    "/api/projects/{project_id}/roles",
+    "/api/projects/{project_id}/roles/{role_key}/assignment",
+    "/api/projects/{project_id}/tasks",
+    "/api/questions/{question_id}/answer",
+    "/api/tasks/{task_id}",
+    "/api/tasks/{task_id}/artifacts",
+    "/api/tasks/{task_id}/cancel",
+    "/api/tasks/{task_id}/comments",
+    "/api/tasks/{task_id}/steps",
+    "/api/tokens",
+    "/api/tokens/{token_id}",
+    "/api/workspaces",
+    "/api/workspaces/{workspace_id}",
+    "/api/workspaces/{workspace_id}/activity",
+    "/api/workspaces/{workspace_id}/invites",
+    "/api/workspaces/{workspace_id}/invites/{invite_id}",
+    "/api/workspaces/{workspace_id}/members",
+    "/api/workspaces/{workspace_id}/members/{user_id}",
+    "/api/workspaces/{workspace_id}/model-assignments",
+    "/api/workspaces/{workspace_id}/projects",
+    "/api/workspaces/{workspace_id}/projects/{project_id}",
+    "/api/workspaces/{workspace_id}/projects/{project_id}/agent-sessions",
+    "/api/workspaces/{workspace_id}/projects/{project_id}/agent-sessions/{session_id}",
+    "/api/workspaces/{workspace_id}/projects/{project_id}/agent-sessions/{session_id}/archive",
+    "/api/workspaces/{workspace_id}/projects/{project_id}/agent-sessions/{session_id}/messages",
+    "/api/workspaces/{workspace_id}/projects/{project_id}/agent-sessions/{session_id}/sandbox",
+    "/api/workspaces/{workspace_id}/projects/{project_id}/agent-sessions/{session_id}/stream",
+    "/api/workspaces/{workspace_id}/projects/{project_id}/agent-sessions/{session_id}/tool-calls",
+    "/api/workspaces/{workspace_id}/projects/{project_id}/agent-sessions/{session_id}/totals",
+    "/api/workspaces/{workspace_id}/projects/{project_id}/agent-sessions/{session_id}/turns/{turn_id}/cancel",
+    "/api/workspaces/{workspace_id}/projects/{project_id}/agent-sessions/{session_id}/usage",
+    "/api/workspaces/{workspace_id}/projects/{project_id}/mcp-servers",
+    "/api/workspaces/{workspace_id}/projects/{project_id}/mcp-servers/{id}",
+    "/api/workspaces/{workspace_id}/projects/{project_id}/mcp-servers/{id}/check",
+    "/api/workspaces/{workspace_id}/projects/{project_id}/model-assignments",
+    "/api/workspaces/{workspace_id}/projects/{project_id}/pull-requests",
+    "/api/workspaces/{workspace_id}/projects/{project_id}/repository",
+    "/api/workspaces/{workspace_id}/projects/{project_id}/tools",
+    "/api/workspaces/{workspace_id}/projects/{project_id}/tools/{tool_name}",
+    "/api/workspaces/{workspace_id}/providers",
+    "/api/workspaces/{workspace_id}/providers/{provider_id}",
+    "/api/workspaces/{workspace_id}/providers/{provider_id}/check",
+    "/api/workspaces/{workspace_id}/providers/{provider_id}/models",
+    "/api/workspaces/{workspace_id}/providers/{provider_id}/models/{model_pk}",
+    "/api/workspaces/{workspace_id}/sessions",
+    "/api/workspaces/{workspace_id}/sessions/{session_id}",
+    "/health/live",
+    "/health/ready",
+)
+
+# Слова, по которым в маршруте узнаётся операция обслуживания.
+MAINTENANCE_PATH_PARTS = ("backup", "restore", "dump", "maintenance", "operator", "upgrade")
+
+
+def test_api_route_set_is_not_extended() -> None:
+    """Набор маршрутов API не расширен: Phase 8 новых маршрутов не заводит (4.1)."""
+
+    paths = tuple(sorted(app.openapi()["paths"]))
+
+    assert paths == PHASE_EIGHT_API_PATHS
+
+
+def test_no_backup_or_restore_routes_are_exposed() -> None:
+    """Маршрутов бэкапа и восстановления в API нет (4.2)."""
+
+    for path in app.openapi()["paths"]:
+        lowered = path.lower()
+        assert not any(part in lowered for part in MAINTENANCE_PATH_PARTS), path
+
+
 async def test_every_api_route_requires_authentication(client_factory: ClientFactory) -> None:
     """Ни один маршрут API не отвечает без аутентификации, кроме публичных."""
 

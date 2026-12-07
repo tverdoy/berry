@@ -7,6 +7,8 @@ from pathlib import Path
 from app.identity.policy import ACTION_SCOPES, Action, role_allows
 from app.identity.roles import Role
 
+from tests.unit.test_policy import PHASE_EIGHT_ACTIONS
+
 ACCESS_DOC = Path(__file__).resolve().parents[3] / "docs" / "ACCESS.md"
 ROLE_COLUMNS = ("owner", "admin", "member", "viewer")
 
@@ -36,6 +38,15 @@ def test_access_doc_matches_policy_matrix() -> None:
         assert scope == ACTION_SCOPES[action], action
         for role in Role:
             assert roles[role.value] is role_allows(role, action), (action, role)
+
+
+def test_access_doc_has_no_new_rights() -> None:
+    """Таблица прав docs/ACCESS.md не изменилась: новых действий нет (4.1)."""
+
+    table = _parse_permission_table(ACCESS_DOC.read_text(encoding="utf-8"))
+
+    assert set(table) == PHASE_EIGHT_ACTIONS
+    assert set(table) == {action.value for action in Action}
 
 
 def _audit_event_types() -> tuple[str, ...]:

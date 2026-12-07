@@ -71,6 +71,7 @@ from app.office.models import Question, Task, TaskStep
 from app.office.notifications import create_notifications, get_recipient_resolver
 from app.office.tasks import OfficeConflictError, OfficeValidationError, change_task_status
 from app.tools.contracts import QuestionExpired, ToolCancelled
+from app.worker.pool import WAIT_KIND_QUESTION, waiting_slot
 
 log = get_logger(__name__)
 
@@ -394,52 +395,61 @@ async def wait_for_answer(
     отказывает с кодом причины `question_timeout`; отмена хода — `ToolCancelled`.
     Оба поднимаются сервисом ожидания: исполнитель и рантайм сами переводят ход в
     отказ или отмену, поэтому тулз их не перехватывает (D5).
+
+    Пока ход ждёт ответа, он не держит слот активного пула воркера: ход занимает слот
+    пула ожидания и возвращается в активный пул после ответа (D8).
     """
 
     factory = session_factory or get_session_factory()
     settings = get_settings()
     interval = poll_seconds if poll_seconds is not None else settings.office_question_poll_seconds
     started = time.monotonic()
-    while True:
-        question = await _load(factory, question_id, workspace_id=workspace_id)
-        if question.status == QUESTION_ANSWERED:
-            record_office_question(
-                result=QUESTION_ANSWERED, wait_seconds=time.monotonic() - started
-            )
-            return question
-        if question.status == QUESTION_EXPIRED:
-            record_office_question(result=QUESTION_EXPIRED, wait_seconds=time.monotonic() - started)
-            raise QuestionExpired("Срок ожидания ответа на вопрос истёк")
-        if question.status == QUESTION_CANCELLED:
-            record_office_question(
-                result=QUESTION_CANCELLED, wait_seconds=time.monotonic() - started
-            )
-            raise ToolCancelled("Вопрос отменён")
-        now = datetime.now(UTC)
-        if now >= question.expires_at:
-            expired = await _expire_in_own_transaction(factory, question_id=question_id)
-            if not expired:
-                # Ответ или отмена пришли раньше истечения срока: возвращаем их, а не отказ.
-                current = await _load(factory, question_id, workspace_id=workspace_id)
-                if current.status == QUESTION_ANSWERED:
-                    record_office_question(
-                        result=QUESTION_ANSWERED, wait_seconds=time.monotonic() - started
-                    )
-                    return current
-                if current.status == QUESTION_CANCELLED:
-                    record_office_question(
-                        result=QUESTION_CANCELLED, wait_seconds=time.monotonic() - started
-                    )
-                    raise ToolCancelled("Вопрос отменён")
-            record_office_question(result=QUESTION_EXPIRED, wait_seconds=time.monotonic() - started)
-            raise QuestionExpired("Срок ожидания ответа на вопрос истёк")
-        if await _turn_cancelled(factory, turn_id):
-            await _cancel_in_own_transaction(factory, question_id=question_id)
-            record_office_question(
-                result=QUESTION_CANCELLED, wait_seconds=time.monotonic() - started
-            )
-            raise ToolCancelled("Ход отменён во время ожидания ответа")
-        await asyncio.sleep(interval)
+    question = await _load(factory, question_id, workspace_id=workspace_id)
+    async with waiting_slot(turn_id=turn_id, kind=WAIT_KIND_QUESTION):
+        while True:
+            if question.status == QUESTION_ANSWERED:
+                record_office_question(
+                    result=QUESTION_ANSWERED, wait_seconds=time.monotonic() - started
+                )
+                return question
+            if question.status == QUESTION_EXPIRED:
+                record_office_question(
+                    result=QUESTION_EXPIRED, wait_seconds=time.monotonic() - started
+                )
+                raise QuestionExpired("Срок ожидания ответа на вопрос истёк")
+            if question.status == QUESTION_CANCELLED:
+                record_office_question(
+                    result=QUESTION_CANCELLED, wait_seconds=time.monotonic() - started
+                )
+                raise ToolCancelled("Вопрос отменён")
+            now = datetime.now(UTC)
+            if now >= question.expires_at:
+                expired = await _expire_in_own_transaction(factory, question_id=question_id)
+                if not expired:
+                    # Ответ или отмена пришли раньше истечения срока: возвращаем их, а не отказ.
+                    current = await _load(factory, question_id, workspace_id=workspace_id)
+                    if current.status == QUESTION_ANSWERED:
+                        record_office_question(
+                            result=QUESTION_ANSWERED, wait_seconds=time.monotonic() - started
+                        )
+                        return current
+                    if current.status == QUESTION_CANCELLED:
+                        record_office_question(
+                            result=QUESTION_CANCELLED, wait_seconds=time.monotonic() - started
+                        )
+                        raise ToolCancelled("Вопрос отменён")
+                record_office_question(
+                    result=QUESTION_EXPIRED, wait_seconds=time.monotonic() - started
+                )
+                raise QuestionExpired("Срок ожидания ответа на вопрос истёк")
+            if await _turn_cancelled(factory, turn_id):
+                await _cancel_in_own_transaction(factory, question_id=question_id)
+                record_office_question(
+                    result=QUESTION_CANCELLED, wait_seconds=time.monotonic() - started
+                )
+                raise ToolCancelled("Ход отменён во время ожидания ответа")
+            await asyncio.sleep(interval)
+            question = await _load(factory, question_id, workspace_id=workspace_id)
 
 
 def _question_text(question: Any) -> str:

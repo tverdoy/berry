@@ -13,17 +13,25 @@ from app.observability.metrics import (
     TOOL_KIND_BUILTIN,
     TOOL_KIND_MCP,
     TOOL_KIND_SUBAGENT,
+    WORKER_ACTIVE_TURNS,
+    WORKER_WAITING_TURNS,
     record_approval,
+    record_backup_success,
     record_mcp_call,
     record_office_artifact,
     record_office_question,
     record_office_step,
     record_office_task,
     record_pull_request,
+    record_restore_check_failure,
+    record_restore_check_success,
+    record_sandbox_daemon,
     record_sandbox_exec,
     record_sandbox_run,
     record_subagent,
     record_tool_call,
+    record_turn_wait,
+    record_worker_waiting_pool_saturated,
     render_metrics,
     tool_metric_label,
 )
@@ -52,7 +60,21 @@ OFFICE_SERIES = (
     "office_artifacts_total",
 )
 
-ALL_SERIES = (*PHASE_THREE_SERIES, *OFFICE_SERIES)
+# Phase 8: режим демона песочницы, пулы ходов, бэкап и проверка восстановления.
+PHASE_EIGHT_SERIES = (
+    "sandbox_daemon_reachable",
+    "sandbox_daemon_info",
+    "worker_active_turns",
+    "worker_waiting_turns",
+    "worker_waiting_pool_saturated_total",
+    "worker_turn_wait_seconds",
+    "backup_last_success_timestamp_seconds",
+    "backup_last_duration_seconds",
+    "restore_check_failures_total",
+    "restore_check_last_success_timestamp_seconds",
+)
+
+ALL_SERIES = (*PHASE_THREE_SERIES, *OFFICE_SERIES, *PHASE_EIGHT_SERIES)
 
 
 def _record_all() -> None:
@@ -70,6 +92,19 @@ def _record_all() -> None:
     record_office_step(role="developer", result="succeeded", duration=12.0)
     record_office_question(result="answered", wait_seconds=30.0)
     record_office_artifact(kind="report")
+    _record_phase_eight()
+
+
+def _record_phase_eight() -> None:
+    """Записывает метрики Phase 8: режим демона, пулы ходов, бэкап и восстановление."""
+
+    record_sandbox_daemon(reachable=True, mode="rootless")
+    WORKER_ACTIVE_TURNS.set(2)
+    WORKER_WAITING_TURNS.set(1)
+    record_worker_waiting_pool_saturated()
+    record_turn_wait(kind="approval", seconds=12.5)
+    record_backup_success(duration=4.5, timestamp=1700000000.0)
+    record_restore_check_failure()
 
 
 def test_metrics_expose_phase_three_and_office_series() -> None:
@@ -124,6 +159,60 @@ def test_tool_label_for_builtin_tool_keeps_its_name() -> None:
     assert tool_metric_label(tool="fs_read", kind=TOOL_KIND_BUILTIN) == "fs_read"
     assert tool_metric_label(tool="mcp__github__create_issue", kind=TOOL_KIND_MCP) == "mcp"
     assert tool_metric_label(tool="subagent_spawn", kind=TOOL_KIND_SUBAGENT) == "subagent"
+
+
+def test_phase_eight_series_are_exported() -> None:
+    """Метрики Phase 8 появляются в ответе /metrics (D7, D8, D13)."""
+
+    _record_phase_eight()
+
+    text = render_metrics()[0].decode("utf-8")
+
+    for series in PHASE_EIGHT_SERIES:
+        assert series in text, series
+    assert 'sandbox_daemon_info{mode="rootless"} 1.0' in text
+    assert "sandbox_daemon_reachable 1.0" in text
+    assert "worker_active_turns" in text
+    assert "worker_waiting_turns" in text
+    # Счётчики накапливаются между тестами, поэтому проверяется только их наличие.
+    assert "worker_waiting_pool_saturated_total" in text
+    assert "restore_check_failures_total" in text
+
+
+def _metric_value(text: str, name: str) -> float:
+    """Значение метрики из текста вывода: формат числа меняется, значение — нет."""
+
+    for line in text.splitlines():
+        if line.startswith(f"{name} "):
+            return float(line.split(" ", 1)[1])
+    raise AssertionError(name)
+
+
+def test_backup_and_restore_metrics_track_procedure_results() -> None:
+    """Свежесть бэкапа, длительность и отказы проверки восстановления фиксируются."""
+
+    record_backup_success(duration=7.5, timestamp=1700000000.0)
+    record_restore_check_success(timestamp=1700000100.0)
+    record_restore_check_failure()
+
+    text = render_metrics()[0].decode("utf-8")
+
+    assert _metric_value(text, "backup_last_success_timestamp_seconds") == 1700000000.0
+    assert _metric_value(text, "backup_last_duration_seconds") == 7.5
+    assert _metric_value(text, "restore_check_last_success_timestamp_seconds") == 1700000100.0
+    assert "restore_check_failures_total" in text
+
+
+def test_daemon_metric_hides_the_daemon_address() -> None:
+    """В метриках режима только имя режима: адрес демона наружу не выдаётся (D3)."""
+
+    record_sandbox_daemon(reachable=True, mode="remote")
+
+    text = render_metrics()[0].decode("utf-8")
+
+    assert 'sandbox_daemon_info{mode="remote"} 1.0' in text
+    assert 'sandbox_daemon_info{mode="rootless"} 0.0' in text
+    assert "tcp://" not in text
 
 
 async def test_metrics_endpoint_serves_phase_three_and_office_series() -> None:

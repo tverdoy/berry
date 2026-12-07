@@ -10,6 +10,18 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_DATABASE_URL = "postgresql+asyncpg://berry:berry@localhost:5433/berry"
 
+# Режимы запуска демона песочницы (D2): способ доступа к демону — конфигурация.
+SANDBOX_DOCKER_MODE_LOCAL_ROOTFUL = "local_rootful"
+SANDBOX_DOCKER_MODE_ROOTLESS = "rootless"
+SANDBOX_DOCKER_MODE_REMOTE = "remote"
+SANDBOX_DOCKER_MODE_PROXY = "proxy"
+SANDBOX_DOCKER_MODES: tuple[str, ...] = (
+    SANDBOX_DOCKER_MODE_LOCAL_ROOTFUL,
+    SANDBOX_DOCKER_MODE_ROOTLESS,
+    SANDBOX_DOCKER_MODE_REMOTE,
+    SANDBOX_DOCKER_MODE_PROXY,
+)
+
 
 class ConfigurationError(RuntimeError):
     """Конфигурация непригодна для запуска в выбранном окружении."""
@@ -67,6 +79,8 @@ class Settings(BaseSettings):
     agent_compaction_keep_messages: int = Field(default=6, ge=1)
     agent_stream_retention_hours: int = Field(default=24, ge=1)
     agent_max_concurrent_turns: int = Field(default=4, ge=1)
+    # Предел ходов, ожидающих решения человека: они не занимают слот активного пула (D8).
+    agent_max_concurrent_waiting_turns: int = Field(default=16, ge=1)
     # Приватные, loopback и link-local адреса провайдеров (Ollama, vLLM в локальной сети)
     # запрещены по умолчанию: адрес задаёт пользователь, а запрос делает сервер (D9).
     agent_allow_private_provider_urls: bool = False
@@ -95,7 +109,15 @@ class Settings(BaseSettings):
     sandbox_uid: int | None = None
     sandbox_gid: int | None = None
     sandbox_orphan_hours: int = Field(default=6, ge=1)
-
+    # Режим запуска демона песочницы (D2): local_rootful, rootless, remote, proxy.
+    # В production запрещены local_rootful и proxy (D4): корневой сокет хоста
+    # равносилен root на хосте, а прокси не ограничивает привилегии демона.
+    sandbox_docker_mode: str = SANDBOX_DOCKER_MODE_LOCAL_ROOTFUL
+    # Адрес демона: путь сокета или tcp-адрес с TLS. Без него берётся адрес
+    # режима по умолчанию: в режиме rootless — пользовательский сокет.
+    sandbox_docker_host: str | None = None
+    # Каталог сертификатов TLS демона: ca.pem, cert.pem и key.pem.
+    sandbox_docker_cert_path: str | None = None
     # Git: первый провайдер — GitHub, базовый адрес настраивается (D7).
     git_api_base_url: str = "https://api.github.com"
     git_author_name: str = "berry-agent"
@@ -125,6 +147,9 @@ class Settings(BaseSettings):
     worker_lease_seconds: int = 60
     worker_heartbeat_seconds: int = 15
     worker_retry_backoff_seconds: int = 5
+    # Метрики воркера отдаются отдельным адресом: воркер — отдельный процесс (D8).
+    worker_metrics_host: str = "0.0.0.0"
+    worker_metrics_port: int = Field(default=9000, ge=1)
 
     # Трассировка.
     otel_enabled: bool = True
@@ -149,6 +174,12 @@ def validate_settings(settings: Settings) -> None:
     источник — владелец каталога песочниц, а в контейнерном воркере это root. uid и gid
     задаются вместе в любом окружении: заданная только одна настройка оставила бы gid от
     владельца каталога песочниц.
+
+    Режим запуска демона песочницы проверяется в любом окружении: значение вне перечня —
+    отказ конфигурации с перечнем допустимых значений, а режим `rootless` требует заданных
+    и ненулевых uid и gid кода агента. В production запрещены `local_rootful` и `proxy`:
+    корневой сокет хоста равносилен root на хосте, а прокси ограничивает набор методов API,
+    но не привилегии демона (D4).
     """
 
     if settings.master_key is not None:
@@ -163,6 +194,27 @@ def validate_settings(settings: Settings) -> None:
             "BERRY_SANDBOX_UID и BERRY_SANDBOX_GID задаются вместе: "
             "задайте обе настройки или ни одну"
         )
+
+    if settings.sandbox_docker_mode not in SANDBOX_DOCKER_MODES:
+        raise ConfigurationError(
+            f"BERRY_SANDBOX_DOCKER_MODE имеет недопустимое значение "
+            f"{settings.sandbox_docker_mode!r}: допустимые значения: "
+            f"{', '.join(SANDBOX_DOCKER_MODES)}"
+        )
+
+    if settings.sandbox_docker_mode == SANDBOX_DOCKER_MODE_ROOTLESS:
+        # Профиль rootless: демон работает от пользователя воркера, и код агента
+        # в контейнере должен работать от того же пользователя, а не от root (D5).
+        if settings.sandbox_uid is None or settings.sandbox_gid is None:
+            raise ConfigurationError(
+                "BERRY_SANDBOX_UID и BERRY_SANDBOX_GID обязательны в режиме rootless: "
+                "код агента в песочнице не должен работать от root"
+            )
+        if settings.sandbox_uid == 0 or settings.sandbox_gid == 0:
+            raise ConfigurationError(
+                "BERRY_SANDBOX_UID и BERRY_SANDBOX_GID не должны быть 0 в режиме rootless: "
+                "код агента в песочнице не должен работать от root"
+            )
 
     if not settings.is_production:
         return
@@ -187,6 +239,16 @@ def validate_settings(settings: Settings) -> None:
         )
     if settings.sandbox_uid == 0 or settings.sandbox_gid == 0:
         problems.append("BERRY_SANDBOX_UID и BERRY_SANDBOX_GID не должны быть 0 в production")
+    if settings.sandbox_docker_mode == SANDBOX_DOCKER_MODE_LOCAL_ROOTFUL:
+        problems.append(
+            "BERRY_SANDBOX_DOCKER_MODE=local_rootful не допускается в production: "
+            "корневой сокет Docker равносилен root на хосте; разрешены rootless и remote"
+        )
+    if settings.sandbox_docker_mode == SANDBOX_DOCKER_MODE_PROXY:
+        problems.append(
+            "BERRY_SANDBOX_DOCKER_MODE=proxy не допускается в production: "
+            "режим прокси допустим только в разработке"
+        )
     if problems:
         raise ConfigurationError("Небезопасная конфигурация для production: " + "; ".join(problems))
 

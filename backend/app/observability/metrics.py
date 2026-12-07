@@ -4,8 +4,16 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, Counter, Histogram, generate_latest
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    REGISTRY,
+    Counter,
+    Gauge,
+    Histogram,
+    generate_latest,
+)
 
+from app.core.config import SANDBOX_DOCKER_MODES
 from app.observability.process_metrics import ProcessResourceCollector
 
 
@@ -241,6 +249,64 @@ GIT_PULL_REQUESTS = Counter(
     "Открытые pull request'ы агента",
     ("result",),
 )
+# Phase 8: режим демона песочницы, пулы ходов воркера, бэкап и восстановление.
+# Метрика режима содержит только имя режима: адрес демона с учётными данными
+# в метрики не попадает (D3).
+SANDBOX_DAEMON_REACHABLE = Gauge(
+    "sandbox_daemon_reachable",
+    "Достижимость демона песочницы",
+)
+SANDBOX_DAEMON_INFO = Gauge(
+    "sandbox_daemon_info",
+    "Режим запуска демона песочницы",
+    ("mode",),
+)
+WORKER_ACTIVE_TURNS = Gauge(
+    "worker_active_turns",
+    "Активные ходы воркера",
+)
+WORKER_WAITING_TURNS = Gauge(
+    "worker_waiting_turns",
+    "Ходы, ожидающие решения человека",
+)
+WORKER_WAITING_POOL_SATURATED = Counter(
+    "worker_waiting_pool_saturated_total",
+    "Насыщения пула ожидания ходов",
+)
+WORKER_TURN_WAIT = Histogram(
+    "worker_turn_wait_seconds",
+    "Время ожидания решения человека",
+    ("kind",),
+    buckets=(1.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0),
+)
+BACKUP_LAST_SUCCESS_TIMESTAMP = Gauge(
+    "backup_last_success_timestamp_seconds",
+    "Время последнего успешного бэкапа",
+)
+BACKUP_LAST_DURATION = Gauge(
+    "backup_last_duration_seconds",
+    "Длительность последнего бэкапа",
+)
+RESTORE_CHECK_FAILURES = Counter(
+    "restore_check_failures_total",
+    "Неуспешные проверки восстановления",
+)
+RESTORE_CHECK_LAST_SUCCESS_TIMESTAMP = Gauge(
+    "restore_check_last_success_timestamp_seconds",
+    "Время последней успешной проверки восстановления",
+)
+# Задержка взятия задачи: сколько задача ждала в очереди до захвата воркером.
+WORKER_JOB_PICKUP_DELAY = Histogram(
+    "worker_job_pickup_delay_seconds",
+    "Задержка взятия задачи воркером",
+    ("queue",),
+    buckets=(0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0),
+)
+# Отставание миграций: сколько ревизий Alembic не применено к схеме базы.
+DB_MIGRATIONS_PENDING = Gauge(
+    "db_migrations_pending",
+    "Неприменённые ревизии миграций",
+)
 
 # Служебные значения метки tool: имена MCP-серверов и их тулзов не раскрываются.
 TOOL_LABEL_MCP = "mcp"
@@ -314,6 +380,60 @@ def record_subagent(*, result: str) -> None:
 
 def record_pull_request(*, result: str) -> None:
     GIT_PULL_REQUESTS.labels(result=result).inc()
+
+
+def record_sandbox_daemon(*, reachable: bool, mode: str) -> None:
+    """Результат проверки демона песочницы: доступность и режим (D7).
+
+    Метка `mode` содержит только имя режима: адрес демона наружу не выдаётся.
+    """
+
+    SANDBOX_DAEMON_REACHABLE.set(1 if reachable else 0)
+    for known in SANDBOX_DOCKER_MODES:
+        SANDBOX_DAEMON_INFO.labels(mode=known).set(1 if known == mode else 0)
+
+
+def record_worker_waiting_pool_saturated() -> None:
+    """Пул ожидания насыщен: ход остался в активном пуле (D8)."""
+
+    WORKER_WAITING_POOL_SATURATED.inc()
+
+
+def record_turn_wait(*, kind: str, seconds: float) -> None:
+    """Время ожидания решения человека: без содержимого переписки (D8)."""
+
+    WORKER_TURN_WAIT.labels(kind=kind).observe(seconds)
+
+
+def record_backup_success(*, duration: float, timestamp: float) -> None:
+    """Свежесть бэкапа и длительность операции (D13)."""
+
+    BACKUP_LAST_SUCCESS_TIMESTAMP.set(timestamp)
+    BACKUP_LAST_DURATION.set(duration)
+
+
+def record_restore_check_failure() -> None:
+    """Проверка восстановления не удалась (D13)."""
+
+    RESTORE_CHECK_FAILURES.inc()
+
+
+def record_restore_check_success(*, timestamp: float) -> None:
+    """Проверка восстановления прошла: обновляется её свежесть (D12)."""
+
+    RESTORE_CHECK_LAST_SUCCESS_TIMESTAMP.set(timestamp)
+
+
+def record_job_pickup_delay(*, queue: str, seconds: float) -> None:
+    """Задержка взятия задачи: от постановки в очередь до захвата воркером."""
+
+    WORKER_JOB_PICKUP_DELAY.labels(queue=queue).observe(seconds)
+
+
+def record_migrations_pending(count: int) -> None:
+    """Отставание схемы базы от ожидаемой ревизии миграций."""
+
+    DB_MIGRATIONS_PENDING.set(count)
 
 
 def render_metrics() -> tuple[bytes, str]:

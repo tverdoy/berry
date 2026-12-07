@@ -61,6 +61,7 @@ from app.office.events import (
 )
 from app.office.models import Approval
 from app.tools.contracts import ApprovalExpired, ToolCancelled
+from app.worker.pool import WAIT_KIND_ACCEPTANCE, WAIT_KIND_APPROVAL, waiting_slot
 
 # Решения человека по подтверждению.
 DECISION_APPROVE = "approve"
@@ -357,6 +358,14 @@ async def cancel_task_approvals(
     return cancelled
 
 
+def _wait_kind(kind: str) -> str:
+    """Вид ожидания для метрики: подтверждение тулза или приёмка задачи (D8)."""
+
+    if kind == APPROVAL_KIND_TASK_ACCEPTANCE:
+        return WAIT_KIND_ACCEPTANCE
+    return WAIT_KIND_APPROVAL
+
+
 async def wait_for_decision(
     *,
     approval_id: uuid.UUID,
@@ -369,74 +378,85 @@ async def wait_for_decision(
 
     Возвращает решённый запрос. Истечение срока поднимает `ApprovalExpired` — ход
     отказывает с кодом `approval_timeout`, отмена хода — `ToolCancelled`.
+
+    Пока ход ждёт решения, он не держит слот активного пула воркера: ход занимает слот
+    пула ожидания и возвращается в активный пул после решения (D8).
     """
 
     factory = session_factory or get_session_factory()
     settings = get_settings()
     interval = poll_seconds if poll_seconds is not None else settings.agent_approval_poll_seconds
     started = time.monotonic()
-    while True:
-        approval = await _load(factory, approval_id)
-        if approval.status in (APPROVAL_APPROVED, APPROVAL_DENIED):
-            record_approval(
-                kind=approval.kind, result=approval.status, wait_seconds=time.monotonic() - started
-            )
-            return approval
-        if approval.status == APPROVAL_EXPIRED:
-            record_approval(
-                kind=approval.kind, result=APPROVAL_EXPIRED, wait_seconds=time.monotonic() - started
-            )
-            raise ApprovalExpired("Срок ожидания подтверждения истёк")
-        if approval.status == APPROVAL_CANCELLED:
-            record_approval(
-                kind=approval.kind,
-                result=APPROVAL_CANCELLED,
-                wait_seconds=time.monotonic() - started,
-            )
-            raise ToolCancelled("Запрос подтверждения отменён")
-        now = datetime.now(UTC)
-        if now >= approval.expires_at:
-            expired = await _expire_in_own_transaction(
-                factory,
-                approval_id=approval_id,
-                workspace_id=workspace_id,
-                now=now,
-            )
-            if not expired:
-                # Решение или отмена приняты раньше истечения срока: возвращаем их, а не отказ.
-                decided = await _load(factory, approval_id)
-                if decided.status in (APPROVAL_APPROVED, APPROVAL_DENIED):
-                    record_approval(
-                        kind=decided.kind,
-                        result=decided.status,
-                        wait_seconds=time.monotonic() - started,
-                    )
-                    return decided
-                if decided.status == APPROVAL_CANCELLED:
-                    record_approval(
-                        kind=decided.kind,
-                        result=APPROVAL_CANCELLED,
-                        wait_seconds=time.monotonic() - started,
-                    )
-                    raise ToolCancelled("Запрос подтверждения отменён")
-            record_approval(
-                kind=approval.kind, result=APPROVAL_EXPIRED, wait_seconds=time.monotonic() - started
-            )
-            raise ApprovalExpired("Срок ожидания подтверждения истёк")
-        if await _turn_cancelled(factory, turn_id):
-            await _cancel_in_own_transaction(
-                factory,
-                approval_id=approval_id,
-                workspace_id=workspace_id,
-                now=now,
-            )
-            record_approval(
-                kind=approval.kind,
-                result=APPROVAL_CANCELLED,
-                wait_seconds=time.monotonic() - started,
-            )
-            raise ToolCancelled("Ход отменён во время ожидания подтверждения")
-        await asyncio.sleep(interval)
+    approval = await _load(factory, approval_id)
+    async with waiting_slot(turn_id=turn_id, kind=_wait_kind(approval.kind)):
+        while True:
+            if approval.status in (APPROVAL_APPROVED, APPROVAL_DENIED):
+                record_approval(
+                    kind=approval.kind,
+                    result=approval.status,
+                    wait_seconds=time.monotonic() - started,
+                )
+                return approval
+            if approval.status == APPROVAL_EXPIRED:
+                record_approval(
+                    kind=approval.kind,
+                    result=APPROVAL_EXPIRED,
+                    wait_seconds=time.monotonic() - started,
+                )
+                raise ApprovalExpired("Срок ожидания подтверждения истёк")
+            if approval.status == APPROVAL_CANCELLED:
+                record_approval(
+                    kind=approval.kind,
+                    result=APPROVAL_CANCELLED,
+                    wait_seconds=time.monotonic() - started,
+                )
+                raise ToolCancelled("Запрос подтверждения отменён")
+            now = datetime.now(UTC)
+            if now >= approval.expires_at:
+                expired = await _expire_in_own_transaction(
+                    factory,
+                    approval_id=approval_id,
+                    workspace_id=workspace_id,
+                    now=now,
+                )
+                if not expired:
+                    # Решение или отмена приняты раньше истечения срока: возвращаем их, а не отказ.
+                    decided = await _load(factory, approval_id)
+                    if decided.status in (APPROVAL_APPROVED, APPROVAL_DENIED):
+                        record_approval(
+                            kind=decided.kind,
+                            result=decided.status,
+                            wait_seconds=time.monotonic() - started,
+                        )
+                        return decided
+                    if decided.status == APPROVAL_CANCELLED:
+                        record_approval(
+                            kind=decided.kind,
+                            result=APPROVAL_CANCELLED,
+                            wait_seconds=time.monotonic() - started,
+                        )
+                        raise ToolCancelled("Запрос подтверждения отменён")
+                record_approval(
+                    kind=approval.kind,
+                    result=APPROVAL_EXPIRED,
+                    wait_seconds=time.monotonic() - started,
+                )
+                raise ApprovalExpired("Срок ожидания подтверждения истёк")
+            if await _turn_cancelled(factory, turn_id):
+                await _cancel_in_own_transaction(
+                    factory,
+                    approval_id=approval_id,
+                    workspace_id=workspace_id,
+                    now=now,
+                )
+                record_approval(
+                    kind=approval.kind,
+                    result=APPROVAL_CANCELLED,
+                    wait_seconds=time.monotonic() - started,
+                )
+                raise ToolCancelled("Ход отменён во время ожидания подтверждения")
+            await asyncio.sleep(interval)
+            approval = await _load(factory, approval_id)
 
 
 async def _load(factory: async_sessionmaker[AsyncSession], approval_id: uuid.UUID) -> Approval:

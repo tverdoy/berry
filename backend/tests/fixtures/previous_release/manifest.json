@@ -1,0 +1,16 @@
+{
+  "fixture_version": 1,
+  "schema_revision": "0011_approvals",
+  "file": "v0011_approvals.sql",
+  "description": "Состояние базы предыдущего релиза: пользователь, workspace, проект, задача, шаг и события журнала.",
+  "tables": [
+    "users",
+    "workspaces",
+    "memberships",
+    "projects",
+    "tasks",
+    "task_steps",
+    "events"
+  ],
+  "notes": "Фикстура применяется к базе, поднятой до ревизии schema_revision. Новые столбцы не требуются: в SQL перечислены только столбцы этой ревизии. Идентификаторы фиксированы: сверка данных после апгрейда сравнивает их и счётчики."
+}

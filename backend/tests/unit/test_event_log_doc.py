@@ -24,3 +24,13 @@ def test_event_log_doc_lists_every_registered_type() -> None:
 
     for definition in definitions:
         assert f"| `{definition.type}` |" in text, definition.type
+
+
+def test_event_log_doc_describes_new_schema_version() -> None:
+    """Версия 2 события запуска песочницы описана с полем режима (D3)."""
+
+    text = EVENT_LOG_DOC.read_text(encoding="utf-8")
+
+    assert "`sandbox.run_started` (v2)" in text
+    assert "`docker_mode`" in text
+    assert "не переписывается" in text

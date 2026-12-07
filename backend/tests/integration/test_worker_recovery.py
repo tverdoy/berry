@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
@@ -18,11 +19,14 @@ from app.agent.models import (
     AgentTurn,
 )
 from app.agent.turns import RUN_TURN_JOB, complete_turn, mark_running
+from app.core.config import get_settings
 from app.core.db import session_scope
 from app.events.models import Event
 from app.events.projections import catch_up, rebuild, workspace_activity_projection
 from app.events.publisher import publish
+from app.office.approvals import create_approval, wait_for_decision
 from app.office.contracts import (
+    APPROVAL_CANCELLED,
     ERROR_NO_HANDOFF,
     STEP_FAILED,
     STEP_QUEUED,
@@ -37,7 +41,7 @@ from app.office.events import (
 from app.office.events import (
     TASK_STEP_STATUS_CHANGED as EVENT_TASK_STEP_STATUS_CHANGED,
 )
-from app.office.models import Task, TaskStep
+from app.office.models import Approval, Task, TaskStep
 from app.office.recover import (
     RECOVER_INTERVAL_SECONDS,
     RECOVER_JOB,
@@ -46,8 +50,12 @@ from app.office.recover import (
 )
 from app.office.roles import ROLE_ANALYST
 from app.office.steps import STEP_REASON_TURN_STARTED
+from app.tools.contracts import TOOL_CALL_PENDING_APPROVAL, TOOL_KIND_BUILTIN, ToolCancelled
+from app.tools.models import AgentToolCall
 from app.worker import handlers as _handlers  # noqa: F401 - регистрация обработчиков
+from app.worker.handlers import cancel_lost_turn_calls
 from app.worker.models import STATUS_DONE, STATUS_FAILED, STATUS_RUNNING, Job
+from app.worker.pool import TurnPools
 from app.worker.queue import (
     AGENT_QUEUE,
     PERIODIC_JOBS,
@@ -62,6 +70,15 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tests.helpers import read_events
 
 PROJECTION = workspace_activity_projection
+
+
+def _make_pools(monkeypatch: pytest.MonkeyPatch, *, active: int = 1, waiting: int = 1) -> TurnPools:
+    """Реестр пулов с заданными лимитами: лимиты берутся из настроек."""
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "agent_max_concurrent_turns", active)
+    monkeypatch.setattr(settings, "agent_max_concurrent_waiting_turns", waiting)
+    return TurnPools()
 
 
 async def _publish_events(session: AsyncSession, workspace_id: uuid.UUID, count: int) -> None:
@@ -422,6 +439,107 @@ async def test_worker_run_turn_marks_step_running_and_closes_it(
     changed = await read_events(db_session, event_type=EVENT_TASK_STEP_STATUS_CHANGED)
     assert [event.payload["reason"] for event in changed] == [STEP_REASON_TURN_STARTED]
     assert len(await read_events(db_session, event_type=EVENT_TASK_STEP_FINISHED)) == 1
+
+
+async def _wait_until(condition: Callable[[], bool], *, limit: float = 5.0) -> None:
+    """Ждёт выполнения условия: опрос состояния, а не фиксированная пауза."""
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + limit
+    while not condition():
+        if loop.time() > deadline:
+            raise AssertionError("условие не выполнилось за отведённое время")
+        await asyncio.sleep(0.02)
+
+
+async def test_lost_executor_during_wait_cancels_approval_and_frees_slot(
+    db_session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Исполнитель потерян во время ожидания: подтверждение отменено, слот освобождён (D8, D17).
+
+    Ход ждал подтверждения человека, когда задача хода отказала: ожидающее подтверждение
+    отменяется, ход отказывает с кодом потери исполнителя, а слот пула ожидания
+    освобождается.
+    """
+
+    pools = _make_pools(monkeypatch, active=1, waiting=1)
+    monkeypatch.setattr("app.worker.pool._pools", pools)
+    _, step, turn, _ = await _step_graph(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        step_status=STEP_RUNNING,
+        turn_status=TURN_QUEUED,
+        job_status=STATUS_FAILED,
+    )
+    assert turn is not None
+    assert step.session_id is not None
+
+    call = AgentToolCall(
+        session_id=step.session_id,
+        turn_id=turn.id,
+        seq=1,
+        iteration=1,
+        position=1,
+        name="shell_exec",
+        kind=TOOL_KIND_BUILTIN,
+        arguments={"command": "ls"},
+        status=TOOL_CALL_PENDING_APPROVAL,
+    )
+    db_session.add(call)
+    await db_session.flush()
+    approval = await create_approval(
+        db_session,
+        workspace_id=workspace_id,
+        session_id=step.session_id,
+        turn_id=turn.id,
+        tool_call_id=call.id,
+        tool_name="shell_exec",
+        timeout_seconds=60,
+    )
+    await db_session.commit()
+
+    slot = await pools.try_reserve_active()
+    assert slot is not None
+    pools.bind(slot, turn.id)
+
+    waiter = asyncio.create_task(
+        wait_for_decision(
+            approval_id=approval.id,
+            turn_id=turn.id,
+            workspace_id=workspace_id,
+            session_factory=session_factory,
+            poll_seconds=0.05,
+        )
+    )
+    await _wait_until(lambda: pools.waiting_count == 1)
+
+    # Исполнитель потерян: задача хода отказала, ждать решения больше некому.
+    await cancel_lost_turn_calls(db_session, now=datetime.now(UTC))
+    await db_session.commit()
+    stored_approval = await db_session.get(Approval, approval.id, populate_existing=True)
+    assert stored_approval is not None
+    assert stored_approval.status == APPROVAL_CANCELLED
+
+    # Восстановление отказывает ход с кодом потери исполнителя и закрывает шаг.
+    recovered = await recover_steps(db_session)
+    await db_session.commit()
+    assert recovered == 1
+    lost_turn = await db_session.get(AgentTurn, turn.id, populate_existing=True)
+    assert lost_turn is not None
+    assert lost_turn.error_code == TURN_EXECUTOR_LOST_CODE
+
+    # Ожидание прерывается, слот пула ожидания освобождается.
+    with pytest.raises(ToolCancelled):
+        await asyncio.wait_for(waiter, timeout=10)
+    assert pools.waiting_count == 0
+    pools.release(slot)
+    assert pools.active_count == 0
 
 
 def test_office_recover_is_periodic_and_registered() -> None:

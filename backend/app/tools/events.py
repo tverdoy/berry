@@ -74,6 +74,16 @@ class SandboxRunStartedPayload(BaseModel):
     branch: str | None = None
 
 
+class SandboxRunStartedPayloadV2(SandboxRunStartedPayload):
+    """Версия 2: к запуску песочницы добавлен режим демона (D3).
+
+    Версия 1 остаётся зарегистрированной: события, опубликованные до Phase 8,
+    читаются как записанные, а история журнала не переписывается.
+    """
+
+    docker_mode: str
+
+
 class SandboxRunStoppedPayload(BaseModel):
     entity_type: str = "sandbox_run"
     entity_id: str
@@ -204,6 +214,12 @@ DEFINITIONS: tuple[EventDefinition, ...] = (
         type=SANDBOX_RUN_STARTED,
         payload_model=SandboxRunStartedPayload,
         description="Запуск песочницы хода",
+    ),
+    EventDefinition(
+        type=SANDBOX_RUN_STARTED,
+        payload_model=SandboxRunStartedPayloadV2,
+        schema_version=2,
+        description="Запуск песочницы хода с режимом демона",
     ),
     EventDefinition(
         type=SANDBOX_RUN_STOPPED,

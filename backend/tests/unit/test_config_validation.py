@@ -27,6 +27,9 @@ def test_production_requires_secure_session_cookie() -> None:
         session_cookie_secure=False,
         database_url=CUSTOM_DATABASE_URL,
         master_key=MASTER_KEY,
+        sandbox_docker_mode="rootless",
+        sandbox_uid=1000,
+        sandbox_gid=1000,
     )
 
     with pytest.raises(ConfigurationError, match="BERRY_SESSION_COOKIE_SECURE"):
@@ -39,6 +42,9 @@ def test_production_rejects_default_database_credentials() -> None:
         session_cookie_secure=True,
         database_url=DEFAULT_DATABASE_URL,
         master_key=MASTER_KEY,
+        sandbox_docker_mode="rootless",
+        sandbox_uid=1000,
+        sandbox_gid=1000,
     )
 
     with pytest.raises(ConfigurationError, match="BERRY_DATABASE_URL"):
@@ -52,6 +58,9 @@ def test_production_requires_master_key() -> None:
         session_cookie_secure=True,
         database_url=CUSTOM_DATABASE_URL,
         master_key=None,
+        sandbox_docker_mode="rootless",
+        sandbox_uid=1000,
+        sandbox_gid=1000,
     )
 
     with pytest.raises(ConfigurationError, match="BERRY_MASTER_KEY"):
@@ -66,6 +75,7 @@ def test_production_with_secure_settings_is_allowed() -> None:
         master_key=MASTER_KEY,
         sandbox_uid=1000,
         sandbox_gid=1000,
+        sandbox_docker_mode="rootless",
     )
 
     validate_settings(settings)
@@ -174,6 +184,9 @@ def test_production_rejects_local_repositories() -> None:
         database_url=CUSTOM_DATABASE_URL,
         master_key=MASTER_KEY,
         git_allow_local_repos=True,
+        sandbox_docker_mode="rootless",
+        sandbox_uid=1000,
+        sandbox_gid=1000,
     )
 
     with pytest.raises(ConfigurationError, match="BERRY_GIT_ALLOW_LOCAL_REPOS"):
@@ -191,6 +204,9 @@ def test_production_rejects_private_provider_urls() -> None:
         database_url=CUSTOM_DATABASE_URL,
         master_key=MASTER_KEY,
         agent_allow_private_provider_urls=True,
+        sandbox_docker_mode="rootless",
+        sandbox_uid=1000,
+        sandbox_gid=1000,
     )
 
     with pytest.raises(ConfigurationError, match="BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS"):
@@ -247,6 +263,7 @@ def test_production_allows_explicit_non_root_sandbox_identity() -> None:
         master_key=MASTER_KEY,
         sandbox_uid=1000,
         sandbox_gid=1000,
+        sandbox_docker_mode="rootless",
     )
 
     validate_settings(settings)
@@ -295,3 +312,125 @@ def test_phase_three_settings_out_of_range_are_rejected(
 ) -> None:
     with pytest.raises(ValidationError):
         Settings(**overrides)  # type: ignore[arg-type]
+
+
+def test_sandbox_docker_mode_defaults_match_design() -> None:
+    """Режим демона песочницы по умолчанию — корневой сокет хоста (D2)."""
+
+    settings = Settings()
+
+    assert settings.sandbox_docker_mode == "local_rootful"
+    assert settings.sandbox_docker_host is None
+    assert settings.sandbox_docker_cert_path is None
+
+
+def test_unknown_sandbox_docker_mode_is_rejected() -> None:
+    """Режим вне перечня — отказ конфигурации с перечнем допустимых значений (D2)."""
+
+    settings = Settings(environment="development", sandbox_docker_mode="dockerd")
+
+    with pytest.raises(ConfigurationError, match="BERRY_SANDBOX_DOCKER_MODE"):
+        validate_settings(settings)
+
+
+def test_unknown_sandbox_docker_mode_lists_allowed_values() -> None:
+    """В тексте отказа перечислены допустимые режимы (D2)."""
+
+    settings = Settings(environment="development", sandbox_docker_mode="dockerd")
+
+    with pytest.raises(ConfigurationError, match="rootless"):
+        validate_settings(settings)
+
+
+def test_production_rejects_local_rootful_mode() -> None:
+    """Корневой сокет хоста в production запрещён (D4)."""
+
+    settings = Settings(
+        environment="production",
+        session_cookie_secure=True,
+        database_url=CUSTOM_DATABASE_URL,
+        master_key=MASTER_KEY,
+        sandbox_uid=1000,
+        sandbox_gid=1000,
+        sandbox_docker_mode="local_rootful",
+    )
+
+    with pytest.raises(ConfigurationError, match="local_rootful не допускается в production"):
+        validate_settings(settings)
+
+
+def test_production_rejects_proxy_mode() -> None:
+    """Режим прокси допустим только в разработке (D4)."""
+
+    settings = Settings(
+        environment="production",
+        session_cookie_secure=True,
+        database_url=CUSTOM_DATABASE_URL,
+        master_key=MASTER_KEY,
+        sandbox_uid=1000,
+        sandbox_gid=1000,
+        sandbox_docker_mode="proxy",
+    )
+
+    with pytest.raises(ConfigurationError, match="proxy не допускается в production"):
+        validate_settings(settings)
+
+
+@pytest.mark.parametrize("mode", ["rootless", "remote"])
+def test_production_allows_rootless_and_remote_modes(mode: str) -> None:
+    """В production разрешены только rootless и remote (D4)."""
+
+    settings = Settings(
+        environment="production",
+        session_cookie_secure=True,
+        database_url=CUSTOM_DATABASE_URL,
+        master_key=MASTER_KEY,
+        sandbox_uid=1000,
+        sandbox_gid=1000,
+        sandbox_docker_mode=mode,
+    )
+
+    validate_settings(settings)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"sandbox_uid": 0, "sandbox_gid": 1000},
+        {"sandbox_uid": 1000, "sandbox_gid": 0},
+    ],
+)
+def test_rootless_mode_rejects_root_agent_identity(overrides: dict[str, int]) -> None:
+    """В режиме rootless код агента в песочнице не должен работать от root (D5)."""
+
+    settings = Settings(
+        environment="development",
+        sandbox_docker_mode="rootless",
+        **overrides,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(ConfigurationError, match="не должны быть 0 в режиме rootless"):
+        validate_settings(settings)
+
+
+def test_rootless_mode_requires_explicit_agent_identity() -> None:
+    """Без явных uid и gid действует запасной владелец каталога песочниц (D5)."""
+
+    settings = Settings(environment="development", sandbox_docker_mode="rootless")
+
+    with pytest.raises(ConfigurationError, match="обязательны в режиме rootless"):
+        validate_settings(settings)
+
+
+@pytest.mark.parametrize("mode", ["local_rootful", "remote", "proxy"])
+def test_root_agent_identity_is_allowed_outside_rootless_mode(mode: str) -> None:
+    """Запрет uid 0 относится к профилю rootless, а не к остальным режимам (D5)."""
+
+    settings = Settings(
+        environment="development",
+        sandbox_docker_mode=mode,
+        sandbox_uid=0,
+        sandbox_gid=0,
+    )
+
+    validate_settings(settings)

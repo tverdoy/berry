@@ -4,6 +4,12 @@ on:
   pull_request:
   push:
     branches: [trunk]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Подготовка релиза: проверка пути обновления обязательна"
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -271,4 +277,293 @@ jobs:
           cat /tmp/fake-provider.log
           cat /tmp/fake-git-host.log
           cat /tmp/fake-mcp.log
+
+  upgrade-path:
+    name: "Upgrade: путь с предыдущего релиза"
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: berry
+          POSTGRES_PASSWORD: berry
+          POSTGRES_DB: berry_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      BERRY_ENVIRONMENT: test
+      BERRY_LOG_LEVEL: WARNING
+      BERRY_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_test
+      BERRY_TEST_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_test
+      # Подготовка релиза: проверка пути обновления обязательна (D13, D16).
+      RELEASE: ${{ inputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Установить uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Установить зависимости
+        run: uv sync --frozen --dev
+        working-directory: backend
+      - name: "[previous-tag] Найти предыдущий тег релиза"
+        id: previous
+        run: |
+          previous=""
+          head_tags=" $(git tag --points-at HEAD) "
+          for tag in $(git tag --list --sort=-v:refname); do
+            if [ -n "$previous" ]; then
+              continue
+            fi
+            if ! git merge-base --is-ancestor "$tag" HEAD; then
+              continue
+            fi
+            case "$head_tags" in
+              *" $tag "*) continue ;;
+            esac
+            previous="$tag"
+          done
+          echo "tag=$previous" >> "$GITHUB_OUTPUT"
+          if [ -z "$previous" ]; then
+            echo "Предыдущий тег релиза не найден"
+          else
+            echo "Предыдущий тег релиза: $previous"
+          fi
+      - name: "[skip] Пропуск проверки без предыдущего тега"
+        if: steps.previous.outputs.tag == '' && env.RELEASE != 'true'
+        run: |
+          echo "Пропуск: предыдущий тег релиза не найден, путь обновления не проверяется"
+      - name: "[release-required] Обязательная проверка при подготовке релиза"
+        if: steps.previous.outputs.tag == '' && env.RELEASE == 'true'
+        run: |
+          echo "::error::Предыдущий тег релиза не найден: при подготовке релиза путь обновления проверяется обязательно"
+          exit 1
+      - name: "[previous-state] Собрать состояние предыдущего релиза"
+        if: steps.previous.outputs.tag != ''
+        run: |
+          git worktree add ../previous-release "${{ steps.previous.outputs.tag }}"
+          cd ../previous-release/backend
+          uv sync --frozen --dev
+          uv run alembic upgrade head
+        working-directory: backend
+      - name: "[upgrade-path] Проверить путь обновления"
+        if: steps.previous.outputs.tag != ''
+        run: |
+          set -o pipefail
+          args="upgrade-path"
+          if [ "$RELEASE" = "true" ]; then
+            args="$args --require-e2e"
+          fi
+          uv run python scripts/upgrade_check.py $args | tee upgrade-path.log
+        working-directory: backend
+      - name: "[report] Сохранить отчёт проверки"
+        if: always() && steps.previous.outputs.tag != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: upgrade-path-report
+          path: backend/upgrade-path.log
+
+  load-test:
+    name: "Load: нагрузочный тест"
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: berry
+          POSTGRES_PASSWORD: berry
+          POSTGRES_DB: berry_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      BERRY_ENVIRONMENT: test
+      BERRY_LOG_LEVEL: WARNING
+      BERRY_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_test
+      BERRY_TEST_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_test
+      # Пороги прогона: разгон 2 минуты и прогон 10 минут (D15).
+      WARMUP_SECONDS: "120"
+      DURATION_SECONDS: "600"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Установить uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Установить зависимости
+        run: uv sync --frozen --dev
+        working-directory: backend
+      - name: Применить миграции
+        run: uv run alembic upgrade head
+        working-directory: backend
+      - name: Сгенерировать мастер-ключ
+        run: echo "BERRY_MASTER_KEY=$(uv run python -c 'import os; print(os.urandom(32).hex())')" >> "$GITHUB_ENV"
+        working-directory: backend
+      - name: Нагрузочный тест
+        run: |
+          set -o pipefail
+          uv run python scripts/load_test.py --profile both --warmup-seconds "$WARMUP_SECONDS" --duration-seconds "$DURATION_SECONDS" | tee load-test.log
+        working-directory: backend
+      - name: Сохранить отчёт нагрузки
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: load-test-report
+          path: backend/load-test.log
+
+  backup-restore:
+    name: "Backup: бэкап и проверенное восстановление"
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: berry
+          POSTGRES_PASSWORD: berry
+          POSTGRES_DB: berry_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      BERRY_ENVIRONMENT: test
+      BERRY_LOG_LEVEL: WARNING
+      BERRY_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_test
+      BERRY_TEST_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Установить uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Установить зависимости
+        run: uv sync --frozen --dev
+        working-directory: backend
+      - name: Установить клиент Postgres
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-16 || sudo apt-get install -y postgresql-client
+      - name: Сгенерировать мастер-ключ
+        run: echo "BERRY_MASTER_KEY=$(uv run python -c 'import os; print(os.urandom(32).hex())')" >> "$GITHUB_ENV"
+        working-directory: backend
+      - name: Применить миграции
+        run: uv run alembic upgrade head
+        working-directory: backend
+      - name: Подготовить состояние базы
+        run: |
+          uv run python - <<'PY'
+          import asyncio
+
+          from app.core.db import session_scope
+          from app.identity.bootstrap import bootstrap
+
+
+          async def main() -> None:
+              async with session_scope() as session:
+                  await bootstrap(
+                      session,
+                      username="owner",
+                      password="correct-horse-battery",
+                      workspace_name="Основной workspace",
+                  )
+
+
+          asyncio.run(main())
+          PY
+        working-directory: backend
+      - name: Снять бэкап
+        run: |
+          set -o pipefail
+          uv run python scripts/backup_restore.py backup --output /tmp/berry-backup/berry.dump | tee backup.log
+        working-directory: backend
+      - name: Восстановить дамп и сверить данные
+        run: |
+          set -o pipefail
+          uv run python scripts/backup_restore.py restore --backup /tmp/berry-backup/berry.dump --source-database-url "$BERRY_DATABASE_URL" --target-database-url postgresql+asyncpg://berry:berry@localhost:5432/berry_restore | tee restore.log
+        working-directory: backend
+      - name: Integration-тесты бэкапа и восстановления
+        run: uv run pytest tests/integration/test_backup_restore.py -q
+        working-directory: backend
+      - name: Сохранить отчёт бэкапа
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backup-restore-report
+          path: |
+            backend/backup.log
+            backend/restore.log
+
+  install-clean-server:
+    name: "Install: установка на чистом сервере"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Установить uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Установить зависимости backend
+        run: uv sync --frozen --dev
+        working-directory: backend
+      - name: Подготовить окружение установки
+        run: |
+          echo "BERRY_MASTER_KEY=$(cd backend && uv run python -c 'import os; print(os.urandom(32).hex())')" > .env
+          cat >> .env <<'ENV'
+          BERRY_ENVIRONMENT=development
+          BERRY_LOG_FORMAT=json
+          BERRY_LOG_LEVEL=INFO
+          BERRY_DATABASE_URL=postgresql+asyncpg://berry:berry@localhost:5433/berry
+          ENV
+          cat .env
+      - name: Поднять стек compose
+        run: make up
+      - name: Состояние сервисов
+        run: make ps
+      - name: Дождаться readiness
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://localhost:8000/health/ready > /dev/null; then
+              echo "API готов"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "API не ответил readiness"
+          docker compose -f deploy/compose.yaml logs api
+          exit 1
+      - name: Bootstrap первого пользователя
+        run: |
+          curl -fsS -X POST http://localhost:8000/api/auth/bootstrap -H 'Content-Type: application/json' -d '{"username":"owner","password":"correct-horse-battery","workspace_name":"Основной workspace"}'
+      - name: Проверить установку
+        run: |
+          set -o pipefail
+          cd backend && uv run python scripts/verify_install.py --database-url postgresql+asyncpg://berry:berry@localhost:5433/berry --api-url http://localhost:8000 --username owner --password-stdin <<< "correct-horse-battery" | tee verify-install.log
+      - name: Сохранить отчёт проверки установки
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: install-clean-server-report
+          path: backend/verify-install.log
 

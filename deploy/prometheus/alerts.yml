@@ -1,0 +1,86 @@
+# Правила алертов berry (D19).
+#
+# Каждое правило ссылается на метрику, которую приложение экспортирует: сверка
+# правил с метриками проверяется тестом backend/tests/unit/test_alert_rules.py.
+# Правило с неизвестной метрикой молчит вечно, поэтому такая ссылка — падение теста.
+groups:
+  - name: berry.hardening
+    rules:
+      - alert: SandboxDaemonUnavailable
+        expr: sandbox_daemon_reachable == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Демон песочницы недоступен"
+          description: >-
+            Воркер не может запускать контейнеры песочницы: тулзы песочницы отвечают
+            кодом sandbox_unavailable. Проверьте демон и режим доступа к нему.
+
+      - alert: WorkerWaitingPoolSaturated
+        expr: increase(worker_waiting_pool_saturated_total[15m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Пул ожидания ходов насыщен"
+          description: >-
+            Ходы, ожидающие решения человека, не поместились в пул ожидания и остались
+            в активном пуле. Поднимите BERRY_AGENT_MAX_CONCURRENT_WAITING_TURNS или
+            разберитесь с очередью подтверждений.
+
+      - alert: WorkerJobPickupDelayed
+        expr: >-
+          histogram_quantile(0.95, sum by (le) (rate(worker_job_pickup_delay_seconds_bucket[10m]))) > 60
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Задержка взятия задачи выше нормы"
+          description: >-
+            95-й перцентиль задержки взятия задачи воркером выше 60 секунд: очередь
+            растёт быстрее, чем воркер её разбирает.
+
+      - alert: ApiErrorRatioHigh
+        expr: >-
+          sum(rate(http_errors_total[5m])) / clamp_min(sum(rate(http_requests_total[5m])), 0.001) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Доля ошибок API выше 5%"
+          description: >-
+            Доля ответов 5xx среди всех запросов API выше 5% за последние 10 минут.
+
+      - alert: DatabaseMigrationsBehind
+        expr: db_migrations_pending > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Схема базы отстаёт от кода"
+          description: >-
+            Применены не все миграции Alembic: приложение работает со схемой, отстающей
+            от ожидаемой. Примените миграции (make migrate).
+
+      - alert: BackupStale
+        expr: time() - backup_last_success_timestamp_seconds > 86400 and backup_last_success_timestamp_seconds > 0
+        for: 1h
+        labels:
+          severity: critical
+        annotations:
+          summary: "Бэкап устарел"
+          description: >-
+            Последний успешный бэкап старше суток. Проверьте регламент бэкапа и
+            доступность носителя.
+
+      - alert: RestoreCheckFailed
+        expr: increase(restore_check_failures_total[1h]) > 0
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Проверка восстановления не удалась"
+          description: >-
+            Регулярная проверка восстановления из бэкапа в чистую базу не удалась:
+            бэкап не восстанавливается или расходится с эталоном.
