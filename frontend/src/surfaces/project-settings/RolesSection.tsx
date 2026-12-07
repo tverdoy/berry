@@ -43,12 +43,16 @@ export function RolesSection({ workspaceId, projectId, canRead, canManage }: Rol
     try {
       const catalog = await listProjectRoles(projectId);
       const loaded = new Map<string, RoleAssignment>();
-      await Promise.all(
-        catalog.map(async (role) => {
-          const assignment = await getRoleAssignment(projectId, role.role_key);
-          loaded.set(role.role_key, assignment);
-        }),
-      );
+      // Своя цепочка роли читается по праву provider.manage: без него достаточно
+      // каталога — в нём уже есть эффективная цепочка роли и её область.
+      if (canManage) {
+        await Promise.all(
+          catalog.map(async (role) => {
+            const assignment = await getRoleAssignment(projectId, role.role_key);
+            loaded.set(role.role_key, assignment);
+          }),
+        );
+      }
       setRoles(catalog);
       setAssignments(loaded);
       setError(null);
@@ -58,7 +62,7 @@ export function RolesSection({ workspaceId, projectId, canRead, canManage }: Rol
     } finally {
       setLoading(false);
     }
-  }, [projectId, canRead]);
+  }, [projectId, canRead, canManage]);
 
   useEffect(() => {
     void reload();
@@ -200,6 +204,8 @@ export function RolesSection({ workspaceId, projectId, canRead, canManage }: Rol
                 error={null}
                 onSave={(modelIds) => save(role.role_key, modelIds)}
               />
+            ) : !canManage ? (
+              <span className="page__subtitle">только чтение</span>
             ) : null}
           </Card>
         );

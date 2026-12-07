@@ -23,6 +23,7 @@ import { TASK_STATUS_VARIANTS, roleLabel } from './labels';
 import { useTaskArtifacts } from './use-task-artifacts';
 import { useTaskCard } from './use-task-card';
 import { useTaskStream } from './use-task-stream';
+import { useSurfaceParams } from '../surface-params';
 import './task.css';
 
 /**
@@ -38,9 +39,11 @@ import './task.css';
  */
 export function TaskSurface() {
   const params = useParams<{ workspaceId: string; projectId: string; taskId: string }>();
+  const surfaceParams = useSurfaceParams();
   const workspaceId = params.workspaceId ?? '';
   const projectId = params.projectId ?? '';
-  const taskId = params.taskId ?? '';
+  // Маршрут оболочки — сплат: вложенный идентификатор задачи приходит из реестра.
+  const taskId = params.taskId || surfaceParams.taskId || '';
   const role = useWorkspaceRole(workspaceId);
 
   const canRead = canReadTasks(role);

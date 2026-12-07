@@ -7,6 +7,7 @@ import { canReadArtifacts } from '../../app/permissions';
 import { useResource } from '../../app/use-resource';
 import { useWorkspaceRole } from '../../app/use-workspace-role';
 import { Badge, Card } from '../../design/components';
+import { useSurfaceParams } from '../surface-params';
 import { SurfaceEmpty, SurfaceError, SurfaceForbidden, SurfaceLoading } from '../surface-state';
 import { toArtifactView, toDiffMetadata } from './artifact-view';
 import './artifacts.css';
@@ -30,17 +31,18 @@ const ARTIFACT_KIND_LABELS: Record<string, string> = {
 };
 
 export function ArtifactSurface() {
-  const {
-    workspaceId = '',
-    projectId = '',
-    taskId = '',
-    artifactId = '',
-  } = useParams<{
+  const params = useParams<{
     workspaceId: string;
     projectId: string;
     taskId: string;
     artifactId: string;
   }>();
+  // Маршрут оболочки — сплат: вложенные идентификаторы приходят из реестра.
+  const surfaceParams = useSurfaceParams();
+  const workspaceId = params.workspaceId ?? '';
+  const projectId = params.projectId ?? '';
+  const taskId = params.taskId || surfaceParams.taskId || '';
+  const artifactId = params.artifactId || surfaceParams.artifactId || '';
   const role = useWorkspaceRole(workspaceId);
   const canRead = canReadArtifacts(role);
 

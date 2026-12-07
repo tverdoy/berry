@@ -4,6 +4,7 @@ import { Alert } from '../design/components';
 import { BoardSurface } from './board/BoardSurface';
 import { ProjectToolsPage } from './project-tools/ProjectToolsPage';
 import { matchSurfacePath } from './registry';
+import { SurfaceParamsContext } from './surface-params';
 import { SurfaceEmpty } from './surface-state';
 
 /**
@@ -46,7 +47,13 @@ export function SurfaceRouter() {
     return <UnavailableSurface title={match.definition.title} />;
   }
 
-  return <Component key={shellPath} />;
+  // Параметры адреса (taskId, artifactId) разбирает реестр: маршрут оболочки — сплат,
+  // поэтому React Router вложенные параметры не наполняет.
+  return (
+    <SurfaceParamsContext.Provider value={match.params}>
+      <Component key={shellPath} />
+    </SurfaceParamsContext.Provider>
+  );
 }
 
 /**
