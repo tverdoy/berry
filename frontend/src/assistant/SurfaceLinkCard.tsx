@@ -11,6 +11,9 @@ const SURFACE_LABELS: Record<SurfaceKind, string> = {
   questions: 'Открыть очередь вопросов',
   approvals: 'Открыть очередь подтверждений',
   settings: 'Открыть настройки проекта',
+  coo: 'Открыть метрики и находки',
+  improvements: 'Открыть предложения улучшения',
+  improvement: 'Открыть предложение улучшения',
 };
 
 /**

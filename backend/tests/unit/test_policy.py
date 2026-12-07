@@ -311,8 +311,8 @@ def test_only_owner_deletes_workspace() -> None:
 
 
 # Phase 8 (4.1): фаза не заводит новых ролей и прав. Перечень зафиксирован
-# по состоянию до Phase 8: расхождение означает, что доступ расширен без правки
-# требований, и сборка должна это показать.
+# по состоянию после Phase 7 (до Phase 8): расхождение означает, что доступ расширен
+# без правки требований, и сборка должна это показать.
 PHASE_EIGHT_ROLES: frozenset[str] = frozenset({"owner", "admin", "member", "viewer"})
 PHASE_EIGHT_ACTIONS: frozenset[str] = frozenset(
     {
@@ -351,6 +351,16 @@ PHASE_EIGHT_ACTIONS: frozenset[str] = frozenset(
         "artifact.read",
         "notification.read",
         "notification.write",
+        # Phase 5: движок workflow.
+        "workflow.read",
+        "workflow.write",
+        # Phase 6: реестр поверхностей интерфейса.
+        "surface.read",
+        # Phase 7: метрики и находки COO, предложения улучшения.
+        "coo.read",
+        "coo.run",
+        "imp.read",
+        "imp.triage",
     }
 )
 

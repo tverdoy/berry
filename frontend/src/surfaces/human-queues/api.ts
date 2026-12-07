@@ -106,6 +106,9 @@ export function normalizeApprovals(raw: unknown): ApprovalQueueItem[] {
       turn_id: asString(item['turn_id']) ?? '',
       tool_call_id: asString(item['tool_call_id']),
       arguments: (item['arguments'] ?? null) as Record<string, unknown> | string | null,
+      // Версия плана и прогон есть только у подтверждения вида plan_change (D7).
+      plan_version_id: asString(item['plan_version_id']),
+      run_id: asString(item['run_id']),
     }))
     .filter((item) => item.id !== '');
 }

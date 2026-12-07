@@ -21,9 +21,9 @@ PUBLIC_PATHS = frozenset(
 )
 
 
-# Phase 8 (4.1, 4.2): набор маршрутов API не расширен. Операции обслуживания
-# (бэкап, восстановление, обновление) выполняет оператор через CLI и контейнеры,
-# сетевого интерфейса для них нет.
+# Phase 8 (4.1, 4.2): набор маршрутов API не расширен. Перечень зафиксирован по
+# состоянию после Phase 7 (до Phase 8). Операции обслуживания (бэкап, восстановление,
+# обновление) выполняет оператор через CLI и контейнеры, сетевого интерфейса для них нет.
 PHASE_EIGHT_API_PATHS: tuple[str, ...] = (
     "/api/approvals",
     "/api/approvals/{approval_id}/decide",
@@ -40,20 +40,34 @@ PHASE_EIGHT_API_PATHS: tuple[str, ...] = (
     "/api/events",
     "/api/events/entities/{entity_type}/{entity_id}",
     "/api/events/stream",
+    "/api/improvements",
+    "/api/improvements/{imp_id}",
+    "/api/improvements/{imp_id}/convert",
+    "/api/improvements/{imp_id}/decision",
     "/api/notifications",
     "/api/notifications/read-all",
     "/api/notifications/unread-count",
     "/api/notifications/{notification_id}/read",
+    "/api/projects/{project_id}/coo/analysis",
+    "/api/projects/{project_id}/coo/findings",
+    "/api/projects/{project_id}/coo/metrics",
     "/api/projects/{project_id}/questions",
     "/api/projects/{project_id}/roles",
     "/api/projects/{project_id}/roles/{role_key}/assignment",
+    "/api/projects/{project_id}/surfaces",
     "/api/projects/{project_id}/tasks",
     "/api/questions/{question_id}/answer",
     "/api/tasks/{task_id}",
     "/api/tasks/{task_id}/artifacts",
     "/api/tasks/{task_id}/cancel",
     "/api/tasks/{task_id}/comments",
+    "/api/tasks/{task_id}/improvements",
     "/api/tasks/{task_id}/steps",
+    "/api/tasks/{task_id}/workflow",
+    "/api/tasks/{task_id}/workflow/budget",
+    "/api/tasks/{task_id}/workflow/restart",
+    "/api/tasks/{task_id}/workflow/run",
+    "/api/tasks/{task_id}/workflow/versions",
     "/api/tokens",
     "/api/tokens/{token_id}",
     "/api/workspaces",
@@ -89,6 +103,7 @@ PHASE_EIGHT_API_PATHS: tuple[str, ...] = (
     "/api/workspaces/{workspace_id}/providers/{provider_id}/check",
     "/api/workspaces/{workspace_id}/providers/{provider_id}/models",
     "/api/workspaces/{workspace_id}/providers/{provider_id}/models/{model_pk}",
+    "/api/workspaces/{workspace_id}/queues",
     "/api/workspaces/{workspace_id}/sessions",
     "/api/workspaces/{workspace_id}/sessions/{session_id}",
     "/health/live",

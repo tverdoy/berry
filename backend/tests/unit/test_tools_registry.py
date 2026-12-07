@@ -19,7 +19,7 @@ from app.office.roles import (
     ROLE_DEVELOPER,
     ROLE_TEAM_LEAD,
     ROLE_TESTER,
-    get_role
+    get_role,
 )
 from app.tools.contracts import (
     TOOL_KIND_MCP,
