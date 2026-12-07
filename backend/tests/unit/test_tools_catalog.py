@@ -51,6 +51,7 @@ EXPECTED_TOOLS = (
     "artifact_list",
     "open_surface",
     "workflow_plan",
+    "imp_create",
 )
 
 # Тулзы офиса: задачи, handoff, вопросы, приёмка, артефакты и поверхности (D7).
@@ -64,6 +65,9 @@ OFFICE_TOOLS = (
     "artifact_list",
     "open_surface",
 )
+
+# Тулз слоя COO: предложение улучшения по находкам анализа (D13).
+COO_TOOLS = ("imp_create",)
 
 # Тулзы, которые человек подтверждает всегда (D3).
 MANDATORY_APPROVAL_TOOLS = ("shell_exec", "git_push", "git_open_pr")
@@ -91,6 +95,7 @@ REQUIRED_ARGUMENTS = {
     "artifact_list": (),
     "open_surface": ("surface",),
     "workflow_plan": ("plan",),
+    "imp_create": ("title", "summary", "problem", "finding_ids"),
 }
 
 # Значения по умолчанию из таблицы аргументов design.md (D3).
@@ -325,6 +330,52 @@ def test_planning_tool_takes_plan_and_summary() -> None:
     assert properties["plan"]["type"] == "object"
     assert set(properties["plan"]["properties"]) == {"start", "nodes", "edges", "limits"}
     assert properties["summary"]["type"] == "string"
+
+
+def test_coo_tool_is_in_catalog() -> None:
+    """Каталог содержит тулз создания предложения улучшения (D13)."""
+
+    names = {spec.name for spec in BUILTIN_SPECS}
+    for name in COO_TOOLS:
+        assert name in names, name
+
+
+def test_coo_tool_default_mode_is_allowed() -> None:
+    """Режим по умолчанию тулза COO — allowed: решение принимает человек (D13)."""
+
+    for name in COO_TOOLS:
+        assert _spec(name).default_mode == TOOL_MODE_ALLOWED, name
+
+
+def test_coo_tool_does_not_require_sandbox() -> None:
+    """Тулз COO работает с состоянием проекта: песочница ему не нужна (D13)."""
+
+    for name in COO_TOOLS:
+        assert _spec(name).requires_sandbox is False, name
+
+
+def test_coo_tool_is_builtin_without_mandatory_approval() -> None:
+    """Тулз COO — встроенный и без обязательного подтверждения (D13)."""
+
+    for name in COO_TOOLS:
+        spec = _spec(name)
+        assert spec.kind == TOOL_KIND_BUILTIN, name
+        assert spec.approval_mandatory is False, name
+
+
+def test_coo_tool_takes_only_formulation_and_finding_ids() -> None:
+    """Тулз COO принимает формулировку и идентификаторы находок, не числа (D13)."""
+
+    for name in COO_TOOLS:
+        spec = _spec(name)
+        assert spec.parameters.get("additionalProperties") is False, name
+        assert set(spec.parameters.get("properties", {})) == {
+            "title",
+            "summary",
+            "problem",
+            "finding_ids",
+        }, name
+        assert spec.description.strip(), name
 
 
 async def test_project_policy_disables_office_tool() -> None:

@@ -15,6 +15,8 @@
 
 Каталог включает и тулз планирования движка `workflow_plan`: его спека живёт в
 `app.workflow.tools.plan`, слой тулзов подключает её к каталогу (D1).
+Каталог включает и тулз COO `imp_create`: он тоже работает с состоянием проекта, поэтому
+песочница ему не нужна, а режим по умолчанию — `allowed` (D13).
 
 Во всех схемах параметров `additionalProperties` выключен: лишний аргумент не
 проходит схему и даёт модели ошибку `invalid_arguments` (D3).
@@ -503,7 +505,8 @@ OPEN_SURFACE_SPEC = ToolSpec(
                 "type": "string",
                 "description": (
                     "Вид поверхности: `board`, `task`, `workflow`, `artifact`, "
-                    "`questions`, `approvals` или `settings`."
+                    "`questions`, `approvals`, `settings`, `coo`, `improvements` "
+                    "или `improvement`."
                 ),
             },
             "params": {
@@ -520,6 +523,12 @@ OPEN_SURFACE_SPEC = ToolSpec(
                         "type": "string",
                         "description": "Идентификатор артефакта для поверхности `artifact`.",
                     },
+                    "imp_id": {
+                        "type": "string",
+                        "description": (
+                            "Идентификатор предложения улучшения для поверхности `improvement`."
+                        ),
+                    },
                 },
                 "additionalProperties": False,
             },
@@ -533,8 +542,44 @@ OPEN_SURFACE_SPEC = ToolSpec(
     requires_sandbox=False,
 )
 
-# Все встроенные тулзы каталога: файловые, команда, git, порождение саб-агента
-# и тулзы офиса.
+# Тулз слоя COO: предложение улучшения по находкам анализа. Он работает с
+# состоянием проекта, а не с рабочей копией, поэтому песочница ему не нужна, а режим
+# по умолчанию — `allowed` (D13).
+IMP_CREATE_SPEC = ToolSpec(
+    name="imp_create",
+    description="Создать предложение улучшения по находкам анализа.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "title": {
+                "type": "string",
+                "description": "Название предложения: тема, по которой оно открыто.",
+            },
+            "summary": {
+                "type": "string",
+                "description": "Сводка предложения: что предлагается изменить.",
+            },
+            "problem": {
+                "type": "string",
+                "description": "Описание проблемы: в чём она и почему важна.",
+            },
+            "finding_ids": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": ("Идентификаторы находок анализа; доказательства собирает система."),
+            },
+        },
+        "required": ["title", "summary", "problem", "finding_ids"],
+        "additionalProperties": False,
+    },
+    kind=TOOL_KIND_BUILTIN,
+    default_mode=TOOL_MODE_ALLOWED,
+    approval_mandatory=False,
+    requires_sandbox=False,
+)
+
+# Все встроенные тулзы каталога: файловые, команда, git, порождение саб-агента,
+# тулзы офиса и тулз COO.
 # Тулзы MCP-серверов в каталоге нет: их описания приходят от серверов (D8).
 BUILTIN_SPECS: tuple[ToolSpec, ...] = (
     FS_READ_SPEC,
@@ -559,4 +604,5 @@ BUILTIN_SPECS: tuple[ToolSpec, ...] = (
     OPEN_SURFACE_SPEC,
     # Тулз планирования движка: он живёт в слое workflow, спека — вместе с ним (D1).
     WORKFLOW_PLAN_SPEC,
+    IMP_CREATE_SPEC,
 )

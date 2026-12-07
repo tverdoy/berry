@@ -17,7 +17,7 @@ from pydantic import ValidationError as PydanticValidationError
 from app.core.errors import ValidationError
 
 WorkspaceScope = Literal["required", "optional"]
-RetentionClass = Literal["default", "audit"]
+RetentionClass = Literal["default", "audit", "metrics"]
 
 
 class EventValidationError(ValidationError):

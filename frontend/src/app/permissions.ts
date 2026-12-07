@@ -163,3 +163,25 @@ export function canWriteWorkflow(role: Role | null | undefined): boolean {
 export function canManageRoleAssignments(role: Role | null | undefined): boolean {
   return role === 'owner' || role === 'admin';
 }
+
+/* Phase 7: метрики и находки COO, предложения улучшения (D14). */
+
+/** Чтение метрик и находок COO доступно всем ролям workspace (право coo.read). */
+export function canReadCoo(role: Role | null | undefined): boolean {
+  return role === 'owner' || role === 'admin' || role === 'member' || role === 'viewer';
+}
+
+/** Ручной запуск анализа COO: owner и admin (право coo.run). */
+export function canRunCooAnalysis(role: Role | null | undefined): boolean {
+  return role === 'owner' || role === 'admin';
+}
+
+/** Чтение предложений улучшения доступно всем ролям workspace (право imp.read). */
+export function canReadImprovements(role: Role | null | undefined): boolean {
+  return role === 'owner' || role === 'admin' || role === 'member' || role === 'viewer';
+}
+
+/** Решение по предложению улучшения: owner, admin и member (право imp.triage). */
+export function canTriageImprovements(role: Role | null | undefined): boolean {
+  return role === 'owner' || role === 'admin' || role === 'member';
+}

@@ -29,6 +29,9 @@ ACTION_ARTIFACT_READ = "artifact.read"
 ACTION_QUESTION_READ = "question.read"
 ACTION_APPROVAL_READ = "approval.read"
 ACTION_TOOL_READ = "tool.read"
+# Phase 7: метрики и находки COO, предложения улучшения (D14).
+ACTION_COO_READ = "coo.read"
+ACTION_IMP_READ = "imp.read"
 
 # Право на реестр поверхностей проекта: им проверяется доступ к поверхностям (D14).
 ACTION_SURFACE_READ = "surface.read"
@@ -38,11 +41,13 @@ PLACEHOLDER_WORKSPACE = "workspaceId"
 PLACEHOLDER_PROJECT = "projectId"
 PLACEHOLDER_TASK = "taskId"
 PLACEHOLDER_ARTIFACT = "artifactId"
+PLACEHOLDER_IMP = "impId"
 
 # Имя параметра реестра -> плейсхолдер маршрута.
 PARAM_PLACEHOLDERS: dict[str, str] = {
     "task_id": PLACEHOLDER_TASK,
     "artifact_id": PLACEHOLDER_ARTIFACT,
+    "imp_id": PLACEHOLDER_IMP,
 }
 
 _PLACEHOLDER_PATTERN = re.compile(r"\{(\w+)\}")
@@ -129,6 +134,33 @@ SURFACE_DEFINITIONS: tuple[SurfaceDefinition, ...] = (
         read_permission=ACTION_TOOL_READ,
         params=(),
     ),
+    SurfaceDefinition(
+        key="coo",
+        title="Метрики и находки",
+        scope=SURFACE_SCOPE_PROJECT,
+        route="/workspaces/{workspaceId}/projects/{projectId}/coo",
+        shell_path="coo",
+        read_permission=ACTION_COO_READ,
+        params=(),
+    ),
+    SurfaceDefinition(
+        key="improvements",
+        title="Предложения улучшения",
+        scope=SURFACE_SCOPE_PROJECT,
+        route="/workspaces/{workspaceId}/projects/{projectId}/improvements",
+        shell_path="improvements",
+        read_permission=ACTION_IMP_READ,
+        params=(),
+    ),
+    SurfaceDefinition(
+        key="improvement",
+        title="Предложение улучшения",
+        scope=SURFACE_SCOPE_PROJECT,
+        route="/workspaces/{workspaceId}/projects/{projectId}/improvements/{impId}",
+        shell_path="improvements/{impId}",
+        read_permission=ACTION_IMP_READ,
+        params=("imp_id",),
+    ),
 )
 
 SURFACE_KEYS: tuple[str, ...] = tuple(definition.key for definition in SURFACE_DEFINITIONS)
@@ -167,6 +199,7 @@ def surface_path(
     project_id: uuid.UUID | str,
     task_id: str | None = None,
     artifact_id: str | None = None,
+    imp_id: str | None = None,
 ) -> str | None:
     """Адрес поверхности по значениям параметров; неизвестная поверхность — `None`.
 
@@ -185,4 +218,6 @@ def surface_path(
         values[PLACEHOLDER_TASK] = task_id
     if artifact_id is not None:
         values[PLACEHOLDER_ARTIFACT] = artifact_id
+    if imp_id is not None:
+        values[PLACEHOLDER_IMP] = imp_id
     return surface_route(definition, values)

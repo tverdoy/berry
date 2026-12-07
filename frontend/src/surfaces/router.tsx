@@ -46,7 +46,10 @@ export function SurfaceRouter() {
     return <UnavailableSurface title={match.definition.title} />;
   }
 
-  return <Component key={shellPath} />;
+  // Значения параметров маршрута приходят из реестра: под сплат-маршрутом
+  // `useParams` отдаёт только workspace и проект, поэтому идентификатор задачи,
+  // артефакта или предложения берётся из совпадения с шаблоном реестра.
+  return <Component key={shellPath} params={match.params} />;
 }
 
 /**

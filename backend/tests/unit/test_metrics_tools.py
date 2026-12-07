@@ -17,6 +17,10 @@ from app.observability.metrics import (
     WORKER_WAITING_TURNS,
     record_approval,
     record_backup_success,
+    record_coo_analysis,
+    record_coo_finding,
+    record_coo_improvement,
+    record_coo_improvement_decision,
     record_mcp_call,
     record_office_artifact,
     record_office_question,
@@ -89,6 +93,15 @@ PHASE_EIGHT_SERIES = (
     "restore_check_last_success_timestamp_seconds",
 )
 
+# Phase 7: метрики слоя COO.
+COO_SERIES = (
+    "coo_analyses_total",
+    "coo_findings_total",
+    "coo_improvements_total",
+    "coo_improvement_decision_seconds",
+    "coo_analysis_duration_seconds",
+)
+
 # Phase 6: поток поверхностей и очереди человека.
 SURFACE_SERIES = (
     "surface_stream_events_total",
@@ -101,6 +114,7 @@ ALL_SERIES = (
     *WORKFLOW_SERIES,
     *PHASE_EIGHT_SERIES,
     *SURFACE_SERIES,
+    *COO_SERIES,
 )
 
 
@@ -123,6 +137,10 @@ def _record_all() -> None:
     record_workflow_node_attempt(node_type="agent", result="succeeded", duration=12.0)
     record_workflow_rework(node_key="developer")
     record_workflow_budget_exhausted(reason="budget_exhausted")
+    record_coo_analysis(result="succeeded", duration=1.5)
+    record_coo_finding(kind="cycle_time_outlier", severity="warning")
+    record_coo_improvement(status="proposed")
+    record_coo_improvement_decision(seconds=3600.0)
     record_surface_stream_event(event_type="task.status_changed")
     record_surface_queue_item(kind="question", result="shown")
     _record_phase_eight()
@@ -176,6 +194,11 @@ def test_series_carry_expected_labels() -> None:
     assert 'workflow_rework_total{node_key="developer"}' in text
     assert 'workflow_budget_exhausted_total{reason="budget_exhausted"}' in text
     assert "workflow_node_duration_seconds_count" in text
+    assert 'coo_analyses_total{result="succeeded"}' in text
+    assert 'coo_findings_total{kind="cycle_time_outlier",severity="warning"}' in text
+    assert 'coo_improvements_total{status="proposed"}' in text
+    assert "coo_improvement_decision_seconds_count" in text
+    assert "coo_analysis_duration_seconds_count" in text
     assert 'surface_stream_events_total{type="task.status_changed"}' in text
     assert 'surface_queue_items_total{kind="question",result="shown"}' in text
 

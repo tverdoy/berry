@@ -12,9 +12,18 @@ from collections.abc import Mapping
 from typing import Any, cast
 
 from app.office.contracts import RoleContext
-from app.office.roles import ROLE_ANALYST, ROLE_CEO, ROLE_DEVELOPER, ROLE_TEAM_LEAD, get_role
+from app.office.roles import (
+    ROLE_ANALYST,
+    ROLE_CEO,
+    ROLE_COO,
+    ROLE_DEVELOPER,
+    ROLE_TEAM_LEAD,
+    ROLE_TESTER,
+    get_role
+)
 from app.tools.contracts import (
     TOOL_KIND_MCP,
+    TOOL_MODE_ALLOWED,
     TOOL_MODE_APPROVAL_REQUIRED,
     ToolBinding,
     ToolResult,
@@ -343,6 +352,28 @@ async def test_planning_tool_is_absent_for_role_without_it() -> None:
 
     assert registry.get("workflow_plan") is None
     assert "workflow_plan" not in _names(registry)
+
+
+async def test_coo_role_registry_contains_imp_create() -> None:
+    """У роли COO в реестре хода есть тулз создания предложения (D12, D13)."""
+
+    registry = await build_registry(_session(), project_id=PROJECT_ID, role=_role(ROLE_COO))
+
+    assert "imp_create" in _names(registry)
+    binding = registry.get("imp_create")
+    assert binding is not None
+    assert binding.spec.default_mode == TOOL_MODE_ALLOWED
+    assert binding.spec.requires_sandbox is False
+
+
+async def test_imp_create_is_absent_for_roles_without_it() -> None:
+    """У ролей без права тулза в реестре нет: вызов получит tool_not_found (D2, D12)."""
+
+    for role_key in (ROLE_CEO, ROLE_TEAM_LEAD, ROLE_ANALYST, ROLE_DEVELOPER, ROLE_TESTER):
+        registry = await build_registry(_session(), project_id=PROJECT_ID, role=_role(role_key))
+
+        assert "imp_create" not in _names(registry), role_key
+        assert registry.get("imp_create") is None, role_key
 
 
 async def test_subagent_scope_of_role_registry_is_role_set_without_spawn() -> None:

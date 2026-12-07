@@ -55,6 +55,12 @@ SPEC_MATRIX: dict[Action, set[Role]] = {
     # Phase 5 (D14): чтение — всем ролям, запись — owner, admin и member.
     Action.WORKFLOW_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
     Action.WORKFLOW_WRITE: {Role.OWNER, Role.ADMIN, Role.MEMBER},
+    # Phase 7 (D14): метрики и находки — всем ролям, запуск анализа — owner и admin,
+    # триаж IMP — owner, admin и member.
+    Action.COO_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    Action.COO_RUN: {Role.OWNER, Role.ADMIN},
+    Action.IMP_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    Action.IMP_TRIAGE: {Role.OWNER, Role.ADMIN, Role.MEMBER},
     # Phase 6: реестр поверхностей проекта читают все роли (D14).
     Action.SURFACE_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
 }
@@ -76,6 +82,8 @@ READ_ACTIONS = {
     Action.ARTIFACT_READ,
     Action.NOTIFICATION_READ,
     Action.WORKFLOW_READ,
+    Action.COO_READ,
+    Action.IMP_READ,
     Action.SURFACE_READ,
 }
 
@@ -221,6 +229,32 @@ def test_workflow_token_scopes() -> None:
     assert not scope_allows(frozenset({"workflows:read"}), Action.WORKFLOW_WRITE)
     assert scope_allows(frozenset({"workflows:write"}), Action.WORKFLOW_WRITE)
     assert scope_allows(frozenset({"workflows:read"}), Action.WORKFLOW_READ)
+
+
+def test_coo_and_imp_permissions() -> None:
+    """Метрики и находки видны всем, запуск анализа — owner и admin, триаж — без viewer (D14)."""
+
+    for role in Role:
+        assert role_allows(role, Action.COO_READ)
+        assert role_allows(role, Action.IMP_READ)
+    for role in (Role.OWNER, Role.ADMIN):
+        assert role_allows(role, Action.COO_RUN)
+    for role in (Role.MEMBER, Role.VIEWER):
+        assert not role_allows(role, Action.COO_RUN)
+    for role in (Role.OWNER, Role.ADMIN, Role.MEMBER):
+        assert role_allows(role, Action.IMP_TRIAGE)
+    assert not role_allows(Role.VIEWER, Action.IMP_TRIAGE)
+
+
+def test_coo_and_imp_token_scopes() -> None:
+    assert ACTION_SCOPES[Action.COO_READ] == "coo:read"
+    assert ACTION_SCOPES[Action.COO_RUN] == "coo:write"
+    assert ACTION_SCOPES[Action.IMP_READ] == "imp:read"
+    assert ACTION_SCOPES[Action.IMP_TRIAGE] == "imp:write"
+    # Область чтения не даёт права на запуск анализа и триаж: области не взаимозаменяемы.
+    assert not scope_allows(frozenset({"coo:read"}), Action.COO_RUN)
+    assert not scope_allows(frozenset({"imp:read"}), Action.IMP_TRIAGE)
+    assert {"coo:read", "coo:write", "imp:read", "imp:write"} <= TOKEN_SCOPES
 
 
 def test_surface_read_scope_is_separate_from_stream_scope() -> None:

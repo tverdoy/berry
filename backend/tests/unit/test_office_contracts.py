@@ -74,6 +74,7 @@ def test_artifact_and_notification_kinds() -> None:
         "acceptance_requested",
         "task_blocked",
         "task_done",
+        "imp_proposed",
     )
 
 

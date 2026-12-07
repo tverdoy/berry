@@ -238,6 +238,33 @@ WORKFLOW_BUDGET_EXHAUSTED = Counter(
     "Остановки прогона из-за бюджета или лимита",
     ("reason",),
 )
+# Phase 7: слой COO — анализы, находки и предложения улучшения (D16).
+# Тексты IMP, названия задач и содержимое метрик в метрики не попадают.
+COO_ANALYSES = Counter(
+    "coo_analyses_total",
+    "Анализы проектов по результату",
+    ("result",),
+)
+COO_FINDINGS = Counter(
+    "coo_findings_total",
+    "Находки правил детекции по виду и серьёзности",
+    ("kind", "severity"),
+)
+COO_IMPROVEMENTS = Counter(
+    "coo_improvements_total",
+    "Предложения улучшения по статусу",
+    ("status",),
+)
+COO_IMPROVEMENT_DECISION = Histogram(
+    "coo_improvement_decision_seconds",
+    "Время от создания предложения улучшения до решения человека",
+    buckets=(60.0, 300.0, 900.0, 3600.0, 14400.0, 43200.0, 86400.0, 259200.0, 604800.0),
+)
+COO_ANALYSIS_DURATION = Histogram(
+    "coo_analysis_duration_seconds",
+    "Длительность анализа проекта",
+    buckets=(0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0),
+)
 SANDBOX_RUNS = Counter(
     "sandbox_runs_total",
     "Запуски песочницы",
@@ -403,6 +430,23 @@ def record_approval(*, kind: str, result: str, wait_seconds: float) -> None:
 
 def record_office_artifact(*, kind: str) -> None:
     OFFICE_ARTIFACTS.labels(kind=kind).inc()
+
+
+def record_coo_analysis(*, result: str, duration: float) -> None:
+    COO_ANALYSES.labels(result=result).inc()
+    COO_ANALYSIS_DURATION.observe(duration)
+
+
+def record_coo_finding(*, kind: str, severity: str) -> None:
+    COO_FINDINGS.labels(kind=kind, severity=severity).inc()
+
+
+def record_coo_improvement(*, status: str) -> None:
+    COO_IMPROVEMENTS.labels(status=status).inc()
+
+
+def record_coo_improvement_decision(*, seconds: float) -> None:
+    COO_IMPROVEMENT_DECISION.observe(seconds)
 
 
 def record_workflow_run(*, result: str) -> None:

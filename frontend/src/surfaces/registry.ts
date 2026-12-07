@@ -3,7 +3,10 @@ import type { ComponentType } from 'react';
 import type { SurfaceKey, SurfaceScope } from '../api/types';
 import { ArtifactSurface } from './artifacts/ArtifactSurface';
 import { BoardSurface } from './board/BoardSurface';
+import { CooSurface } from './coo/CooSurface';
 import { QueuesSurface } from './human-queues/QueuesSurface';
+import { ImprovementSurface } from './improvements/ImprovementSurface';
+import { ImprovementsSurface } from './improvements/ImprovementsSurface';
 import { ProjectSettingsSurface } from './project-settings/ProjectSettingsSurface';
 import { TaskSurface } from './task/TaskSurface';
 
@@ -21,7 +24,21 @@ import { TaskSurface } from './task/TaskSurface';
 
 /** Право на чтение поверхности: те же действия, что в policy-слое backend (D14). */
 export type SurfacePermission =
-  'task.read' | 'workflow.read' | 'artifact.read' | 'question.read' | 'approval.read' | 'tool.read';
+  | 'task.read'
+  | 'workflow.read'
+  | 'artifact.read'
+  | 'question.read'
+  | 'approval.read'
+  | 'tool.read'
+  // Phase 7: метрики и находки COO, предложения улучшения (D14).
+  | 'coo.read'
+  | 'imp.read';
+
+/** Свойства компонента поверхности: значения параметров из адреса (D11). */
+export interface SurfaceComponentProps {
+  /** Значения плейсхолдеров маршрута: taskId, artifactId, impId. */
+  params: Readonly<Record<string, string>>;
+}
 
 export interface SurfaceDefinition {
   /** Ключ поверхности: тот же, что в реестре backend. */
@@ -44,7 +61,7 @@ export interface SurfaceDefinition {
    * null — поверхность описана в реестре, но её экран ещё не реализован
    * в интерфейсе: роутер показывает честное состояние вместо падения.
    */
-  component: ComponentType | null;
+  component: ComponentType<SurfaceComponentProps> | null;
 }
 
 /** Значения плейсхолдеров маршрута: имена совпадают с параметрами реестра. */
@@ -120,6 +137,36 @@ export const SURFACE_DEFINITIONS: readonly SurfaceDefinition[] = [
     readPermission: 'tool.read',
     params: [],
     component: ProjectSettingsSurface,
+  },
+  {
+    key: 'coo',
+    title: 'Метрики и находки',
+    scope: 'project',
+    route: '/workspaces/{workspaceId}/projects/{projectId}/coo',
+    shellPath: 'coo',
+    readPermission: 'coo.read',
+    params: [],
+    component: CooSurface,
+  },
+  {
+    key: 'improvements',
+    title: 'Предложения улучшения',
+    scope: 'project',
+    route: '/workspaces/{workspaceId}/projects/{projectId}/improvements',
+    shellPath: 'improvements',
+    readPermission: 'imp.read',
+    params: [],
+    component: ImprovementsSurface,
+  },
+  {
+    key: 'improvement',
+    title: 'Предложение улучшения',
+    scope: 'project',
+    route: '/workspaces/{workspaceId}/projects/{projectId}/improvements/{impId}',
+    shellPath: 'improvements/{impId}',
+    readPermission: 'imp.read',
+    params: ['imp_id'],
+    component: ImprovementSurface,
   },
 ];
 

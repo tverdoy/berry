@@ -30,12 +30,16 @@ class RetentionResult:
     boundary_seq: int | None
     default_cutoff: datetime
     audit_cutoff: datetime
+    metrics_cutoff: datetime
 
 
-def _expired_condition(default_cutoff: datetime, audit_cutoff: datetime) -> ColumnElement[bool]:
+def _expired_condition(
+    default_cutoff: datetime, audit_cutoff: datetime, metrics_cutoff: datetime
+) -> ColumnElement[bool]:
     return or_(
         and_(Event.retention_class == "default", Event.occurred_at < default_cutoff),
         and_(Event.retention_class == "audit", Event.occurred_at < audit_cutoff),
+        and_(Event.retention_class == "metrics", Event.occurred_at < metrics_cutoff),
     )
 
 
@@ -45,6 +49,7 @@ async def apply_retention(
     now: datetime | None = None,
     retention_days: int | None = None,
     audit_retention_days: int | None = None,
+    metrics_retention_days: int | None = None,
     projections: list[Projection] | None = None,
 ) -> RetentionResult:
     """Применяет политику удержания в текущей транзакции."""
@@ -55,8 +60,15 @@ async def apply_retention(
     audit_days = (
         audit_retention_days if audit_retention_days is not None else settings.audit_retention_days
     )
+    metrics_days = (
+        metrics_retention_days
+        if metrics_retention_days is not None
+        else settings.coo_event_retention_days
+    )
     default_cutoff = moment - timedelta(days=default_days)
     audit_cutoff = moment - timedelta(days=audit_days)
+    # События класса metrics живут по своему сроку и не попадают под сроки default и audit (D10).
+    metrics_cutoff = moment - timedelta(days=metrics_days)
 
     active = projections if projections is not None else registered_projections()
     boundary: int | None = None
@@ -64,7 +76,7 @@ async def apply_retention(
         base_seq = await snapshot_projection(session, projection)
         boundary = base_seq if boundary is None else min(boundary, base_seq)
 
-    expired = _expired_condition(default_cutoff, audit_cutoff)
+    expired = _expired_condition(default_cutoff, audit_cutoff, metrics_cutoff)
     protected = 0
     if boundary is not None:
         protected = int(
@@ -89,6 +101,7 @@ async def apply_retention(
         boundary_seq=boundary,
         default_cutoff=default_cutoff.isoformat(),
         audit_cutoff=audit_cutoff.isoformat(),
+        metrics_cutoff=metrics_cutoff.isoformat(),
     )
     return RetentionResult(
         deleted=deleted,
@@ -96,4 +109,5 @@ async def apply_retention(
         boundary_seq=boundary,
         default_cutoff=default_cutoff,
         audit_cutoff=audit_cutoff,
+        metrics_cutoff=metrics_cutoff,
     )

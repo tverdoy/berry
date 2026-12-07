@@ -14,6 +14,8 @@ from collections.abc import Iterator
 
 import pytest
 from app.agent.models import STREAM_SURFACE_OPEN, AgentSession, AgentStreamEvent
+from app.coo.contracts import SEVERITY_INFO
+from app.coo.models import Improvement
 from app.identity.models import Membership, Project, User
 from app.identity.recipients import ProjectRecipientResolver
 from app.identity.roles import Role
@@ -331,6 +333,116 @@ async def test_open_surface_settings_surface(
     assert result.is_error is False
     assert json.loads(result.content)["path"].endswith("/settings")
     assert len(await _surface_events(db_session, session_id=setup.session_id)) == 1
+
+
+async def test_open_surface_coo_and_improvements_surfaces(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+) -> None:
+    """Поверхности COO и списка предложений открываются без параметров (Phase 7)."""
+
+    setup = await _turn(db_session, workspace_id=workspace_id, project_id=project_id)
+
+    coo = await _call(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        setup=setup,
+        arguments={"surface": "coo"},
+    )
+    improvements = await _call(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        setup=setup,
+        arguments={"surface": "improvements"},
+    )
+
+    base = f"/workspaces/{workspace_id}/projects/{project_id}"
+    assert json.loads(coo.content)["path"] == f"{base}/coo"
+    assert json.loads(improvements.content)["path"] == f"{base}/improvements"
+    assert len(await _surface_events(db_session, session_id=setup.session_id)) == 2
+
+
+async def test_open_surface_improvement_uses_imp_of_project(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+) -> None:
+    """Карточка IMP: deep-link ведёт на предложение проекта, параметр — его идентификатор."""
+
+    setup = await _turn(db_session, workspace_id=workspace_id, project_id=project_id)
+    improvement = Improvement(
+        workspace_id=workspace_id,
+        project_id=project_id,
+        title="Сократить ожидание человека",
+        summary="Отвечать на вопросы быстрее",
+        problem="Вопросы ждут ответа дольше суток",
+        severity=SEVERITY_INFO,
+    )
+    db_session.add(improvement)
+    await db_session.flush()
+    imp_id = str(improvement.id)
+    await db_session.commit()
+
+    result = await _call(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        setup=setup,
+        arguments={"surface": "improvement", "params": {"imp_id": imp_id}},
+    )
+
+    assert result.is_error is False
+    path = f"/workspaces/{workspace_id}/projects/{project_id}/improvements/{imp_id}"
+    assert json.loads(result.content) == {"surface": "improvement", "path": path}
+    events = await _surface_events(db_session, session_id=setup.session_id)
+    assert events[0].data == {
+        "surface": "improvement",
+        "path": path,
+        "params": {"imp_id": imp_id},
+    }
+
+
+async def test_improvement_of_other_project_is_rejected_without_event(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+) -> None:
+    """Предложение чужого проекта: `invalid_surface`, события потока нет (D14)."""
+
+    setup = await _turn(db_session, workspace_id=workspace_id, project_id=project_id)
+    other = Project(workspace_id=workspace_id, name="Другой проект", visibility="workspace")
+    db_session.add(other)
+    await db_session.flush()
+    foreign = Improvement(
+        workspace_id=workspace_id,
+        project_id=other.id,
+        title="Чужое предложение",
+        summary="Сводка чужого предложения",
+        problem="Проблема чужого проекта",
+        severity=SEVERITY_INFO,
+    )
+    db_session.add(foreign)
+    await db_session.flush()
+    foreign_id = str(foreign.id)
+    await db_session.commit()
+
+    result = await _call(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        setup=setup,
+        arguments={"surface": "improvement", "params": {"imp_id": foreign_id}},
+    )
+
+    assert result.is_error is True
+    assert result.error_code == ERROR_INVALID_SURFACE
+    assert await _surface_events(db_session, session_id=setup.session_id) == []
 
 
 async def test_unknown_surface_is_rejected_without_event(

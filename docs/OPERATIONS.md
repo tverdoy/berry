@@ -136,6 +136,11 @@ docker compose -f deploy/compose.yaml logs api | grep "<correlation_id>"
 | `backup_last_duration_seconds` | — | длительность последнего бэкапа |
 | `restore_check_failures_total` | — | число неуспешных проверок восстановления (из файла состояния) |
 | `restore_check_last_success_timestamp_seconds` | — | время последней успешной проверки восстановления |
+| `coo_analyses_total` | `result` | анализы проектов по результату (`succeeded`, `failed`) |
+| `coo_findings_total` | `kind`, `severity` | находки правил детекции по виду и серьёзности |
+| `coo_improvements_total` | `status` | предложения улучшения по статусу (`proposed`, `accepted`, `rejected`, `converted`) |
+| `coo_improvement_decision_seconds` | — | время от создания предложения улучшения до решения человека |
+| `coo_analysis_duration_seconds` | — | длительность анализа проекта |
 | `surface_stream_events_total` | `type` | события, доставленные в поток поверхностей, по типу доменного события |
 | `surface_queue_items_total` | `kind`, `result` | записи очередей человека, показанные по виду записи и результату показа |
 | `process_cpu_seconds_total` | `mode` | CPU-время процесса |
@@ -160,6 +165,10 @@ docker compose -f deploy/compose.yaml logs api | grep "<correlation_id>"
 Попытка ноды движка пишет span `workflow.node`: в атрибутах только тип ноды, её ключ и номер
 попытки. Содержимое плана, значения payload попыток, сообщения и промпты в метрики, логи и
 спаны не попадают.
+
+Анализ COO пишет span `coo.analysis`: в атрибутах только проект и источник запуска
+(`periodic` или `manual`). Содержимое метрик, находок и тексты предложений улучшения в
+метрики, логи и спаны не попадают.
 
 Примеры запросов:
 

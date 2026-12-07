@@ -277,7 +277,7 @@ payload. В событие попадает только имя режима (`l
 | `approval.requested` | `entity_type` (`approval`), `entity_id`, `kind`, `workspace_id`, `project_id`, `session_id`, `turn_id`, `tool_call_id`, `tool_name`, `task_id`, `step_id`, `run_id`, `plan_version_id`, `status`, `expires_at` |
 | `approval.approved`, `approval.denied`, `approval.expired`, `approval.cancelled` | `entity_type`, `entity_id`, `kind`, `workspace_id`, `project_id`, `session_id`, `turn_id`, `tool_call_id`, `tool_name`, `task_id`, `step_id`, `run_id`, `plan_version_id`, `status`, `decided_by`, `comment_length` |
 | `artifact.created` | `entity_type` (`artifact`), `entity_id`, `workspace_id`, `task_id`, `step_id`, `kind`, `content_length` |
-| `notification.created` | `entity_type` (`notification`), `entity_id`, `workspace_id`, `user_id`, `kind`, `task_id`, `question_id`, `approval_id` |
+| `notification.created` | `entity_type` (`notification`), `entity_id`, `workspace_id`, `user_id`, `kind`, `task_id`, `question_id`, `approval_id`, `imp_id` |
 
 Тексты названия и описания задачи, комментария, вопроса, ответа, описание результата приёмки,
 значения payload handoff и содержимое артефактов в журнал не попадают: вместо них публикуются
@@ -334,6 +334,38 @@ payload. В событие попадает только имя режима (`l
 
 Содержимое нод плана, значения payload попыток и описания изменений плана в журнал не попадают:
 вместо них публикуются размеры (`node_count`, `edge_count`, `payload_size`).
+
+### Актуальные типы Phase 7
+
+| Тип | Класс хранения | Workspace | Описание |
+|---|---|---|---|
+| `coo.analysis_started` | `default` | required | Запуск анализа проекта |
+| `coo.analysis_finished` | `metrics` | required | Завершение анализа проекта |
+| `coo.finding_detected` | `default` | required | Находка правила детекции |
+| `imp.created` | `default` | required | Предложение улучшения создано |
+| `imp.decided` | `audit` | required | Решение человека по предложению улучшения |
+| `imp.converted` | `audit` | required | Предложение улучшения превращено в задачу |
+
+Таблица соответствует реестру `app/coo/events.py`; вместе с типами Phase 1–5 её проверяет
+тест `tests/unit/test_event_log_doc.py`.
+
+#### Payload типов Phase 7
+
+Модели payload слоя COO запрещают лишние поля, поэтому публикация с текстом отклоняется
+целиком. В журнал попадают идентификаторы, виды, статусы, коды, числа, окно, `base_seq`
+и `consistency`.
+
+| Тип | Поля payload |
+|---|---|
+| `coo.analysis_started` | `entity_type` (`coo_analysis`), `entity_id`, `workspace_id`, `project_id`, `window_start`, `window_end`, `trigger` |
+| `coo.analysis_finished` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `window_start`, `window_end`, `status`, `trigger`, `findings_count`, `consistency`, `base_seq` |
+| `coo.finding_detected` | `entity_type` (`coo_finding`), `entity_id`, `workspace_id`, `project_id`, `analysis_id`, `kind`, `severity`, `subject_type`, `subject_id`, `task_id`, `run_id`, `metric_key`, `observed_value`, `baseline_value`, `threshold`, `tentative` |
+| `imp.created` | `entity_type` (`improvement`), `entity_id`, `workspace_id`, `project_id`, `analysis_id`, `status`, `severity`, `findings_count`, `consistency`, `base_seq`, `title_length` |
+| `imp.decided` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `status`, `decision`, `decided_by`, `comment_length` |
+| `imp.converted` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `status`, `result_task_id` |
+
+Тексты названия, сводки и описания проблемы IMP, комментарий решения, названия задач и тексты
+вопросов в журнал не попадают: вместо них публикуются длины (`title_length`, `comment_length`).
 
 ## Чтение и подписка
 
@@ -392,10 +424,12 @@ payload. В событие попадает только имя режима (`l
 
 ## Политика удержания
 
-`apply_retention(session, now=..., retention_days=..., audit_retention_days=..., projections=...)`:
+`apply_retention(session, now=..., retention_days=..., audit_retention_days=..., metrics_retention_days=..., projections=...)`:
 
 - события класса `default` удаляются старше `BERRY_EVENT_RETENTION_DAYS` (по умолчанию 90 дней);
 - события класса `audit` — старше `BERRY_AUDIT_RETENTION_DAYS` (по умолчанию 365 дней);
+- события класса `metrics` — старше `BERRY_COO_EVENT_RETENTION_DAYS` (по умолчанию 365 дней):
+  из них строится проекция метрик COO, поэтому у них свой срок, независимый от класса `default`;
 - удаляются только события с `seq` не выше минимального `base_seq` снапшотов активных проекций:
   события, которые нужны проекциям для пересборки, не удаляются;
 - удаление выполняется в режиме `SET LOCAL berry.retention = 'on'`.

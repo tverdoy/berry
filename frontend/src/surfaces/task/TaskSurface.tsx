@@ -32,6 +32,7 @@ import { TaskQuestionCard } from './TaskQuestionCard';
 import { TaskRunCard } from './TaskRunCard';
 import { TaskStepsCard } from './TaskStepsCard';
 import { TASK_STATUS_VARIANTS, roleLabel } from './labels';
+import type { SurfaceComponentProps } from '../registry';
 import { useTaskArtifacts } from './use-task-artifacts';
 import { useTaskCard } from './use-task-card';
 import { useTaskStream } from './use-task-stream';
@@ -49,11 +50,13 @@ import './task.css';
  * Состояние шага и карточек обновляется по потоку сессии активного шага:
  * страница не перезагружается.
  */
-export function TaskSurface() {
+export function TaskSurface({ params: routeParams }: SurfaceComponentProps) {
   const params = useParams<{ workspaceId: string; projectId: string; taskId: string }>();
   const workspaceId = params.workspaceId ?? '';
   const projectId = params.projectId ?? '';
-  const taskId = params.taskId ?? '';
+  // Идентификатор задачи приходит из реестра поверхностей: под сплат-маршрутом
+  // `useParams` отдаёт только workspace и проект.
+  const taskId = routeParams.taskId ?? params.taskId ?? '';
   const role = useWorkspaceRole(workspaceId);
 
   const canRead = canReadTasks(role);

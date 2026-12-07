@@ -255,6 +255,8 @@ class NotificationCreatedPayload(OfficePayload):
     task_id: str | None = None
     question_id: str | None = None
     approval_id: str | None = None
+    # Уведомление о предложении улучшения ссылается на предложение (D17).
+    imp_id: str | None = None
 
 
 DEFINITIONS: tuple[EventDefinition, ...] = (

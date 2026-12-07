@@ -62,6 +62,11 @@ class Action(StrEnum):
     # Phase 5: планы, версии, прогоны, попытки и бюджет движка (D14).
     WORKFLOW_READ = "workflow.read"
     WORKFLOW_WRITE = "workflow.write"
+    # Phase 7: метрики и находки COO, предложения улучшения и их триаж (D14).
+    COO_READ = "coo.read"
+    COO_RUN = "coo.run"
+    IMP_READ = "imp.read"
+    IMP_TRIAGE = "imp.triage"
     # Phase 6: чтение реестра поверхностей интерфейса (D14).
     SURFACE_READ = "surface.read"
 
@@ -118,6 +123,12 @@ ROLE_PERMISSIONS: dict[Action, frozenset[Role]] = {
     # Подтверждение новой версии плана решается существующим approval.decide.
     Action.WORKFLOW_READ: _ALL_ROLES,
     Action.WORKFLOW_WRITE: frozenset({Role.OWNER, Role.ADMIN, Role.MEMBER}),
+    # Phase 7 (D14): метрики и находки не содержат приватных текстов, поэтому видны всей
+    # команде; запуск анализа — owner и admin; триаж IMP — owner, admin и member.
+    Action.COO_READ: _ALL_ROLES,
+    Action.COO_RUN: _MANAGERS,
+    Action.IMP_READ: _ALL_ROLES,
+    Action.IMP_TRIAGE: frozenset({Role.OWNER, Role.ADMIN, Role.MEMBER}),
     # Реестр поверхностей проекта читают все роли workspace (D14).
     Action.SURFACE_READ: _ALL_ROLES,
 }
@@ -161,6 +172,10 @@ ACTION_SCOPES: dict[Action, str] = {
     Action.NOTIFICATION_WRITE: "notifications:write",
     Action.WORKFLOW_READ: "workflows:read",
     Action.WORKFLOW_WRITE: "workflows:write",
+    Action.COO_READ: "coo:read",
+    Action.COO_RUN: "coo:write",
+    Action.IMP_READ: "imp:read",
+    Action.IMP_TRIAGE: "imp:write",
     Action.SURFACE_READ: "surfaces:read",
 }
 
