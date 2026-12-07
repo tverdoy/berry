@@ -133,3 +133,18 @@ export function canReadNotifications(role: Role | null | undefined): boolean {
 export function canWriteNotifications(role: Role | null | undefined): boolean {
   return role === 'owner' || role === 'admin' || role === 'member' || role === 'viewer';
 }
+
+/* Phase 5: движок workflow — планы, прогоны, попытки и бюджет (D12, D14). */
+
+/** Чтение плана, версий, прогона и попыток доступно всем ролям workspace. */
+export function canReadWorkflow(role: Role | null | undefined): boolean {
+  return role === 'owner' || role === 'admin' || role === 'member' || role === 'viewer';
+}
+
+/**
+ * Создание версии плана, перезапуск прогона и изменение бюджета:
+ * owner, admin и member.
+ */
+export function canWriteWorkflow(role: Role | null | undefined): boolean {
+  return role === 'owner' || role === 'admin' || role === 'member';
+}

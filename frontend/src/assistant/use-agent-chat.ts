@@ -37,8 +37,18 @@ import {
   parseToolCallEvent,
 } from './stream-events';
 import type { ApprovalEvent, QuestionEvent, SubagentEvent, ToolCallEvent } from './stream-events';
-import { mergeAcceptanceViews, mergeQuestionViews, toSurfaceLinkView } from './office-views';
-import type { AcceptanceView, QuestionView, SurfaceLinkView } from './office-views';
+import {
+  mergeAcceptanceViews,
+  mergePlanVersionViews,
+  mergeQuestionViews,
+  toSurfaceLinkView,
+} from './office-views';
+import type {
+  AcceptanceView,
+  PlanVersionView,
+  QuestionView,
+  SurfaceLinkView,
+} from './office-views';
 import { mergeApprovalViews, mergeSubagentViews, mergeToolCallViews } from './views';
 import type { ApprovalView, SubagentView, ToolCallView } from './views';
 
@@ -86,6 +96,8 @@ export interface AgentChat {
   questions: QuestionView[];
   /** Ожидающие приёмки задач проекта: карточки с решением (D6). */
   acceptances: AcceptanceView[];
+  /** Ожидающие подтверждения версий плана: карточки с решением (D7). */
+  planVersions: PlanVersionView[];
   /** Ссылки на поверхности из событий потока `surface_open` (D14). */
   surfaceLinks: SurfaceLinkView[];
   /** Ответы, отправленные вручную: итоговый статус приходит событием потока. */
@@ -96,6 +108,10 @@ export interface AgentChat {
   submittedAcceptances: Map<string, 'approve' | 'deny'>;
   /** Приёмка, по которой сейчас отправляется решение. */
   busyAcceptanceId: string | null;
+  /** Решения по версии плана, отправленные вручную. */
+  submittedPlanVersions: Map<string, 'approve' | 'deny'>;
+  /** Версия плана, по которой сейчас отправляется решение. */
+  busyPlanVersionId: string | null;
   loadOlder: () => Promise<void>;
   send: (content: string) => Promise<void>;
   cancel: () => Promise<void>;
@@ -105,6 +121,12 @@ export interface AgentChat {
   answer: (questionId: string, answer: string) => Promise<void>;
   /** Решение по приёмке задачи с комментарием (D6). */
   decideAcceptance: (
+    approvalId: string,
+    decision: 'approve' | 'deny',
+    comment: string,
+  ) => Promise<void>;
+  /** Решение по подтверждению версии плана с комментарием (D7). */
+  decidePlanVersion: (
     approvalId: string,
     decision: 'approve' | 'deny',
     comment: string,
@@ -172,6 +194,14 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
     new Map(),
   );
   const [busyAcceptanceId, setBusyAcceptanceId] = useState<string | null>(null);
+  // Подтверждения версий плана: очередь проекта и решения из событий потока.
+  const [planVersionRecords, setPlanVersionRecords] = useState<Map<string, ApprovalQueueItem>>(
+    new Map(),
+  );
+  const [submittedPlanVersions, setSubmittedPlanVersions] = useState<
+    Map<string, 'approve' | 'deny'>
+  >(new Map());
+  const [busyPlanVersionId, setBusyPlanVersionId] = useState<string | null>(null);
 
   // Ходы, у которых уже есть итоговое сообщение: их события потока не повторяют вывод.
   const completedTurnsRef = useRef<Set<string>>(new Set());
@@ -218,6 +248,10 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
         if (item.session_id && item.session_id !== sessionId) {
           continue;
         }
+        // Подтверждение версии плана показывается отдельной карточкой (D7).
+        if (item.kind !== 'tool_call') {
+          continue;
+        }
         next.set(item.id, toApprovalView(item));
       }
       // Список ожидающих запросов заменяется целиком: решённые подтверждения
@@ -255,6 +289,29 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
         project_id: projectId,
       });
       setAcceptanceRecords(new Map(page.approvals.map((item) => [item.id, item])));
+      setToolsError(null);
+    } catch (cause) {
+      setToolsError(errorMessage(cause));
+    }
+  }, [projectId]);
+
+  /**
+   * Ожидающие подтверждения версий плана: карточки в очереди проекта (D7).
+   *
+   * Очередь фильтруется по виду `plan_change`: такие подтверждения не привязаны
+   * к сессии, их создаёт модель или человек во время прогона.
+   */
+  const loadPlanVersions = useCallback(async (): Promise<void> => {
+    if (!projectId) {
+      return;
+    }
+    try {
+      const page = await listApprovals({
+        status: 'pending',
+        kind: 'plan_change',
+        project_id: projectId,
+      });
+      setPlanVersionRecords(new Map(page.approvals.map((item) => [item.id, item])));
       setToolsError(null);
     } catch (cause) {
       setToolsError(errorMessage(cause));
@@ -354,6 +411,7 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
           if (frame.type === 'approval_requested') {
             void loadApprovals();
             void loadAcceptances();
+            void loadPlanVersions();
           }
         }
         return;
@@ -464,6 +522,7 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
       loadApprovals,
       loadQuestions,
       loadAcceptances,
+      loadPlanVersions,
       loadSandbox,
       refreshActiveTurn,
     ],
@@ -506,6 +565,9 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
     setBusyQuestionId(null);
     setSubmittedAcceptances(new Map());
     setBusyAcceptanceId(null);
+    setPlanVersionRecords(new Map());
+    setSubmittedPlanVersions(new Map());
+    setBusyPlanVersionId(null);
     completedTurnsRef.current = new Set();
     setLoaded(false);
     if (!sessionId) {
@@ -665,6 +727,30 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
     [],
   );
 
+  /**
+   * Решение по подтверждению версии плана: подтвердить или отклонить (D7).
+   *
+   * Итоговый статус приходит событием потока `approval_resolved`, поэтому
+   * отправленное решение отмечается только как отправленное.
+   */
+  const decidePlanVersion = useCallback(
+    async (approvalId: string, decision: 'approve' | 'deny', comment: string): Promise<void> => {
+      setBusyPlanVersionId(approvalId);
+      try {
+        const updated = await decideApprovalRequest(approvalId, decision, comment);
+        setPlanVersionRecords((current) => new Map(current).set(updated.id, updated));
+        setSubmittedPlanVersions((current) => new Map(current).set(approvalId, decision));
+        setError(null);
+      } catch (cause) {
+        setError(errorMessage(cause));
+        throw cause;
+      } finally {
+        setBusyPlanVersionId(null);
+      }
+    },
+    [],
+  );
+
   const expandToolCall = useCallback(
     (id: string): void => {
       const record = toolCallRecords.get(id);
@@ -713,11 +799,18 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
     [acceptanceRecords, approvalEvents],
   );
 
-  // Вопросы и приёмки проектные: они не зависят от выбранной сессии.
+  const planVersions = useMemo(
+    () => mergePlanVersionViews(planVersionRecords, approvalEvents),
+    [planVersionRecords, approvalEvents],
+  );
+
+  // Вопросы, приёмки и подтверждения версий плана проектные: они не зависят
+  // от выбранной сессии.
   useEffect(() => {
     void loadQuestions();
     void loadAcceptances();
-  }, [loadQuestions, loadAcceptances]);
+    void loadPlanVersions();
+  }, [loadQuestions, loadAcceptances, loadPlanVersions]);
 
   return {
     messages,
@@ -740,17 +833,21 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
     busyDecisionId,
     questions,
     acceptances,
+    planVersions,
     surfaceLinks,
     submittedAnswers,
     busyQuestionId,
     submittedAcceptances,
     busyAcceptanceId,
+    submittedPlanVersions,
+    busyPlanVersionId,
     loadOlder,
     send,
     cancel,
     decide,
     answer,
     decideAcceptance,
+    decidePlanVersion,
     expandToolCall,
   };
 }

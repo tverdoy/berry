@@ -198,6 +198,7 @@ export function AssistantPage() {
             subagents={chat.subagents}
             questions={chat.questions}
             acceptances={chat.acceptances}
+            planVersions={chat.planVersions}
             surfaceLinks={chat.surfaceLinks}
             canDecide={canDecide}
             canAnswerQuestions={canAnswer}
@@ -207,12 +208,15 @@ export function AssistantPage() {
             busyQuestionId={chat.busyQuestionId}
             submittedAcceptances={chat.submittedAcceptances}
             busyAcceptanceId={chat.busyAcceptanceId}
+            submittedPlanVersions={chat.submittedPlanVersions}
+            busyPlanVersionId={chat.busyPlanVersionId}
             hasMoreHistory={chat.hasMoreHistory}
             loadingHistory={chat.loadingHistory}
             onLoadOlder={() => void chat.loadOlder()}
             onDecide={chat.decide}
             onAnswer={chat.answer}
             onDecideAcceptance={chat.decideAcceptance}
+            onDecidePlanVersion={chat.decidePlanVersion}
             onExpandToolCall={chat.expandToolCall}
           />
 

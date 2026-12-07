@@ -43,6 +43,10 @@ export interface ApprovalEvent {
   decided_at: string | null;
   decided_by: string | null;
   comment: string | null;
+  /** Версия плана: только у подтверждения вида `plan_change` (D7). */
+  plan_version_id: string | null;
+  /** Прогон, во время которого создана версия плана (D7). */
+  run_id: string | null;
 }
 
 /** Состояние вопроса человеку из события потока (D5). */
@@ -100,7 +104,7 @@ const APPROVAL_STATUSES: readonly ApprovalStatus[] = [
 
 const TOOL_KINDS: readonly ToolKind[] = ['builtin', 'mcp', 'subagent'];
 
-const APPROVAL_KINDS: readonly ApprovalKind[] = ['tool_call', 'task_acceptance'];
+const APPROVAL_KINDS: readonly ApprovalKind[] = ['tool_call', 'task_acceptance', 'plan_change'];
 
 const QUESTION_STATUSES: readonly QuestionStatus[] = [
   'pending',
@@ -156,6 +160,8 @@ export function parseApprovalEvent(data: Record<string, unknown>): ApprovalEvent
     decided_at: readString(data, ['decided_at']),
     decided_by: readString(data, ['decided_by']),
     comment: readString(data, ['comment']),
+    plan_version_id: readString(data, ['plan_version_id']),
+    run_id: readString(data, ['run_id']),
   };
 }
 

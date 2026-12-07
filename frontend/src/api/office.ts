@@ -28,6 +28,12 @@ import type {
   TaskStep,
   TaskSummary,
   UnreadCount,
+  WorkflowBudgetResponse,
+  WorkflowLimits,
+  WorkflowPlanDefinition,
+  WorkflowPlanResponse,
+  WorkflowRunResponse,
+  WorkflowVersion,
 } from './types';
 
 /** Решение по подтверждению: подтвердить или отклонить. */
@@ -181,4 +187,57 @@ export function markNotificationRead(notificationId: string): Promise<Notificati
 /** Отмечает все свои непрочитанные уведомления прочитанными. */
 export function markAllNotificationsRead(): Promise<ReadAllResult> {
   return apiRequest<ReadAllResult>('/notifications/read-all', { method: 'POST' });
+}
+
+/* Phase 5: движок workflow — план, версии, прогон и бюджет (D12, D15). */
+
+/**
+ * План задачи: активная версия, ноды, рёбра, лимиты и история версий.
+ *
+ * 404 — у задачи нет плана: это обычное состояние, а не ошибка.
+ */
+export function getTaskWorkflowPlan(taskId: string): Promise<WorkflowPlanResponse> {
+  return apiRequest<WorkflowPlanResponse>(`/tasks/${taskId}/workflow`);
+}
+
+/**
+ * Новая версия плана.
+ *
+ * Версия во время прогона ждёт подтверждения человека (D7); без прогона она
+ * становится активной сразу.
+ */
+export function createTaskWorkflowVersion(
+  taskId: string,
+  input: { definition: WorkflowPlanDefinition; summary?: string | null },
+): Promise<WorkflowVersion> {
+  return apiRequest<WorkflowVersion>(`/tasks/${taskId}/workflow/versions`, {
+    method: 'POST',
+    body: { definition: input.definition, summary: input.summary ?? null },
+  });
+}
+
+/** Прогон задачи: статус, текущая нода, счётчики, расход и попытки. */
+export function getTaskWorkflowRun(taskId: string): Promise<WorkflowRunResponse> {
+  return apiRequest<WorkflowRunResponse>(`/tasks/${taskId}/workflow/run`);
+}
+
+/**
+ * Перезапуск прогона: новый прогон начинается с ноды остановки прежнего,
+ * накопленный расход сохраняется (D12).
+ */
+export function restartTaskWorkflowRun(taskId: string): Promise<WorkflowRunResponse> {
+  return apiRequest<WorkflowRunResponse>(`/tasks/${taskId}/workflow/restart`, {
+    method: 'POST',
+  });
+}
+
+/** Изменение бюджета прогона: лимиты по стоимости, токенам, итерациям и rework (D12). */
+export function updateTaskWorkflowBudget(
+  taskId: string,
+  limits: WorkflowLimits,
+): Promise<WorkflowBudgetResponse> {
+  return apiRequest<WorkflowBudgetResponse>(`/tasks/${taskId}/workflow/budget`, {
+    method: 'PUT',
+    body: { limits },
+  });
 }

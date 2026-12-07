@@ -2,27 +2,40 @@ import { useCallback, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 
 import { errorMessage } from '../../api/client';
-import { addTaskComment, answerQuestion, cancelTask, decideApproval } from '../../api/office';
-import type { TaskCard } from '../../api/types';
+import {
+  addTaskComment,
+  answerQuestion,
+  cancelTask,
+  decideApproval,
+  restartTaskWorkflowRun,
+  updateTaskWorkflowBudget,
+} from '../../api/office';
+import type { TaskCard, WorkflowLimits } from '../../api/types';
 import { TASK_FINAL_STATUSES, TASK_STATUS_LABELS } from '../../api/types';
 import {
   canAnswerQuestions,
   canDecideApprovals,
   canReadArtifacts,
   canReadTasks,
+  canReadWorkflow,
   canWriteTasks,
+  canWriteWorkflow,
 } from '../../app/permissions';
 import { useWorkspaceRole } from '../../app/use-workspace-role';
 import { Alert, Badge, Button, Card } from '../../design/components';
 import { TaskAcceptanceCard } from './TaskAcceptanceCard';
 import { TaskArtifactsCard } from './TaskArtifactsCard';
 import { TaskCommentsCard } from './TaskCommentsCard';
+import { TaskPlanCard } from './TaskPlanCard';
+import { TaskPlanVersionCard } from './TaskPlanVersionCard';
 import { TaskQuestionCard } from './TaskQuestionCard';
+import { TaskRunCard } from './TaskRunCard';
 import { TaskStepsCard } from './TaskStepsCard';
 import { TASK_STATUS_VARIANTS, roleLabel } from './labels';
 import { useTaskArtifacts } from './use-task-artifacts';
 import { useTaskCard } from './use-task-card';
 import { useTaskStream } from './use-task-stream';
+import { useTaskWorkflowPlan, useTaskWorkflowRun } from './use-task-workflow';
 import './task.css';
 
 /**
@@ -48,9 +61,16 @@ export function TaskSurface() {
   const canAnswer = canAnswerQuestions(role);
   const canDecide = canDecideApprovals(role);
   const canReadArtifactList = canReadArtifacts(role);
+  // Права движка workflow: чтение плана и прогона, запись в прогон (D12, D14).
+  const canReadWorkflowPlan = canReadWorkflow(role);
+  const canWriteWorkflowPlan = canWriteWorkflow(role);
 
   const card = useTaskCard(taskId);
   const data = card.card;
+
+  // План и прогон читаются отдельными маршрутами: у задачи их может не быть.
+  const plan = useTaskWorkflowPlan(taskId);
+  const run = useTaskWorkflowRun(taskId);
 
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
@@ -58,9 +78,16 @@ export function TaskSurface() {
   // Активный шаг: у него своя сессия, по её потоку приходят вопросы и решения.
   const activeSessionId = useMemo(() => findActiveSessionId(data), [data]);
 
+  // Карточка, план и прогон перечитываются вместе: события потока меняют и их.
+  // Решение по подтверждению версии приходит событием `approval_resolved`.
+  const reloadCard = card.reload;
+  const reloadPlan = plan.reload;
+  const reloadRun = run.reload;
   const refresh = useCallback(() => {
-    void card.reload();
-  }, [card]);
+    void reloadCard();
+    void reloadPlan();
+    void reloadRun();
+  }, [reloadCard, reloadPlan, reloadRun]);
 
   const stream = useTaskStream({
     workspaceId,
@@ -94,6 +121,19 @@ export function TaskSurface() {
       await card.reload();
     },
     [card],
+  );
+
+  const handleRestart = useCallback(async (): Promise<void> => {
+    await restartTaskWorkflowRun(taskId);
+    await run.reload();
+  }, [taskId, run]);
+
+  const handleBudget = useCallback(
+    async (limits: WorkflowLimits): Promise<void> => {
+      await updateTaskWorkflowBudget(taskId, limits);
+      await run.reload();
+    },
+    [taskId, run],
   );
 
   const handleCancel = useCallback(async (): Promise<void> => {
@@ -164,6 +204,7 @@ export function TaskSurface() {
   const task = data.task;
   const isFinal = TASK_FINAL_STATUSES.includes(task.status);
   const acceptances = data.approvals.filter((approval) => approval.kind === 'task_acceptance');
+  const planVersions = data.approvals.filter((approval) => approval.kind === 'plan_change');
 
   return (
     <div className="page" data-testid="task-surface">
@@ -236,6 +277,31 @@ export function TaskSurface() {
 
         <TaskStepsCard steps={data.steps} handoffs={data.handoffs} />
 
+        {canReadWorkflowPlan ? (
+          <>
+            <TaskPlanCard
+              plan={plan.data}
+              loading={plan.loading}
+              error={plan.error}
+              notFound={plan.notFound}
+            />
+            <TaskRunCard
+              run={run.data?.run ?? null}
+              attempts={run.data?.attempts ?? []}
+              loading={run.loading}
+              error={run.error}
+              notFound={run.notFound}
+              canWrite={canWriteWorkflowPlan}
+              onRestart={handleRestart}
+              onBudgetChange={handleBudget}
+            />
+          </>
+        ) : (
+          <Alert variant="warning" title="План недоступен" role="alert">
+            В этой роли план и прогон задачи недоступны.
+          </Alert>
+        )}
+
         <TaskQuestionCard
           questions={data.questions}
           canAnswer={canAnswer}
@@ -243,6 +309,12 @@ export function TaskSurface() {
         />
 
         <TaskAcceptanceCard approvals={acceptances} canDecide={canDecide} onDecide={handleDecide} />
+
+        <TaskPlanVersionCard
+          approvals={planVersions}
+          canDecide={canDecide}
+          onDecide={handleDecide}
+        />
 
         {canReadArtifactList ? (
           <TaskArtifactsCard artifacts={artifacts} />
