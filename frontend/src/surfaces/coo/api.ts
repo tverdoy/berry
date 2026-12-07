@@ -1,0 +1,70 @@
+import { apiRequest } from '../../api/client';
+import type {
+  CooFindingKind,
+  CooFindingStatus,
+  CooFindingsResponse,
+  CooMetricsResponse,
+  CooSeverity,
+} from '../../api/types';
+import { normalizeCooFindings, normalizeCooMetrics } from './coo-model';
+
+/**
+ * Клиент COO: метрики проекта за окно и находки правил детекции (D15).
+ *
+ * Метрики читаются по окну закрытых суток: текущие сутки в ответ не входят,
+ * а сам ответ помечает свежесть проекции (`consistency`, `lag_events`, `base_seq`).
+ * Находки читаются с фильтрами по виду, серьёзности и статусу.
+ *
+ * Право на чтение проверяет backend (`coo.read`), поэтому клиент не спрашивает
+ * роль участника: решение о доступе принимает сервер.
+ */
+
+/** Размер выборки находок по умолчанию. */
+export const DEFAULT_FINDINGS_LIMIT = 100;
+
+/** Окно чтения метрик по умолчанию: закрытые сутки базового окна. */
+export const DEFAULT_WINDOW_DAYS = 14;
+
+/** Верхняя граница окна чтения: столько же допускает маршрут метрик. */
+export const MAX_WINDOW_DAYS = 90;
+
+export interface CooMetricsQuery {
+  /** Окно в сутках: от 1 до 90 закрытых суток. */
+  days?: number;
+}
+
+export interface CooFindingsQuery {
+  /** Вид находки: пусто — все виды. */
+  kind?: CooFindingKind | '';
+  /** Серьёзность находки: пусто — все уровни. */
+  severity?: CooSeverity | '';
+  /** Статус находки: пусто — все статусы. */
+  status?: CooFindingStatus | '';
+  /** Размер выборки. */
+  limit?: number;
+}
+
+/** Метрики проекта за окно закрытых суток с пометкой свежести проекции (D4). */
+export function fetchCooMetrics(
+  projectId: string,
+  query: CooMetricsQuery = {},
+): Promise<CooMetricsResponse> {
+  return apiRequest<unknown>(`/projects/${projectId}/coo/metrics`, {
+    query: { days: query.days },
+  }).then((raw) => normalizeCooMetrics(raw));
+}
+
+/** Находки проекта: фильтры по виду, серьёзности и статусу (D15). */
+export function fetchCooFindings(
+  projectId: string,
+  query: CooFindingsQuery = {},
+): Promise<CooFindingsResponse> {
+  return apiRequest<unknown>(`/projects/${projectId}/coo/findings`, {
+    query: {
+      kind: query.kind || undefined,
+      severity: query.severity || undefined,
+      status: query.status || undefined,
+      limit: query.limit ?? DEFAULT_FINDINGS_LIMIT,
+    },
+  }).then((raw) => normalizeCooFindings(raw));
+}

@@ -1,7 +1,12 @@
 /*
- * Дизайн-система berry: базовые компоненты.
- * Все значения — CSS-переменные из tokens.css.
+ * Дизайн-система berry: базовые компоненты (D13).
+ *
+ * Все значения — CSS-переменные из tokens.css. Прямых цветов и размеров
+ * здесь нет: цвет, отступы, типографику и радиус задают токены.
+ * Растровые примитивы подключаются классами `bd-pattern--*` из patterns.css.
  */
+
+@import './patterns.css';
 
 /* Кнопка. */
 
@@ -32,11 +37,13 @@
 
 .bd-button--primary {
   background: var(--color-accent);
+  border-color: var(--color-accent);
   color: var(--color-on-accent);
 }
 
 .bd-button--primary:hover:not(:disabled) {
   background: var(--color-accent-hover);
+  border-color: var(--color-accent-hover);
 }
 
 .bd-button--secondary {
@@ -52,6 +59,7 @@
 .bd-button--ghost {
   background: transparent;
   color: var(--color-text-muted);
+  border-color: transparent;
 }
 
 .bd-button--ghost:hover:not(:disabled) {
@@ -61,11 +69,13 @@
 
 .bd-button--danger {
   background: var(--color-danger);
+  border-color: var(--color-danger);
   color: var(--color-on-danger);
 }
 
 .bd-button--danger:hover:not(:disabled) {
   background: var(--color-danger-hover);
+  border-color: var(--color-danger-hover);
 }
 
 .bd-button--sm {
@@ -79,9 +89,9 @@
 }
 
 .bd-button__spinner {
-  width: var(--space-3);
-  height: var(--space-3);
-  border: 2px solid currentcolor;
+  width: var(--size-spinner);
+  height: var(--size-spinner);
+  border: var(--size-spinner-border) solid currentcolor;
   border-right-color: transparent;
   border-radius: var(--radius-pill);
   animation: bd-spin var(--duration-normal) linear infinite;
@@ -176,6 +186,22 @@ textarea.bd-field__control {
   padding: 0;
 }
 
+/* Флажок. */
+
+.bd-checkbox {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--font-size-sm);
+  color: var(--color-text);
+}
+
+.bd-checkbox input {
+  width: var(--size-status-mark);
+  height: var(--size-status-mark);
+  accent-color: var(--color-accent);
+}
+
 /* Карточка. */
 
 .bd-card {
@@ -245,10 +271,11 @@ textarea.bd-field__control {
 }
 
 .bd-table th {
+  background: var(--color-surface-sunken);
   font-size: var(--font-size-xs);
   font-weight: var(--font-weight-semibold);
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: var(--letter-spacing-wide);
   color: var(--color-text-muted);
   white-space: nowrap;
 }
@@ -271,6 +298,237 @@ textarea.bd-field__control {
   font-size: var(--font-size-sm);
 }
 
+/* Список. */
+
+.bd-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  overflow: hidden;
+}
+
+.bd-list__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+
+.bd-list__item:last-child {
+  border-bottom: none;
+}
+
+.bd-list__main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.bd-list__title {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text);
+}
+
+.bd-list__description {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.bd-list__meta {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.bd-list__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.bd-list__empty {
+  padding: var(--space-6) var(--space-4);
+  text-align: center;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+  background-color: var(--color-surface-sunken);
+}
+
+/* Вкладки. */
+
+.bd-tabs-wrapper {
+  display: flex;
+  flex-direction: column;
+}
+
+.bd-tabs {
+  display: flex;
+  gap: var(--space-1);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+
+.bd-tabs__tab {
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid transparent;
+  border-bottom: none;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-family: inherit;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+.bd-tabs__tab:hover:not(:disabled) {
+  background: var(--color-surface-sunken);
+  color: var(--color-text);
+}
+
+.bd-tabs__tab[aria-selected='true'] {
+  background: var(--color-text);
+  border-color: var(--color-border);
+  color: var(--color-surface);
+}
+
+.bd-tabs__tab:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.bd-tabs__panel {
+  padding-top: var(--space-4);
+  font-size: var(--font-size-sm);
+  color: var(--color-text);
+}
+
+/* Метка статуса: смысл не только в цвете — текст, форма и узор. */
+
+.bd-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: calc(var(--control-height) - var(--space-4));
+  padding: 0 var(--space-2);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+}
+
+.bd-status__mark {
+  width: var(--size-status-mark);
+  height: var(--size-status-mark);
+  border: var(--border-width) solid var(--color-text);
+  background-color: transparent;
+}
+
+/* Узор метки задаёт класс из patterns.css: форма и текст несут смысл, а не цвет. */
+.bd-status--accent .bd-status__mark {
+  background-color: var(--color-accent);
+  border-color: var(--color-accent);
+}
+
+.bd-status--success .bd-status__mark {
+  background-color: var(--color-text);
+}
+
+.bd-status--running .bd-status__mark,
+.bd-status--warning .bd-status__mark,
+.bd-status--danger .bd-status__mark {
+  background-color: var(--color-surface);
+}
+
+.bd-status__label {
+  color: var(--color-text);
+}
+
+/* Пустое состояние. */
+
+.bd-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-8) var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface-sunken);
+  text-align: center;
+}
+
+.bd-empty__title {
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text);
+}
+
+.bd-empty__description {
+  max-width: var(--content-max-width);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.bd-empty__action {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+/* Заголовок раздела. */
+
+.bd-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.bd-section__header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.bd-section__title {
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: var(--letter-spacing-wide);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.bd-section__rule {
+  flex: 1 1 auto;
+  height: var(--pattern-stripe-gap);
+  background-color: var(--color-surface-sunken);
+}
+
+.bd-section__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
 /* Уведомление. */
 
 .bd-alert {
@@ -278,44 +536,58 @@ textarea.bd-field__control {
   flex-direction: column;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
-  border: var(--border-width) solid var(--color-border);
+  border: var(--border-width) solid var(--color-border-strong);
   border-left-width: var(--border-width-accent);
   border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
   font-size: var(--font-size-sm);
 }
 
 .bd-alert__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   font-weight: var(--font-weight-semibold);
+  color: var(--color-text);
+}
+
+.bd-alert__marker {
+  width: var(--size-status-mark);
+  height: var(--size-status-mark);
+  border: var(--border-width) solid var(--color-text);
+  background-color: var(--color-text);
 }
 
 .bd-alert--info {
   background: var(--color-accent-soft);
-  border-left-color: var(--color-accent);
-  color: var(--color-text);
+  border-color: var(--color-accent);
+}
+
+.bd-alert--info .bd-alert__marker {
+  background-color: var(--color-accent);
+  border-color: var(--color-accent);
 }
 
 .bd-alert--success {
   background: var(--color-success-soft);
-  border-left-color: var(--color-success);
-  color: var(--color-text);
+  border-color: var(--color-border-strong);
 }
 
 .bd-alert--warning {
   background: var(--color-warning-soft);
-  border-left-color: var(--color-warning);
-  color: var(--color-text);
+  border-color: var(--color-border-strong);
 }
 
 .bd-alert--error {
   background: var(--color-danger-soft);
-  border-left-color: var(--color-danger);
-  color: var(--color-text);
+  border-color: var(--color-border-strong);
 }
 
 .bd-alert__body {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+  color: var(--color-text);
 }
 
 /* Метка. */
@@ -326,7 +598,7 @@ textarea.bd-field__control {
   height: calc(var(--control-height) - var(--space-4));
   padding: 0 var(--space-2);
   border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   background: var(--color-surface-sunken);
   color: var(--color-text-muted);
   font-size: var(--font-size-xs);
@@ -336,25 +608,25 @@ textarea.bd-field__control {
 
 .bd-badge--accent {
   background: var(--color-accent-soft);
-  border-color: transparent;
+  border-color: var(--color-accent);
   color: var(--color-accent);
 }
 
 .bd-badge--success {
   background: var(--color-success-soft);
-  border-color: transparent;
+  border-color: var(--color-border-strong);
   color: var(--color-success);
 }
 
 .bd-badge--warning {
   background: var(--color-warning-soft);
-  border-color: transparent;
+  border-color: var(--color-border-strong);
   color: var(--color-warning);
 }
 
 .bd-badge--danger {
   background: var(--color-danger-soft);
-  border-color: transparent;
+  border-color: var(--color-border-strong);
   color: var(--color-danger);
 }
 

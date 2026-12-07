@@ -14,6 +14,8 @@ import type { Notification, Role } from '../../api/types';
 import { formatDateTime } from '../format';
 import { canReadNotifications, canWriteNotifications } from '../permissions';
 import { Badge, Button } from '../../design/components';
+import { getImprovement } from '../../surfaces/improvements/api';
+import { notificationPath } from '../../surfaces/improvements/improvements-model';
 import './notifications.css';
 
 /** Интервал опроса счётчика непрочитанных уведомлений (D10). */
@@ -159,8 +161,31 @@ export function NotificationsMenu({ role }: NotificationsMenuProps) {
     }
   };
 
-  /** Переход к поверхности задачи: адрес собирается из карточки задачи. */
-  const handleOpenTask = async (notification: Notification) => {
+  /**
+   * Переход к поверхности уведомления: адрес собирается из самой сущности.
+   *
+   * Уведомление о предложении улучшения ведёт на карточку предложения, остальные —
+   * на задачу. Workspace и проект берутся из карточки: в уведомлении их нет.
+   */
+  const handleOpenTarget = async (notification: Notification) => {
+    if (notification.kind === 'imp_proposed') {
+      if (!notification.imp_id) {
+        setError('Уведомление не связано с предложением.');
+        return;
+      }
+      setBusyId(notification.id);
+      try {
+        const card = await getImprovement(notification.imp_id);
+        setOpen(false);
+        navigate(notificationPath(notification, card));
+      } catch (cause) {
+        setError(targetUnavailableMessage(cause));
+      } finally {
+        setBusyId(null);
+      }
+      return;
+    }
+
     if (!notification.task_id) {
       setError('Уведомление не связано с задачей.');
       return;
@@ -170,20 +195,20 @@ export function NotificationsMenu({ role }: NotificationsMenuProps) {
       const card = await getTaskCard(notification.task_id);
       const task = card.task;
       setOpen(false);
-      navigate(`/workspaces/${task.workspace_id}/projects/${task.project_id}/tasks/${task.id}`);
+      navigate(notificationPath(notification, task));
     } catch (cause) {
-      setError(taskUnavailableMessage(cause));
+      setError(targetUnavailableMessage(cause));
     } finally {
       setBusyId(null);
     }
   };
 
-  /** Выбор уведомления: отметка прочитанным и переход к поверхности задачи. */
+  /** Выбор уведомления: отметка прочитанным и переход к поверхности. */
   const handleSelect = async (notification: Notification) => {
     setError(null);
     const marked = await handleMarkRead(notification);
     if (!marked) return;
-    await handleOpenTask(notification);
+    await handleOpenTarget(notification);
   };
 
   if (!canRead) return null;
@@ -278,10 +303,10 @@ export function NotificationsMenu({ role }: NotificationsMenuProps) {
   );
 }
 
-/** Сообщение о недоступной карточке задачи: 404 и 403 — разные причины. */
-function taskUnavailableMessage(cause: unknown): string {
+/** Сообщение о недоступной сущности уведомления: 404 и 403 — разные причины. */
+function targetUnavailableMessage(cause: unknown): string {
   if (cause instanceof ApiError && (cause.status === 403 || cause.status === 404)) {
-    return 'Задача недоступна: нет прав доступа или задача удалена.';
+    return 'Объект уведомления недоступен: нет прав доступа или он удалён.';
   }
   return errorMessage(cause);
 }

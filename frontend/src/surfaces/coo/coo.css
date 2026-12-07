@@ -1,0 +1,37 @@
+/*
+ * Поверхность COO: блоки метрик и список находок.
+ * Значения берутся из токенов дизайн-системы (design/tokens.css).
+ */
+
+.coo-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(var(--surface-min-width), 1fr));
+  gap: var(--space-4);
+  margin-bottom: var(--space-5);
+}
+
+.coo-metric {
+  min-width: 0;
+}
+
+.coo-findings {
+  margin-bottom: var(--space-5);
+}
+
+.coo-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(var(--surface-min-width), 1fr));
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.coo-finding-kind {
+  margin-right: var(--space-2);
+  font-weight: var(--font-weight-medium);
+}
+
+.coo-finding-subject {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}

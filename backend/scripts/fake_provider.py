@@ -39,12 +39,21 @@
 
 Готовые сценарии офисных тулзов задаются метками `[office:<имя>]` в последнем сообщении
 пользователя: `task_create`, `handoff`, `handoff_analyst`, `handoff_developer`,
-`handoff_tester`, `ask_human`, `request_acceptance`, `artifact_create`, `open_surface`.
+`handoff_tester`, `ask_human`, `request_acceptance`, `artifact_create`, `open_surface`,
+`open_surface_workflow`, `open_surface_artifact`, `open_surface_questions`,
+`open_surface_approvals`.
 Аргументы сценария соответствуют схемам каталога тулзов; JSON-объект в метке переопределяет их
 поля. Сценарий `handoff` рассчитан на отправителя `ceo` и на вызов внутри шага задачи: для
 handoff из основной сессии проекта в метке нужно передать `task_id`. Сценарии
 `handoff_analyst`, `handoff_developer` и `handoff_tester` рассчитаны на отправителя
 `team_lead`: payload соответствует контракту получателя.
+
+Сценарии `open_surface_*` открывают поверхности проекта: `open_surface` — доску,
+`open_surface_workflow` — граф воркфлоу задачи, `open_surface_artifact` — артефакт задачи,
+`open_surface_questions` и `open_surface_approvals` — очереди человека. Фиктивный провайдер
+не знает базу, поэтому идентификаторы задачи и артефакта передаются переопределением в метке:
+`[office:open_surface_workflow {"params": {"task_id": "<идентификатор>"}}]`. Поле `params`
+переопределяется целиком, а очереди человека параметров не требуют.
 
 Сообщение шага задачи собирает офис, поэтому меток в нём нет. Ход без меток берёт сценарий по
 имени модели: `fake-office-handoff-analyst`, `fake-office-handoff-developer`,
@@ -252,6 +261,20 @@ OFFICE_SCENARIOS: dict[str, tuple[ToolSpec, ...]] = {
         ),
     ),
     "open_surface": (ToolSpec(name="open_surface", arguments={"surface": "board"}),),
+    # Поверхности задачи: идентификаторы задачи и артефакта провайдер не знает,
+    # поэтому они приходят переопределением в метке `[office:...]`.
+    "open_surface_workflow": (
+        ToolSpec(name="open_surface", arguments={"surface": "workflow", "params": {"task_id": ""}}),
+    ),
+    "open_surface_artifact": (
+        ToolSpec(
+            name="open_surface",
+            arguments={"surface": "artifact", "params": {"task_id": "", "artifact_id": ""}},
+        ),
+    ),
+    # Очереди человека: поверхности уровня workspace, параметров не требуют.
+    "open_surface_questions": (ToolSpec(name="open_surface", arguments={"surface": "questions"}),),
+    "open_surface_approvals": (ToolSpec(name="open_surface", arguments={"surface": "approvals"}),),
 }
 
 

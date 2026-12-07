@@ -1,0 +1,40 @@
+/*
+ * Поверхность настроек проекта: вкладки разделов и метаданные ролей.
+ * Все значения — CSS-переменные из tokens.css.
+ */
+
+.ps-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.ps-meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.ps-meta__row {
+  display: flex;
+  gap: var(--space-3);
+  font-size: var(--font-size-sm);
+}
+
+.ps-meta__row dt {
+  flex: 0 0 12rem;
+  color: var(--color-text-muted);
+}
+
+.ps-meta__row dd {
+  margin: 0;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.ps-badges {
+  display: inline-flex;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+}
