@@ -255,6 +255,8 @@ def test_coo_and_imp_token_scopes() -> None:
     assert not scope_allows(frozenset({"coo:read"}), Action.COO_RUN)
     assert not scope_allows(frozenset({"imp:read"}), Action.IMP_TRIAGE)
     assert {"coo:read", "coo:write", "imp:read", "imp:write"} <= TOKEN_SCOPES
+
+
 def test_surface_read_scope_is_separate_from_stream_scope() -> None:
     # Реестр поверхностей читают все роли; поток поверхностей остаётся потоком журнала.
     for role in Role:

@@ -24,6 +24,7 @@ from app.api.routes import (
     coo,
     diagnostics,
     events,
+    improvements,
     mcp_servers,
     members,
     notifications,
@@ -152,6 +153,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(members.router, prefix="/api")
     app.include_router(projects.router, prefix="/api")
     app.include_router(coo.router, prefix="/api")
+    app.include_router(improvements.router, prefix="/api")
     app.include_router(providers.router, prefix="/api")
     app.include_router(providers.assignments_router, prefix="/api")
     app.include_router(providers.project_assignments_router, prefix="/api")
