@@ -6,6 +6,7 @@ import {
   createProject,
   ensureOwnerSession,
   getOwnerWorkspaceId,
+  seedModelChain,
   signInOwner,
 } from './helpers';
 
@@ -79,6 +80,12 @@ test('доска проекта: задачи по статусам, карто�
     const newTaskId = await createTask(api, csrf, projectId, 'Задача без шага');
     const activeTaskId = await createTask(api, csrf, projectId, 'Задача в работе');
     const cancelledTaskId = await createTask(api, csrf, projectId, 'Отменённая задача');
+    // Шаг запускается только при назначенной модели. Медленная модель держит ход шага
+    // активным, пока доска проверяет карточку: быстрая модель завершила бы шаг за секунды.
+    await seedModelChain(api, csrf, workspaceId, {
+      providerName: uniqueName('Фиктивный провайдер доски'),
+      modelIds: ['fake-slow'],
+    });
     await startHumanStep(api, csrf, activeTaskId, 'developer');
     await cancelTask(api, csrf, cancelledTaskId);
 
@@ -106,7 +113,8 @@ test('доска проекта: задачи по статусам, карто�
     const activeCard = activeColumn.getByTestId(`task-card-${activeTaskId}`);
     await expect(activeCard).toContainText('Задача в работе');
     await expect(activeCard).toContainText('Роль: Разработчик');
-    await expect(activeCard).toContainText('в очереди');
+    // Состояние активного шага: воркер мог уже взять шаг в работу (задача 8.4).
+    await expect(activeCard).toContainText(/в очереди|выполняется/);
 
     // Колонка отменённых задач.
     const cancelledColumn = surface(page).getByTestId('board-column-cancelled');

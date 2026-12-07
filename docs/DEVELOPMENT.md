@@ -265,6 +265,7 @@ uv run python scripts/fake_provider.py --port 8001 --api-key fake-key
 | Имя модели или метка | Поведение |
 |---|---|
 | `fake-gpt` | потоковый ответ из нескольких фрагментов |
+| `fake-slow` | пауза 30 секунд перед ответом: ход остаётся активным, пока сценарий проверяет состояние шага |
 | `fake-fail-auth`, `[fail:auth]` | 401: неверный ключ |
 | `fake-fail-rate-limited`, `[fail:rate_limited]` | 429 |
 | `fake-fail-unavailable`, `[fail:unavailable]` | 503 |
@@ -276,8 +277,18 @@ uv run python scripts/fake_provider.py --port 8001 --api-key fake-key
 | `[delay:<секунды>]` | пауза перед ответом |
 | `[chunks:<n>]` | число фрагментов потока |
 | `[cached:<n>]` | кэшированные токены в usage |
-| `[office:<имя>]` | готовый сценарий офисного тулза: `task_create`, `handoff`, `ask_human`, `request_acceptance`, `artifact_create`, `open_surface` |
+| `[office:<имя>]` | готовый сценарий офисного тулза: `task_create`, `handoff`, `handoff_analyst`, `handoff_developer`, `handoff_tester`, `ask_human`, `request_acceptance`, `artifact_create`, `open_surface` |
 | `[office:<имя> {json}]` | тот же сценарий с переопределением аргументов |
+| `fake-office-<сценарий>` | сценарий офисных тулзов по имени модели: ход шага задачи без меток в сообщении |
+
+Сценарии `handoff_analyst`, `handoff_developer` и `handoff_tester` рассчитаны на отправителя
+`team_lead`: payload соответствует контракту получателя.
+
+Сообщение шага задачи собирает офис, поэтому меток в нём нет. Ход без меток берёт сценарий по
+имени модели: `fake-office-handoff-analyst`, `fake-office-handoff-developer`,
+`fake-office-handoff-tester`, `fake-office-ask-human`, `fake-office-request-acceptance` и
+`fake-office-ask-then-accept` (вопрос человеку, затем приёмка задачи в одном ходе). Модель с
+таким именем назначается на роль проекта, и шаг этой роли идёт по сценарию.
 
 Ключ авторизации задаётся `--api-key` (по умолчанию `fake-key`): без него сервер отвечает 401.
 Адрес `http://127.0.0.1:8001/v1` приватный, поэтому для провайдера с таким base URL нужен

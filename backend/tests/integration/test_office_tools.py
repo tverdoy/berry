@@ -308,7 +308,7 @@ async def test_second_handoff_in_step_keeps_error_code(
     _, _step, setup = await _step_turn(
         db_session, workspace_id=workspace_id, project_id=project_id, task=task
     )
-    arguments = {
+    arguments: dict[str, object] = {
         "to_role": ROLE_ANALYST,
         "summary": SUMMARY,
         "payload": {"goal": "Цель части задачи"},

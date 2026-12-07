@@ -592,3 +592,93 @@ Handoff без `from_step` — из основной сессии проекта
 | `payload_size` | размер payload в байтах UTF-8 |
 
 Тулз `handoff` и маршруты задач реализуются задачами 3.4 и 3.5 change `office-core`.
+
+## Сценарий: от чистой установки до принятой задачи
+
+Сценарий рассчитан на пустую установку и проверяет путь офиса целиком: задача ассистента,
+передача ролям, вопрос человеку, приёмка и доска со статусом `done`.
+
+Подготовка:
+
+```bash
+make up                       # Postgres, миграции, API, воркер и фиктивный провайдер
+cd frontend && pnpm dev       # интерфейс на http://localhost:5173
+```
+
+Нужны настройки `BERRY_MASTER_KEY` — без него API не создаёт провайдеров — и
+`BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS=true` для фиктивного провайдера. Полный список —
+в `docs/DEVELOPMENT.md`.
+
+Шаг 1. Провайдер, модель и назначение ролей. Создайте провайдера типа `openai_compatible` с
+адресом фиктивного провайдера, добавьте модели и назначьте цепочку на workspace — как в
+сценарии `docs/AGENT_RUNTIME.md`. Ролям проекта цепочка задаётся отдельно:
+
+```bash
+curl -s -b cookies.txt -X PUT \
+  localhost:8000/api/projects/$PROJECT/roles/tester/assignment \
+  -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \
+  -d '{"model_ids": ["<идентификатор модели>"]}'
+```
+
+Эффективная цепочка роли: назначение роли, затем проекта, затем workspace (D8). Каталог
+ролей с цепочкой каждой — `GET /api/projects/{project_id}/roles`.
+
+Шаг 2. Задача от ассистента. Откройте проект: слева панель ассистента, справа доска.
+Отправьте сообщение с просьбой завести задачу — ассистент в роли `ceo` вызывает
+`task_create`, и задача появляется на доске в колонке «новая».
+
+Шаг 3. Передача ролям. Ассистент передаёт задачу тулзом `handoff`: создаётся шаг с ролью
+`team_lead` и источником `agent`, задача переходит в `in_progress`. Руководитель команды
+передаёт задачу дальше — следующий шаг получает роль из payload handoff, а его вход —
+payload и сводка предыдущей роли.
+
+Шаг 4. Вопрос человеку. Роль шага вызывает `ask_human`: шаг переходит в `waiting_human`,
+задача — в `blocked_on_human`, участникам с правом `question.answer` приходит уведомление,
+а в чате и в поверхности задачи появляется карточка вопроса. Ответ:
+
+```bash
+curl -s -b cookies.txt "localhost:8000/api/projects/$PROJECT/questions?status=pending"
+curl -s -b cookies.txt -X POST localhost:8000/api/questions/$QUESTION/answer \
+  -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \
+  -d '{"answer": "Срок сдачи — пятница."}'
+```
+
+После ответа шаг возвращается в `running`, а ход продолжается. Повторный ответ на тот же
+вопрос даёт 409.
+
+Шаг 5. Приёмка. Роль с правом на приёмку вызывает `request_acceptance`: задача переходит в
+`awaiting_acceptance`, в чате и в поверхности задачи появляется карточка приёмки. Owner или
+admin подтверждает приёмку:
+
+```bash
+curl -s -b cookies.txt \
+  "localhost:8000/api/approvals?status=pending&kind=task_acceptance&project_id=$PROJECT"
+curl -s -b cookies.txt -X POST localhost:8000/api/approvals/$APPROVAL/decide \
+  -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \
+  -d '{"decision": "approve", "comment": "Принято"}'
+```
+
+Отклонение возвращает роли результат `acceptance_denied` с комментарием, и ход продолжается;
+повторное решение по тому же запросу даёт 409.
+
+Шаг 6. Проверка состояния.
+
+```bash
+curl -s -b cookies.txt localhost:8000/api/tasks/$TASK
+curl -s -b cookies.txt localhost:8000/api/projects/$PROJECT/tasks
+```
+
+Ожидаемый результат: задача в статусе `done`, шаги — `succeeded`; в карточке задачи видны
+шаги с handoff, вопрос с ответом и подтверждённая приёмка; на доске задача стоит в колонке
+«готова». В журнале событий — `task.created`, `handoff.created`, `task.step_started`,
+`question.asked`, `question.answered`, `approval.requested`, `approval.approved`,
+`task.status_changed`; тексты задачи, вопроса, ответа и payload handoff в журнал не попадают.
+
+На фиктивном провайдере сценарий воспроизводится без реальной модели: сообщение
+ассистента несёт метки `[office:task_create]` и `[office:handoff {"task_id": "..."}]`, а
+сценарий шага задаёт модель роли с именем `fake-office-*` — сообщение шага собирает офис,
+поэтому меток в нём нет (см. `docs/DEVELOPMENT.md`).
+
+Сценарий проверяется e2e-прогоном `frontend/e2e/office-phase4.spec.ts` на чистой установке:
+владелец создаётся через API, задачу создаёт ассистент, вопрос и приёмку решает участник
+в поверхности задачи, а доска показывает задачу в статусе `done`.

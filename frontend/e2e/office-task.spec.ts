@@ -6,6 +6,7 @@ import {
   createProject,
   ensureOwnerSession,
   getOwnerWorkspaceId,
+  seedModelChain,
   signInOwner,
 } from './helpers';
 
@@ -75,6 +76,12 @@ test('поверхность задачи: статус, шаги, коммен�
     const projectId = await createProject(api, csrf, workspaceId, uniqueName('Проект задачи'));
     const title = uniqueName('Задача поверхности');
     const taskId = await createTask(api, csrf, projectId, title);
+    // Шаг запускается только при назначенной модели: медленная модель держит шаг активным,
+    // пока поверхность проверяет карточку.
+    await seedModelChain(api, csrf, workspaceId, {
+      providerName: uniqueName('Фиктивный провайдер поверхности'),
+      modelIds: ['fake-slow'],
+    });
     await startStep(api, csrf, taskId, 'analyst');
 
     await signInOwner(page);
