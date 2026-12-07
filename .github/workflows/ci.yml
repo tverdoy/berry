@@ -502,7 +502,7 @@ jobs:
           uv run python scripts/backup_restore.py restore --backup /tmp/berry-backup/berry.dump --source-database-url "$BERRY_DATABASE_URL" --target-database-url postgresql+asyncpg://berry:berry@localhost:5432/berry_restore | tee restore.log
         working-directory: backend
       - name: Integration-тесты бэкапа и восстановления
-        run: uv run pytest tests/integration/test_backup_restore.py -q
+        run: uv run pytest tests/integration/test_backup_restore.py tests/integration/test_backup_secrets.py -q
         working-directory: backend
       - name: Сохранить отчёт бэкапа
         if: always()

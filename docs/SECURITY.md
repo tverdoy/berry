@@ -1,7 +1,7 @@
 # Security
 
 Ревью безопасности Phase 1 (change `office-foundation`), Phase 2 (change
-`office-agent-runtime`), Phase 3 (change `office-tools-sandbox`) и Phase 4 (change `office-core`).
+`office-agent-runtime`), Phase 3 (change `office-tools-sandbox`), Phase 4 (change `office-core`) и Phase 8 (change `office-hardening`).
 Каждый пункт чеклиста закрыт и подкреплён автоматической проверкой: расхождение чеклиста с
 тестами ловит `tests/unit/test_security_doc.py`.
 
@@ -111,6 +111,18 @@
 | 83 | Чтение артефактов и уведомлений не публикует событий и не раскрывает чужой workspace | закрыт | `tests/integration/test_office_artifact_routes.py::test_reading_artifacts_publishes_no_events`, `tests/integration/test_office_artifacts.py::test_list_task_artifacts_hides_other_workspace`, `tests/integration/test_office_artifacts.py::test_get_artifact_hides_other_workspace`, `tests/integration/test_office_notification_routes.py::test_mark_read_of_foreign_notification_is_not_found` |
 | 84 | Тулзы вопроса, приёмки и артефакта вне шага задачи отклоняются: у хода основной сессии шага нет | закрыт | `tests/integration/test_office_questions.py::test_ask_human_tool_outside_step_is_invalid_arguments`, `tests/integration/test_office_artifacts.py::test_artifact_create_tool_outside_step_requires_task_id` |
 | 85 | Отмена задачи запрашивает отмену хода шага и закрывает его ожидающие вопросы и подтверждения; песочницу отменённого хода останавливает воркер | закрыт | `tests/integration/test_office_step_cancel.py::test_cancel_task_requests_turn_cancel_and_cancels_step`, `tests/integration/test_office_step_cancel.py::test_cancel_task_cancels_queued_turn_before_it_starts`, `tests/integration/test_office_step_cancel.py::test_cancelled_turn_stops_sandbox` |
+| 86 | Режим песочницы (`BERRY_SANDBOX_DOCKER_MODE`): в production запрещены корневой сокет и прокси, в режиме `rootless` код агента не работает от root | закрыт | `tests/unit/test_config_validation.py::test_production_rejects_local_rootful_mode`, `tests/unit/test_config_validation.py::test_production_rejects_proxy_mode`, `tests/unit/test_config_validation.py::test_rootless_mode_rejects_root_agent_identity` |
+| 87 | Адрес демона с учётными данными не попадает в логи, метрики, спаны и события | закрыт | `tests/unit/test_sandbox_driver.py::test_daemon_error_without_credentials`, `tests/unit/test_sandbox_driver.py::test_container_gets_mode_and_not_the_address`, `tests/unit/test_metrics_tools.py::test_daemon_metric_hides_the_daemon_address` |
+| 88 | Недоступность демона песочницы видна в наблюдаемости (метрика `sandbox_daemon_reachable`), а тулзы песочницы отвечают кодом `sandbox_unavailable` | закрыт | `tests/integration/test_worker_sandbox_daemon.py::test_worker_startup_checks_daemon`, `tests/integration/test_worker_sandbox_daemon.py::test_periodic_check_reports_unreachable_daemon`, `tests/integration/test_sandbox_proxy.py::test_proxy_unavailable_is_reported` |
+| 89 | В режиме `remote` рабочая копия проверяется на хосте демона: расхождение путей не считается рабочей песочницей | закрыт | `tests/integration/test_sandbox_remote_host.py::test_remote_mode_requires_workspace_path` |
+| 90 | Phase 8 не добавляет прав, ролей и маршрутов: матрица policy, таблица прав и набор маршрутов API не изменились | закрыт | `tests/unit/test_policy.py::test_phase_eight_adds_no_roles_and_no_actions`, `tests/unit/test_access_doc.py::test_access_doc_has_no_new_rights`, `tests/integration/test_api_security.py::test_api_route_set_is_not_extended` |
+| 91 | Операции обслуживания (бэкап, восстановление, обновление) выполняет оператор через CLI и контейнеры: сетевого маршрута для них нет | закрыт | `tests/integration/test_api_security.py::test_no_backup_or_restore_routes_are_exposed`, `tests/unit/test_operations_doc.py::test_maintenance_operations_have_no_network_interface` |
+| 92 | Запуск песочниц без корневого доступа к демону Docker: профили `rootless` и `remote` не дают воркеру корневой сокет | закрыт | `tests/unit/test_compose_sandbox.py::test_rootless_profile_has_no_root_socket`, `tests/unit/test_compose_sandbox.py::test_remote_profile_has_no_docker_socket_at_all`, `tests/unit/test_sandbox_driver.py::test_rootless_mode_uses_user_socket`, `tests/unit/test_config_validation.py::test_rootless_mode_requires_explicit_agent_identity` |
+| 93 | Пул ожидания ходов: ожидание человека не занимает слот активного пула, насыщение пула видно в метриках и не теряет ход | закрыт | `tests/unit/test_worker_pool.py::test_waiting_turn_releases_active_slot`, `tests/unit/test_worker_pool.py::test_waiting_pool_saturation_keeps_turn_in_active_pool`, `tests/integration/test_worker_waiting_pool.py::test_saturated_waiting_pool_keeps_turn_in_active_pool`, `tests/integration/test_worker_observability.py::test_pool_gauges_match_pool_state` |
+| 94 | Время ожидания человека измеряется без содержимого переписки: метрика содержит только вид ожидания | закрыт | `tests/unit/test_worker_pool.py::test_waiting_slot_measures_wait_without_content`, `tests/integration/test_worker_observability.py::test_wait_metric_contains_only_kind_label` |
+| 95 | Бэкап: мастер-ключ и расшифрованные секреты не попадают в дамп, в вывод процедуры и в текст ошибок восстановления | закрыт | `tests/integration/test_backup_secrets.py::test_backup_archive_contains_no_master_key_and_only_encrypted_secrets`, `tests/integration/test_backup_secrets.py::test_backup_procedure_output_contains_no_secrets`, `tests/integration/test_backup_secrets.py::test_restore_error_text_contains_no_secrets`, `tests/integration/test_backup_secrets.py::test_restore_divergence_report_contains_no_secrets` |
+| 96 | Восстановление проверяется: счётчики состояния и контрольная сумма журнала событий сверяются с исходной базой, расхождение даёт ненулевой код | закрыт | `tests/integration/test_backup_restore.py::test_restore_matches_source_database`, `tests/integration/test_backup_restore.py::test_restore_reports_divergence` |
+| 97 | Файл бэкапа доступен только владельцу и хранится вне репозитория | закрыт | `tests/integration/test_backup_restore.py::test_backup_creates_dump_with_owner_only_rights`, `tests/integration/test_backup_restore.py::test_backup_refuses_path_inside_repository`, `tests/unit/test_backup_restore.py::test_backup_path_inside_repository_is_rejected` |
 
 ## Требования к эксплуатации
 
@@ -148,7 +160,8 @@
 - Имена HTTP-заголовков MCP-серверов не валидируются: значения шифруются, имена передаются
   клиенту как есть, неверные отклоняет HTTP-клиент при вызове.
 - Воркер управляет контейнерами через Docker: компрометация воркера даёт доступ к Docker-хосту.
-  Запуск песочниц без такого доступа — Phase 8.
+  В production корневой сокет и прокси запрещены (пункт 86), но в режимах `rootless` и
+  `remote` побег из песочницы даёт права пользователя воркера, а не root хоста.
 
 ## Остаточные риски Phase 4
 
@@ -160,6 +173,37 @@
 - Ход, ждущий ответа человека, держит исполнителя воркера: выделенный пул ходов ожидания — Phase 6.
 - Ожидание человека ограничено сроком вопроса и подтверждения: истёкший срок закрывает ход отказом,
   а не оставляет задачу в подвешенном состоянии (пункт 75).
+
+## Остаточные риски Phase 8
+
+Ревью безопасности песочницы и секретов Phase 8 проведено по коду и тестам фазы: ниже
+остаточные риски и решение по каждому. Закрытие пункта подтверждает человек — автоматические
+проверки покрывают известные каналы утечки, но не заменяют подтверждённое ревью.
+
+- Риск: в режиме `local_rootful` воркер управляет контейнерами через корневой сокет Docker,
+  поэтому компрометация воркера даёт права root на хосте. Решение: в production режим
+  запрещён (пункт 86), а для локальной установки оператор выбирает профиль `rootless` или
+  `remote` без корневого сокета (пункт 92).
+- Риск: в режиме `remote` песочница и её рабочая копия живут на другом хосте, и изоляция
+  зависит от его конфигурации и сетевой политики. Решение: режим требует явного пути рабочей
+  копии и проверяет её после старта (пункт 89), а профиль установки не даёт воркеру корневой
+  сокет (пункт 92).
+- Риск: мастер-ключ шифрования секретов не ротируется и хранится в окружении процесса, поэтому
+  его утечка раскрывает все секреты at rest, включая копии в бэкапах. Решение: мастер-ключ не
+  попадает в бэкап, логи, метрики и тексты ошибок (пункт 95), а ротация ключа и внешний
+  secrets-менеджер остаются вне scope (design D8).
+- Риск: бэкап содержит зашифрованные секреты, поэтому файл копии конфиденциален не меньше самой
+  базы. Решение: файл получает права 0600, каталог — 0700, путь внутри репозитория запрещён, а
+  мастер-ключ хранится отдельно от копий (пункт 97, `docs/OPERATIONS.md`).
+- Риск: расшифрованный ключ провайдера или токен репозитория существует в памяти процесса на
+  время вызова, поэтому дамп памяти процесса воркера содержит значение. Решение: значение не
+  попадает в логи, события, метрики и промпты (пункты 26, 27), а код агента исполняется в
+  отдельном контейнере без сети и без доступа к окружению API; снятие дампов памяти — зона
+  оператора.
+- Риск: пул ожидания ограничивает число ходов, ждущих человека, но уже начатые ходы при этом
+  не отменяются, и при массовом ожидании задачи копятся. Решение: насыщение пула видно в
+  метрике и алерте, ход остаётся в активном пуле и не теряется (пункт 93), а срок ожидания
+  ограничен (пункт 75).
 
 ## Что не входит в Phase 3
 
