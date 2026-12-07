@@ -156,6 +156,11 @@ class Settings(BaseSettings):
     otel_service_name: str = "berry-api"
     otel_exporter_otlp_endpoint: str | None = None
 
+    # Состояние бэкапа между процессами: процедура пишет файл, а API и воркер читают
+    # его перед отдачей /metrics. Без пути метрики бэкапа остаются нулевыми: они
+    # выставляются в отдельном процессе процедуры (D13).
+    backup_state_path: str | None = None
+
     @property
     def is_production(self) -> bool:
         return self.environment == "production"

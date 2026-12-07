@@ -22,6 +22,9 @@ x-app-env: &app-env
   BERRY_GIT_API_BASE_URL: http://fake-git-host:8002
   # Локальные репозитории нужны e2e-сценарию; в production запрещены (D6).
   BERRY_GIT_ALLOW_LOCAL_REPOS: "true"
+  # Состояние бэкапа между процессами: процедура пишет файл на хосте, а API и воркер
+  # читают его перед отдачей /metrics. Каталог монтируется в сервисы только на чтение.
+  BERRY_BACKUP_STATE_PATH: ${BERRY_BACKUP_STATE_PATH:-/var/lib/berry/backup/state.json}
 
 services:
   postgres:
@@ -61,6 +64,9 @@ services:
     environment:
       <<: *app-env
       BERRY_OTEL_SERVICE_NAME: berry-api
+    volumes:
+      # Каталог состояния бэкапа: пишет процедура на хосте, сервисам достаточно чтения.
+      - ${BERRY_BACKUP_STATE_DIR:-/var/lib/berry/backup}:/var/lib/berry/backup:ro
     ports:
       - "8000:8000"
     depends_on:
@@ -124,6 +130,8 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       # Каталог песочниц: рабочие копии и зеркала репозиториев (D5, D6).
       - ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}:${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
+      # Каталог состояния бэкапа: пишет процедура на хосте, сервисам достаточно чтения.
+      - ${BERRY_BACKUP_STATE_DIR:-/var/lib/berry/backup}:/var/lib/berry/backup:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -158,6 +166,8 @@ services:
       # Пользовательский сокет rootless-демона: /var/run/docker.sock не монтируется.
       - ${BERRY_ROOTLESS_DOCKER_SOCKET:-/run/user/1000/docker.sock}:/run/user/1000/docker.sock
       - ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}:${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
+      # Каталог состояния бэкапа: пишет процедура на хосте, сервисам достаточно чтения.
+      - ${BERRY_BACKUP_STATE_DIR:-/var/lib/berry/backup}:/var/lib/berry/backup:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -190,6 +200,8 @@ services:
       # Сокета Docker нет: только каталог песочниц и сертификаты TLS.
       - ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}:${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
       - ${BERRY_SANDBOX_CERT_DIR:-/etc/berry/certs}:/etc/berry/certs:ro
+      # Каталог состояния бэкапа: пишет процедура на хосте, сервисам достаточно чтения.
+      - ${BERRY_BACKUP_STATE_DIR:-/var/lib/berry/backup}:/var/lib/berry/backup:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -220,6 +232,8 @@ services:
       BERRY_SANDBOX_DOCKER_HOST: ${BERRY_SANDBOX_PROXY_HOST:-tcp://host.docker.internal:2375}
     volumes:
       - ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}:${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
+      # Каталог состояния бэкапа: пишет процедура на хосте, сервисам достаточно чтения.
+      - ${BERRY_BACKUP_STATE_DIR:-/var/lib/berry/backup}:/var/lib/berry/backup:ro
     depends_on:
       postgres:
         condition: service_healthy

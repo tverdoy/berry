@@ -129,7 +129,7 @@ docker compose -f deploy/compose.yaml logs api | grep "<correlation_id>"
 | `db_migrations_pending` | — | неприменённые ревизии миграций |
 | `backup_last_success_timestamp_seconds` | — | время последнего успешного бэкапа |
 | `backup_last_duration_seconds` | — | длительность последнего бэкапа |
-| `restore_check_failures_total` | — | неуспешные проверки восстановления |
+| `restore_check_failures_total` | — | число неуспешных проверок восстановления (из файла состояния) |
 | `restore_check_last_success_timestamp_seconds` | — | время последней успешной проверки восстановления |
 | `process_cpu_seconds_total` | `mode` | CPU-время процесса |
 | `process_resident_memory_bytes` | — | пиковая резидентная память |
@@ -405,6 +405,14 @@ cd backend && uv run python scripts/backup_restore.py restore \
 восстановления, `restore_check_failures_total` растёт при неудаче. Пропущенная проверка
 поднимает алерт `BackupStale` (бэкап старше суток) или `RestoreCheckFailed` (рост счётчика
 отказов).
+
+Процедура выполняется отдельным процессом, поэтому метрики она не выставляет напрямую: она
+пишет состояние в файл `BERRY_BACKUP_STATE_PATH`, а API и воркер читают его перед отдачей
+`/metrics`. Без настройки метрики бэкапа остаются нулевыми, и алерты `BackupStale` и
+`RestoreCheckFailed` не срабатывают никогда. В файле только числа: время последнего
+успешного бэкапа, длительность операции, число отказов проверки восстановления и время
+последней успешной проверки; файл создаётся с правами `0600`, секретов и путей в нём нет.
+Каталог состояния должен быть доступен процедуре на запись, а API и воркеру — на чтение.
 
 Перед деплоем делайте бэкап: миграции обратно совместимы (expand/contract), но состояние и
 event log — единственный источник истины.

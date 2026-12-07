@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from pathlib import Path
 
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
@@ -13,7 +14,8 @@ from prometheus_client import (
     generate_latest,
 )
 
-from app.core.config import SANDBOX_DOCKER_MODES
+from app.core.config import SANDBOX_DOCKER_MODES, get_settings
+from app.observability.backup_state import read_state
 from app.observability.process_metrics import ProcessResourceCollector
 
 
@@ -287,7 +289,9 @@ BACKUP_LAST_DURATION = Gauge(
     "backup_last_duration_seconds",
     "Длительность последнего бэкапа",
 )
-RESTORE_CHECK_FAILURES = Counter(
+# Число отказов — gauge, а не счётчик: значение приходит из файла состояния процедуры,
+# а не накапливается в процессе экспортера (D13).
+RESTORE_CHECK_FAILURES = Gauge(
     "restore_check_failures_total",
     "Неуспешные проверки восстановления",
 )
@@ -436,7 +440,25 @@ def record_migrations_pending(count: int) -> None:
     DB_MIGRATIONS_PENDING.set(count)
 
 
+def sync_backup_state() -> None:
+    """Переносит состояние бэкапа из файла процедуры в метрики экспортера (D13).
+
+    Бэкап и проверка восстановления идут отдельным процессом, поэтому без общего
+    состояния метрики в API и воркере оставались бы нулевыми и алерты не срабатывали.
+    """
+
+    raw = get_settings().backup_state_path
+    if not raw:
+        return
+    state = read_state(Path(raw))
+    BACKUP_LAST_SUCCESS_TIMESTAMP.set(state.last_success_timestamp)
+    BACKUP_LAST_DURATION.set(state.last_duration_seconds)
+    RESTORE_CHECK_FAILURES.set(state.restore_check_failures)
+    RESTORE_CHECK_LAST_SUCCESS_TIMESTAMP.set(state.restore_check_last_success_timestamp)
+
+
 def render_metrics() -> tuple[bytes, str]:
     """Возвращает тело ответа и content-type для эндпоинта /metrics."""
 
+    sync_backup_state()
     return generate_latest(), CONTENT_TYPE_LATEST

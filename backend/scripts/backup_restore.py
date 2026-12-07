@@ -45,6 +45,7 @@ from urllib.parse import quote
 
 import asyncpg  # type: ignore[import-untyped]
 from app.core.config import get_settings
+from app.observability.backup_state import bump_restore_check_failures, write_state
 from app.observability.metrics import (
     record_backup_success,
     record_restore_check_failure,
@@ -578,6 +579,49 @@ async def restore_backup(
     return RestoreResult(divergences=tuple(divergences), counters=counters, revision=revision)
 
 
+def _state_path() -> Path | None:
+    """Путь файла состояния бэкапа: без настройки состояние не сохраняется."""
+
+    raw = get_settings().backup_state_path
+    return Path(raw) if raw else None
+
+
+def record_backup_state(*, duration: float, timestamp: float) -> None:
+    """Свежесть бэкапа в файле состояния: его читает экспортер метрик (D13)."""
+
+    path = _state_path()
+    if path is None:
+        return
+    write_state(path, last_success_timestamp=timestamp, last_duration_seconds=duration)
+
+
+def record_restore_check_state(*, success: bool, timestamp: float) -> None:
+    """Результат проверки восстановления в файле состояния (D13)."""
+
+    path = _state_path()
+    if path is None:
+        return
+    if success:
+        write_state(path, restore_check_last_success_timestamp=timestamp)
+        return
+    bump_restore_check_failures(path)
+
+
+def _record_restore_check_failure() -> None:
+    """Отказ проверки восстановления: метрика процесса и файл состояния."""
+
+    record_restore_check_failure()
+    record_restore_check_state(success=False, timestamp=time.time())
+
+
+def _record_restore_check_success() -> None:
+    """Успешная проверка восстановления: метрика процесса и файл состояния."""
+
+    timestamp = time.time()
+    record_restore_check_success(timestamp=timestamp)
+    record_restore_check_state(success=True, timestamp=timestamp)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     """Разбор аргументов командной строки."""
 
@@ -629,7 +673,9 @@ def _run_backup(args: argparse.Namespace) -> int:
         print(f"БЭКАП НЕ СОЗДАН: {exc}", file=sys.stderr)
         return 1
 
-    record_backup_success(duration=result.duration, timestamp=time.time())
+    timestamp = time.time()
+    record_backup_success(duration=result.duration, timestamp=timestamp)
+    record_backup_state(duration=result.duration, timestamp=timestamp)
     print(f"[ok] дамп создан: {result.path}")
     print(f"[ok] размер: {result.size} байт, длительность: {result.duration:.2f} с")
     print(f"[ok] права файла: {_describe_mode(result.path)}")
@@ -641,6 +687,11 @@ def _run_backup(args: argparse.Namespace) -> int:
         f"[ok] backup_last_success_timestamp_seconds обновлена, "
         f"backup_last_duration_seconds: {result.duration:.2f} с"
     )
+    if _state_path() is None:
+        print(
+            "[warn] BERRY_BACKUP_STATE_PATH не задан: метрики бэкапа не попадут в "
+            "/metrics API и воркера, алерты BackupStale и RestoreCheckFailed не сработают"
+        )
     return 0
 
 
@@ -665,11 +716,11 @@ async def _run_restore(args: argparse.Namespace) -> int:
             drop_existing=args.drop_existing,
         )
     except BackupError as exc:
-        record_restore_check_failure()
+        _record_restore_check_failure()
         print(f"ПРОВЕРКА ВОССТАНОВЛЕНИЯ НЕ ПРОЙДЕНА: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:
-        record_restore_check_failure()
+        _record_restore_check_failure()
         print(
             f"ПРОВЕРКА ВОССТАНОВЛЕНИЯ НЕ ПРОЙДЕНА: неожиданная ошибка {type(exc).__name__}",
             file=sys.stderr,
@@ -677,13 +728,13 @@ async def _run_restore(args: argparse.Namespace) -> int:
         return 1
 
     if result.divergences:
-        record_restore_check_failure()
+        _record_restore_check_failure()
         print("ПРОВЕРКА ВОССТАНОВЛЕНИЯ НЕ ПРОЙДЕНА: расхождения данных:", file=sys.stderr)
         for divergence in result.divergences:
             print(f" - {divergence}", file=sys.stderr)
         return 1
 
-    record_restore_check_success(timestamp=time.time())
+    _record_restore_check_success()
     print("[ok] восстановление выполнено, счётчики и контрольная сумма журнала совпали")
     print(f"[ok] ревизия миграций: {result.revision}")
     for counter in result.counters:
