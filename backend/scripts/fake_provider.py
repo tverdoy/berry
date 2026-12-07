@@ -28,6 +28,7 @@
 | `[chunks:<n>]` | число фрагментов потока |
 | `[cached:<n>]` | кэшированные токены в usage |
 | `[office:<имя>]` | готовый сценарий офисного тулза |
+| `[office:coo_imp_create]` | предложение улучшения по находкам анализа COO |
 | `[office:<имя> {json}]` | тот же сценарий с переопределением аргументов |
 | `fake-office-<сценарий>` | сценарий офисных тулзов по имени модели: для шага задачи |
 
@@ -41,7 +42,7 @@
 пользователя: `task_create`, `handoff`, `handoff_analyst`, `handoff_developer`,
 `handoff_tester`, `ask_human`, `request_acceptance`, `artifact_create`, `open_surface`,
 `open_surface_workflow`, `open_surface_artifact`, `open_surface_questions`,
-`open_surface_approvals`.
+`open_surface_approvals`, `coo_imp_create`.
 Аргументы сценария соответствуют схемам каталога тулзов; JSON-объект в метке переопределяет их
 поля. Сценарий `handoff` рассчитан на отправителя `ceo` и на вызов внутри шага задачи: для
 handoff из основной сессии проекта в метке нужно передать `task_id`. Сценарии
@@ -57,10 +58,18 @@ handoff из основной сессии проекта в метке нужн
 
 Сообщение шага задачи собирает офис, поэтому меток в нём нет. Ход без меток берёт сценарий по
 имени модели: `fake-office-handoff-analyst`, `fake-office-handoff-developer`,
-`fake-office-handoff-tester`, `fake-office-ask-human`, `fake-office-request-acceptance` и
-`fake-office-ask-then-accept` (вопрос человеку, затем приёмка задачи в одном ходе). Следующий
+`fake-office-handoff-tester`, `fake-office-ask-human`, `fake-office-request-acceptance`,
+`fake-office-ask-then-accept` (вопрос человеку, затем приёмка задачи в одном ходе) и
+`fake-office-coo-imp` (предложение улучшения по находкам анализа). Следующий
 вызов выбирается по числу уже полученных результатов тулзов, а когда сценарий кончился — модель
 отвечает текстом.
+
+Ход COO получает контекст анализа: агрегаты метрик окна и сводки находок. Провайдер
+разбирает контекст и формулирует предложение улучшения по числам находок, а вызов `imp_create`
+собирается по схеме каталога. Идентификаторы находок провайдер не знает: слой COO их в контекст
+не кладёт, поэтому они передаются переопределением в метке
+`[office:coo_imp_create {"finding_ids": ["<идентификатор>"]}]`. Если контекст перечисляет
+идентификатор находки (`finding_id=`), провайдер берёт его сам.
 
 Ключ авторизации задаётся `--api-key` (по умолчанию `fake-key`): без него сервер отвечает 401.
 """
@@ -74,7 +83,7 @@ import math
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -151,6 +160,21 @@ _OFFICE_MARKER_WITH_SPACE = re.compile(
     r"[ \t]*\[office:[a-z_]+[ \t]*(?:\{.*?\})?[ \t]*\][ \t]*", re.DOTALL
 )
 
+# Сценарий COO: предложение улучшения по находкам анализа.
+COO_IMP_TOOL = "imp_create"
+COO_SCENARIO = "coo_imp_create"
+COO_MODEL_SCENARIO = "fake-office-coo-imp"
+
+# Контекст хода COO: агрегаты метрик окна, сводки находок и положение проекции.
+_COO_HEADER = "Анализ COO по проекту"
+_COO_AGGREGATES_HEADER = "Агрегаты метрик окна"
+_COO_FINDINGS_HEADER = "Находки ("
+_COO_PROJECT = re.compile(r"Анализ COO по проекту (?P<project_id>[^\s.]+)")
+_COO_PROJECTION = re.compile(
+    r"consistency=(?P<consistency>[a-z_]+),\s*base_seq=(?P<base_seq>-?\d+),\s*"
+    r"lag_events=(?P<lag_events>\d+)"
+)
+
 
 @dataclass(frozen=True, slots=True)
 class ToolSpec:
@@ -158,6 +182,47 @@ class ToolSpec:
 
     name: str
     arguments: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class CooAggregate:
+    """Агрегат метрики окна в контексте хода COO: разрез и числа."""
+
+    metric_key: str
+    dimension: str
+    count: int
+    sum_value: float
+    mean: float | None
+    p50: float | None
+    p90: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class CooFinding:
+    """Находка анализа в контексте хода COO: вид, объект и числа правила."""
+
+    kind: str
+    severity: str
+    subject_type: str
+    subject_id: str
+    metric_key: str | None
+    observed_value: float | None
+    baseline_value: float | None
+    threshold: float | None
+    tentative: bool
+    finding_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class CooContext:
+    """Контекст хода COO: агрегаты окна, находки и положение проекции."""
+
+    project_id: str | None
+    consistency: str | None
+    base_seq: int | None
+    lag_events: int | None
+    aggregates: tuple[CooAggregate, ...]
+    findings: tuple[CooFinding, ...]
 
 
 # Готовые сценарии офисных тулзов: имя сценария -> вызовы по порядку (D7).
@@ -275,6 +340,20 @@ OFFICE_SCENARIOS: dict[str, tuple[ToolSpec, ...]] = {
     # Очереди человека: поверхности уровня workspace, параметров не требуют.
     "open_surface_questions": (ToolSpec(name="open_surface", arguments={"surface": "questions"}),),
     "open_surface_approvals": (ToolSpec(name="open_surface", arguments={"surface": "approvals"}),),
+    # Сценарий COO: предложение улучшения по находкам анализа. Формулировка и
+    # идентификаторы находок приходят из контекста хода, поэтому базовые значения
+    # здесь — заглушки: их заменяет контекст, а идентификаторы — переопределение в метке.
+    "coo_imp_create": (
+        ToolSpec(
+            name="imp_create",
+            arguments={
+                "title": "Улучшение процесса по находкам анализа",
+                "summary": "Анализ COO: предложение улучшения по находкам проекта.",
+                "problem": "Находки анализа указывают на отклонение процесса от базового окна.",
+                "finding_ids": [],
+            },
+        ),
+    ),
 }
 
 
@@ -289,6 +368,8 @@ MODEL_OFFICE_SCENARIOS: dict[str, tuple[str, ...]] = {
     "fake-office-request-acceptance": ("request_acceptance",),
     # Вопрос человеку, затем приёмка задачи в одном ходе шага.
     "fake-office-ask-then-accept": ("ask_human", "request_acceptance"),
+    # Ход COO: контекст анализа собирает офис, меток в нём нет.
+    COO_MODEL_SCENARIO: (COO_SCENARIO,),
 }
 
 
@@ -408,6 +489,123 @@ def parse_tool_scenario(text: str) -> tuple[ToolSpec, ...]:
     return tuple(calls)
 
 
+def _optional_number(value: str | None) -> float | None:
+    """Число из поля контекста: прочерк и мусор дают None."""
+
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
+
+def _key_values(parts: Sequence[str]) -> dict[str, str]:
+    """Поля строки контекста `key=value`: поле без знака равно не читается."""
+
+    values: dict[str, str] = {}
+    for part in parts:
+        key, separator, value = part.strip().partition("=")
+        if separator:
+            values[key] = value
+    return values
+
+
+def _parse_aggregate(line: str) -> CooAggregate | None:
+    """Строка агрегата контекста: метрика, разрез и числа окна."""
+
+    parts = [item.strip() for item in line.lstrip("- ").split("|")]
+    if len(parts) < 2 or not parts[0]:
+        return None
+    values = _key_values(parts[2:])
+    count = _optional_number(values.get("count"))
+    return CooAggregate(
+        metric_key=parts[0],
+        dimension="" if parts[1] == "-" else parts[1],
+        count=int(count or 0),
+        sum_value=_optional_number(values.get("sum")) or 0.0,
+        mean=_optional_number(values.get("mean")),
+        p50=_optional_number(values.get("p50")),
+        p90=_optional_number(values.get("p90")),
+    )
+
+
+def _parse_finding(line: str) -> CooFinding | None:
+    """Строка находки контекста: вид, объект и числа правила."""
+
+    values = _key_values(line.lstrip("- ").split("|"))
+    kind = values.get("kind")
+    if not kind:
+        return None
+    metric_key = values.get("metric_key")
+    return CooFinding(
+        kind=kind,
+        severity=values.get("severity", ""),
+        subject_type=values.get("subject_type", ""),
+        subject_id=values.get("subject_id", ""),
+        metric_key=None if metric_key in (None, "-") else metric_key,
+        observed_value=_optional_number(values.get("observed")),
+        baseline_value=_optional_number(values.get("baseline")),
+        threshold=_optional_number(values.get("threshold")),
+        tentative=values.get("tentative", "").lower() == "true",
+        finding_id=values.get("finding_id"),
+    )
+
+
+def parse_coo_context(text: str) -> CooContext | None:
+    """Контекст хода COO: агрегаты окна и сводки находок.
+
+    None — текст не контекст COO: тогда сценарий провайдера остаётся прежним.
+    """
+
+    if _COO_HEADER not in text:
+        return None
+    aggregates: list[CooAggregate] = []
+    findings: list[CooFinding] = []
+    section = ""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(_COO_AGGREGATES_HEADER):
+            section = "aggregates"
+            continue
+        if stripped.startswith(_COO_FINDINGS_HEADER):
+            section = "findings"
+            continue
+        if not stripped.startswith("- "):
+            continue
+        if section == "aggregates":
+            aggregate = _parse_aggregate(stripped)
+            if aggregate is not None:
+                aggregates.append(aggregate)
+        elif section == "findings":
+            finding = _parse_finding(stripped)
+            if finding is not None:
+                findings.append(finding)
+    project = _COO_PROJECT.search(text)
+    projection = _COO_PROJECTION.search(text)
+    return CooContext(
+        project_id=project.group("project_id") if project is not None else None,
+        consistency=projection.group("consistency") if projection is not None else None,
+        base_seq=int(projection.group("base_seq")) if projection is not None else None,
+        lag_events=int(projection.group("lag_events")) if projection is not None else None,
+        aggregates=tuple(aggregates),
+        findings=tuple(findings),
+    )
+
+
+def find_coo_context(messages: list[Any]) -> CooContext | None:
+    """Контекст хода COO в сообщениях запроса: последний разобранный контекст."""
+
+    for index in range(len(messages) - 1, -1, -1):
+        item = messages[index]
+        if not isinstance(item, dict) or item.get("role") != "user":
+            continue
+        context = parse_coo_context(_content(item))
+        if context is not None:
+            return context
+    return None
+
+
 def _marker_overrides(text: str, index: int) -> tuple[dict[str, Any] | None, int | None]:
     """JSON-переопределение аргументов сразу после имени офисного сценария.
 
@@ -455,6 +653,68 @@ def resolve_scenario(text: str) -> tuple[ToolSpec, ...]:
     """Сценарий вызовов сообщения: явные блоки `<tool>`, затем офисные сценарии."""
 
     return parse_tool_scenario(text) + parse_office_scenario(text)
+
+
+def _number_text(value: float | None) -> str:
+    """Число контекста короткой строкой: отсутствующее значение помечено прочерком."""
+
+    if value is None:
+        return "-"
+    return f"{value:.6g}"
+
+
+def _coo_wording(context: CooContext | None) -> dict[str, str]:
+    """Формулировка предложения по находкам контекста: числа и пороги из контекста.
+
+    Числа в формулировке — из контекста хода: доказательства предложения собирает система,
+    поэтому подменить их аргументами тулза нельзя.
+    """
+
+    if context is None or not context.findings:
+        return {
+            "title": "Улучшение процесса по находкам анализа",
+            "summary": "Анализ COO: предложение улучшения по находкам проекта.",
+            "problem": "Находки анализа указывают на отклонение процесса от базового окна.",
+        }
+    finding = context.findings[0]
+    metric = finding.metric_key or "-"
+    observed = _number_text(finding.observed_value)
+    baseline = _number_text(finding.baseline_value)
+    threshold = _number_text(finding.threshold)
+    return {
+        "title": f"Улучшение: {finding.kind}",
+        "summary": (
+            f"Находка {finding.kind} ({finding.severity}): метрика {metric}, "
+            f"наблюдаемое {observed}, базовое {baseline}, порог {threshold}."
+        ),
+        "problem": (
+            f"Метрика {metric} отклонилась от базового окна: {observed} при базовом "
+            f"{baseline} и пороге {threshold}. Предложение улучшает процесс, который "
+            f"даёт находку {finding.kind}."
+        ),
+    }
+
+
+def coo_spec_with_context(spec: ToolSpec, context: CooContext | None) -> ToolSpec:
+    """Сценарий COO дополняется контекстом хода: формулировка и находки анализа.
+
+    Поля, переопределённые меткой, не меняются: метка — явное указание сценария.
+    Идентификаторы находок берутся из метки, а если их нет — из контекста.
+    """
+
+    if spec.name != COO_IMP_TOOL:
+        return spec
+    preset = OFFICE_SCENARIOS[COO_SCENARIO][0].arguments
+    arguments = dict(spec.arguments)
+    if context is not None:
+        for key, value in _coo_wording(context).items():
+            if arguments.get(key) == preset.get(key):
+                arguments[key] = value
+    identifiers = [str(item) for item in arguments.get("finding_ids") or []]
+    if not identifiers and context is not None:
+        identifiers = [item.finding_id for item in context.findings if item.finding_id]
+    arguments["finding_ids"] = identifiers
+    return ToolSpec(name=spec.name, arguments=arguments)
 
 
 def resolve_model_scenario(model: str) -> tuple[ToolSpec, ...]:
@@ -722,6 +982,8 @@ def create_app(
             received = count_tool_results(items, after=scenario_index)
             spec = select_tool_call(scenario, received)
             if spec is not None:
+                # Ход COO: контекст анализа дополняет сценарий находками и числами.
+                spec = coo_spec_with_context(spec, find_coo_context(items))
                 call = build_tool_call(spec, received)
         elif behavior.tool_call:
             call = dict(TOOL_CALL)
