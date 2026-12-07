@@ -11,7 +11,7 @@
 
 .pt-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(var(--size-grid-min), 1fr));
   gap: var(--space-3);
 }
 
@@ -23,8 +23,8 @@
 }
 
 .pt-row .bd-field {
-  flex: 1 1 12rem;
-  min-width: 11rem;
+  flex: 1 1 var(--size-field-basis);
+  min-width: var(--size-field-min);
 }
 
 .pt-flags {

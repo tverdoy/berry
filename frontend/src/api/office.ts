@@ -22,6 +22,7 @@ import type {
   ReadAllResult,
   RoleAssignment,
   RoleCatalogItem,
+  SurfaceDescriptor,
   Task,
   TaskCard,
   TaskComment,
@@ -240,4 +241,16 @@ export function updateTaskWorkflowBudget(
     method: 'PUT',
     body: { limits },
   });
+}
+
+/* Phase 6: реестр поверхностей (D11). */
+
+/**
+ * Реестр поверхностей проекта: ключ, область, маршрут, право на чтение и параметры.
+ *
+ * Клиентский реестр поверхностей повторяет этот список: ключи и маршруты должны
+ * совпадать, иначе deep-link из ответа ассистента откроет не ту поверхность.
+ */
+export function listProjectSurfaces(projectId: string): Promise<SurfaceDescriptor[]> {
+  return apiRequest<SurfaceDescriptor[]>(`/projects/${projectId}/surfaces`);
 }

@@ -1,0 +1,78 @@
+/*
+ * Поверхность артефакта: diff построчно, метаданные pull request и текст.
+ * Все значения — CSS-переменные из tokens.css.
+ */
+
+.af-diff {
+  overflow-x: auto;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+}
+
+.af-diff__line {
+  display: flex;
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-sm);
+  white-space: pre;
+}
+
+.af-diff__prefix {
+  flex: 0 0 auto;
+  width: var(--space-2);
+  color: var(--color-text-subtle);
+}
+
+.af-diff__text {
+  min-width: 0;
+}
+
+.af-diff__line--added {
+  background: var(--color-success-soft);
+}
+
+.af-diff__line--removed {
+  background: var(--color-danger-soft);
+}
+
+.af-diff__line--hunk,
+.af-diff__line--header {
+  background: var(--color-surface-sunken);
+  color: var(--color-text-muted);
+}
+
+.af-content {
+  overflow-x: auto;
+  margin: 0;
+  padding: var(--space-3);
+  background: var(--color-surface-sunken);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  white-space: pre-wrap;
+}
+
+.af-meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.af-meta__row {
+  display: flex;
+  gap: var(--space-3);
+  font-size: var(--font-size-sm);
+}
+
+.af-meta__row dt {
+  flex: 0 0 var(--size-label-column);
+  color: var(--color-text-muted);
+}
+
+.af-meta__row dd {
+  margin: 0;
+  min-width: 0;
+  word-break: break-word;
+}

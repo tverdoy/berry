@@ -3,6 +3,9 @@
 Маршруты `GET /projects/{project_id}/questions` и `POST /questions/{question_id}/answer`
 отдают вопросы проекта с фильтром по статусу и лимитом и принимают ответ человека.
 
+Ответ человека возвращает не только вопрос, но и обновлённые статусы шага, задачи и
+прогона: панель показывает состояние сразу, не дожидаясь следующего события потока (D8).
+
 Обработчики тонкие: право проверяет policy-слой (`authorize`) до операции, состояние
 меняет сервис вопросов (`app.office.questions`), ответ собирается из доменного объекта.
 Тексты вопроса, контекста и ответа — состояние задачи, которое читает интерфейс, поэтому
@@ -24,6 +27,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_actor, require_csrf
+from app.api.routes.queues import workflow_run_status
 from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
 from app.core.errors import NotFoundError
@@ -35,6 +39,7 @@ from app.office.questions import (
     answer_question,
     list_project_questions,
 )
+from app.office.queues import ActionStatuses, action_statuses
 
 router = APIRouter(route_class=TransactionalRoute, tags=["office"])
 
@@ -62,6 +67,21 @@ class QuestionListResponse(BaseModel):
     """Вопросы проекта от свежих к старым."""
 
     questions: list[ProjectQuestionItem]
+
+
+class EntityStatus(BaseModel):
+    """Идентификатор и статус сущности: шага, задачи или прогона (D8)."""
+
+    id: uuid.UUID | None
+    status: str | None
+
+
+class QuestionAnswerResponse(ProjectQuestionItem):
+    """Ответ человека: вопрос и обновлённые статусы шага, задачи и прогона (D8)."""
+
+    step: EntityStatus | None
+    task: EntityStatus | None
+    run: EntityStatus | None
 
 
 class AnswerRequest(BaseModel):
@@ -114,6 +134,24 @@ def _item(question: Question) -> ProjectQuestionItem:
     )
 
 
+def _answer_item(
+    question: Question,
+    *,
+    statuses: ActionStatuses,
+    run_id: uuid.UUID | None,
+    run_status: str | None,
+) -> QuestionAnswerResponse:
+    """Ответ в ответе API: вопрос и обновлённые статусы шага, задачи и прогона (D8)."""
+
+    item = _item(question)
+    return QuestionAnswerResponse(
+        **item.model_dump(),
+        step=EntityStatus(id=statuses.step_id, status=statuses.step_status),
+        task=EntityStatus(id=statuses.task_id, status=statuses.task_status),
+        run=EntityStatus(id=run_id, status=run_status),
+    )
+
+
 @router.get("/projects/{project_id}/questions", response_model=QuestionListResponse)
 async def list_project_questions_endpoint(
     project_id: uuid.UUID,
@@ -138,15 +176,18 @@ async def list_project_questions_endpoint(
     return QuestionListResponse(questions=[_item(question) for question in questions])
 
 
-@router.post("/questions/{question_id}/answer", response_model=ProjectQuestionItem)
+@router.post("/questions/{question_id}/answer", response_model=QuestionAnswerResponse)
 async def answer_question_endpoint(
     question_id: uuid.UUID,
     payload: AnswerRequest,
     actor: ActorContext = Depends(get_actor),
     session: AsyncSession = Depends(get_db_session),
     _: None = Depends(require_csrf),
-) -> ProjectQuestionItem:
+) -> QuestionAnswerResponse:
     """Принимает ответ человека на ожидающий вопрос: ход роли продолжается после ответа.
+
+    Ответ содержит обновлённые статусы шага, задачи и прогона: шаг возвращается в
+    `running`, задача — в `in_progress` (D8).
 
     Повторный ответ — 409, пустой ответ — 400, вопрос чужого workspace — 404.
     """
@@ -165,4 +206,6 @@ async def answer_question_endpoint(
         answer=payload.answer,
         answered_by=actor.user_id,
     )
-    return _item(answered)
+    statuses = await action_statuses(session, task_id=answered.task_id, step_id=answered.step_id)
+    run_id, run_status = await workflow_run_status(session, task_id=answered.task_id)
+    return _answer_item(answered, statuses=statuses, run_id=run_id, run_status=run_status)

@@ -21,17 +21,30 @@ from app.agent.connection import check_connection
 from app.agent.models import (
     MESSAGE_ROLE_ASSISTANT,
     STREAM_DELTA,
+    STREAM_SURFACE_OPEN,
     STREAM_TOOL_CALL_STARTED,
     TURN_FAILED,
     TURN_SUCCEEDED,
 )
 from app.agent.runtime import execute_turn
 from app.core.config import get_settings
-from app.tools.catalog import TASK_CREATE_SPEC
-from app.tools.contracts import TOOL_MODE_ALLOWED, ToolBinding, ToolResult, ToolRunContext
+from app.office.artifacts import create_artifact
+from app.office.contracts import ERROR_INVALID_SURFACE
+from app.office.tasks import create_task
+from app.office.tools.open_surface import OpenSurfaceTool
+from app.tools.catalog import OPEN_SURFACE_SPEC, TASK_CREATE_SPEC
+from app.tools.contracts import (
+    TOOL_CALL_FAILED,
+    TOOL_MODE_ALLOWED,
+    ToolBinding,
+    ToolResult,
+    ToolRunContext,
+)
 from app.tools.executor import TurnToolExecutor
+from app.tools.models import AgentToolCall
 from app.tools.registry import TurnToolRegistry
 from scripts.fake_provider import ANSWER_PREFIX, DEFAULT_API_KEY, create_app
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.agent_helpers import (
@@ -301,3 +314,194 @@ async def test_fake_provider_office_scenario_runs_tool_call(
     events = await read_stream_events(db_session, setup.session_id)
     started = [event for event in events if event.type == STREAM_TOOL_CALL_STARTED]
     assert [event.data["name"] for event in started] == ["task_create"]
+
+
+def _surface_registry() -> TurnToolRegistry:
+    """Реестр хода с настоящим тулзом открытия поверхности."""
+
+    return TurnToolRegistry(
+        {"open_surface": ToolBinding(spec=OPEN_SURFACE_SPEC, builtin=OpenSurfaceTool())},
+        {"open_surface": TOOL_MODE_ALLOWED},
+    )
+
+
+async def _tool_calls(db_session: AsyncSession, session_id: uuid.UUID) -> list[AgentToolCall]:
+    """Вызовы тулзов сессии по порядку."""
+
+    db_session.expire_all()
+    result = await db_session.execute(
+        select(AgentToolCall)
+        .where(AgentToolCall.session_id == session_id)
+        .order_by(AgentToolCall.seq)
+    )
+    return list(result.scalars().all())
+
+
+async def test_fake_provider_open_surface_publishes_deep_link(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+    fake_provider_url: str,
+) -> None:
+    """Сценарий провайдера открывает очередь: событие потока несёт deep-link (D14)."""
+
+    setup = await prepare_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        models=[ModelSpec(base_url=fake_provider_url, supports_tools=True)],
+        content="Открой очередь вопросов [office:open_surface_questions]",
+        api_key=DEFAULT_API_KEY,
+    )
+
+    result = await execute_turn(
+        turn_id=setup.turn_id,
+        job_id=setup.job_id,
+        registry=_surface_registry(),
+        executor_factory=lambda scope: TurnToolExecutor(scope=scope),
+    )
+
+    assert result == TURN_SUCCEEDED
+    events = await read_stream_events(db_session, setup.session_id)
+    opened = [event for event in events if event.type == STREAM_SURFACE_OPEN]
+    assert len(opened) == 1
+    assert opened[0].data == {
+        "surface": "questions",
+        "path": f"/workspaces/{workspace_id}/projects/{project_id}/queues/questions",
+    }
+
+
+async def test_fake_provider_open_surface_workflow_uses_task(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+    fake_provider_url: str,
+) -> None:
+    """Граф воркфлоу: сценарий открывает поверхность задачи проекта."""
+
+    task = await create_task(
+        db_session, workspace_id=workspace_id, project_id=project_id, title="Задача офиса"
+    )
+    task_id = str(task.id)
+    await db_session.commit()
+
+    setup = await prepare_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        models=[ModelSpec(base_url=fake_provider_url, supports_tools=True)],
+        content=(
+            f'Открой граф [office:open_surface_workflow {{"params": {{"task_id": "{task_id}"}}}}]'
+        ),
+        api_key=DEFAULT_API_KEY,
+    )
+
+    result = await execute_turn(
+        turn_id=setup.turn_id,
+        job_id=setup.job_id,
+        registry=_surface_registry(),
+        executor_factory=lambda scope: TurnToolExecutor(scope=scope),
+    )
+
+    assert result == TURN_SUCCEEDED
+    events = await read_stream_events(db_session, setup.session_id)
+    opened = [event for event in events if event.type == STREAM_SURFACE_OPEN]
+    assert len(opened) == 1
+    assert opened[0].data == {
+        "surface": "workflow",
+        "path": f"/workspaces/{workspace_id}/projects/{project_id}/tasks/{task_id}/workflow",
+        "params": {"task_id": task_id},
+    }
+
+
+async def test_fake_provider_open_surface_artifact_uses_task_and_artifact(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+    fake_provider_url: str,
+) -> None:
+    """Артефакт: сценарий открывает поверхность артефакта задачи."""
+
+    task = await create_task(
+        db_session, workspace_id=workspace_id, project_id=project_id, title="Задача офиса"
+    )
+    artifact = await create_artifact(
+        db_session,
+        workspace_id=workspace_id,
+        task=task,
+        kind="report",
+        title="Отчёт",
+        content="Содержимое отчёта",
+    )
+    task_id = str(task.id)
+    artifact_id = str(artifact.id)
+    await db_session.commit()
+
+    setup = await prepare_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        models=[ModelSpec(base_url=fake_provider_url, supports_tools=True)],
+        content=(
+            f"Открой артефакт [office:open_surface_artifact "
+            f'{{"params": {{"task_id": "{task_id}", "artifact_id": "{artifact_id}"}}}}]'
+        ),
+        api_key=DEFAULT_API_KEY,
+    )
+
+    result = await execute_turn(
+        turn_id=setup.turn_id,
+        job_id=setup.job_id,
+        registry=_surface_registry(),
+        executor_factory=lambda scope: TurnToolExecutor(scope=scope),
+    )
+
+    assert result == TURN_SUCCEEDED
+    events = await read_stream_events(db_session, setup.session_id)
+    opened = [event for event in events if event.type == STREAM_SURFACE_OPEN]
+    assert len(opened) == 1
+    assert opened[0].data == {
+        "surface": "artifact",
+        "path": (
+            f"/workspaces/{workspace_id}/projects/{project_id}"
+            f"/tasks/{task_id}/artifacts/{artifact_id}"
+        ),
+        "params": {"task_id": task_id, "artifact_id": artifact_id},
+    }
+
+
+async def test_fake_provider_unknown_surface_is_rejected(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+    fake_provider_url: str,
+) -> None:
+    """Неизвестная поверхность: `invalid_surface`, события потока нет (D14)."""
+
+    setup = await prepare_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        models=[ModelSpec(base_url=fake_provider_url, supports_tools=True)],
+        content='Открой поверхность [office:open_surface {"surface": "unknown"}]',
+        api_key=DEFAULT_API_KEY,
+    )
+
+    result = await execute_turn(
+        turn_id=setup.turn_id,
+        job_id=setup.job_id,
+        registry=_surface_registry(),
+        executor_factory=lambda scope: TurnToolExecutor(scope=scope),
+    )
+
+    assert result == TURN_SUCCEEDED
+    calls = await _tool_calls(db_session, setup.session_id)
+    assert [(call.name, call.status, call.error_code) for call in calls] == [
+        ("open_surface", TOOL_CALL_FAILED, ERROR_INVALID_SURFACE)
+    ]
+    events = await read_stream_events(db_session, setup.session_id)
+    assert [event for event in events if event.type == STREAM_SURFACE_OPEN] == []

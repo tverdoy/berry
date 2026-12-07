@@ -16,6 +16,7 @@ from app.agent.models import (
     MESSAGE_ROLE_TOOL,
     MESSAGE_ROLE_USER,
     STREAM_DELTA,
+    STREAM_SURFACE_OPEN,
     STREAM_TOOL_CALL_COMPLETED,
     STREAM_TOOL_CALL_STARTED,
     STREAM_TURN_CANCELLED,
@@ -676,6 +677,79 @@ async def assistant_creates_task_and_hands_it_off(harness: Harness) -> None:
     _expect(EVENT_TASK_STEP_STARTED in types, "Событие task.step_started не опубликовано")
 
 
+async def assistant_opens_workflow_graph_by_deep_link(harness: Harness) -> None:
+    """Ассистент открывает граф задачи по deep-link после планирования (D11, D14).
+
+    Планирования в этой ветке ещё нет: движок воркфлоу появится позже, поэтому планом
+    здесь служит созданная задача, а граф открывается по адресу этой задачи.
+    """
+
+    if harness.workspace_id is None or harness.project_id is None:
+        raise AssertionError("Прогон без workspace и проекта")
+
+    driver = EvalSandboxDriver()
+    first = await harness.prepare_turn(
+        models=[_tool_model(harness)],
+        content="Спланируй задачу [office:task_create]",
+    )
+    with _sandbox_root() as root:
+        result = await _run_with_tools(first, driver=driver, sandbox_root=root)
+    _expect(result == TURN_SUCCEEDED, f"Первый ход завершился со статусом {result}")
+
+    tasks = await harness.tasks()
+    _expect(len(tasks) == 1, f"Задач проекта: {len(tasks)}, ожидалась одна")
+    task_id = tasks[0].id
+
+    second = await harness.send_turn(
+        session_id=first.session_id,
+        content=(
+            f"Открой граф задачи [office:open_surface_workflow "
+            f'{{"params": {{"task_id": "{task_id}"}}}}]'
+        ),
+    )
+    with _sandbox_root() as root:
+        result = await _run_with_tools(second, driver=driver, sandbox_root=root)
+    _expect(result == TURN_SUCCEEDED, f"Вторый ход завершился со статусом {result}")
+
+    events = await harness.stream_events(second.session_id)
+    opened = [event for event in events if getattr(event, "type", None) == STREAM_SURFACE_OPEN]
+    _expect(len(opened) == 1, f"Событий открытия поверхности: {len(opened)}, ожидалось одно")
+    path = (
+        f"/workspaces/{harness.workspace_id}/projects/{harness.project_id}/tasks/{task_id}/workflow"
+    )
+    _expect(
+        opened[0].data
+        == {"surface": "workflow", "path": path, "params": {"task_id": str(task_id)}},
+        f"Данные события открытия поверхности: {opened[0].data}",
+    )
+
+
+async def assistant_opens_human_queues(harness: Harness) -> None:
+    """Ассистент открывает очереди человека: deep-link ведёт на очереди проекта (D14)."""
+
+    if harness.workspace_id is None or harness.project_id is None:
+        raise AssertionError("Прогон без workspace и проекта")
+
+    turn = await harness.prepare_turn(
+        models=[_tool_model(harness)],
+        content="Открой очереди [office:open_surface_questions] [office:open_surface_approvals]",
+    )
+    driver = EvalSandboxDriver()
+    with _sandbox_root() as root:
+        result = await _run_with_tools(turn, driver=driver, sandbox_root=root)
+    _expect(result == TURN_SUCCEEDED, f"Ход завершился со статусом {result}")
+
+    events = await harness.stream_events(turn.session_id)
+    opened = [event for event in events if getattr(event, "type", None) == STREAM_SURFACE_OPEN]
+    _expect(len(opened) == 2, f"Событий открытия поверхности: {len(opened)}, ожидалось два")
+    base = f"/workspaces/{harness.workspace_id}/projects/{harness.project_id}"
+    paths = [event.data["path"] for event in opened]
+    _expect(
+        paths == [f"{base}/queues/questions", f"{base}/queues/approvals"],
+        f"Адреса очередей: {paths}",
+    )
+
+
 async def step_asks_human_and_continues_after_answer(harness: Harness) -> None:
     """Роль задаёт вопрос человеку из шага: ход ждёт ответа и продолжается (D5)."""
 
@@ -849,6 +923,18 @@ CASES: tuple[Case, ...] = (
         "assistant_creates_task_and_hands_it_off",
         "ассистент создаёт задачу и передаёт её роли через handoff",
         assistant_creates_task_and_hands_it_off,
+        fake_only=True,
+    ),
+    Case(
+        "assistant_opens_workflow_graph_by_deep_link",
+        "ассистент открывает граф задачи по deep-link после планирования",
+        assistant_opens_workflow_graph_by_deep_link,
+        fake_only=True,
+    ),
+    Case(
+        "assistant_opens_human_queues",
+        "ассистент открывает очереди вопросов и подтверждений",
+        assistant_opens_human_queues,
         fake_only=True,
     ),
     Case(

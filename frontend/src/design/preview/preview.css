@@ -1,0 +1,17 @@
+/* Раскладка страницы-превью дизайн-системы. Только токены. */
+
+.bd-preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  max-width: var(--content-max-width);
+  margin: 0 auto;
+  padding: var(--space-6);
+}
+
+.bd-preview__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}

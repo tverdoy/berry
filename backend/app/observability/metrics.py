@@ -340,6 +340,20 @@ DB_MIGRATIONS_PENDING = Gauge(
     "Неприменённые ревизии миграций",
 )
 
+# Phase 6: поток поверхностей и очереди человека (D15).
+# Метка type — тип доменного события, метка kind — вид записи очереди. Payload события
+# в метрики не попадает: только тип и вид, без идентификаторов и текстов.
+SURFACE_STREAM_EVENTS = Counter(
+    "surface_stream_events_total",
+    "События, доставленные в поток поверхностей",
+    ("type",),
+)
+SURFACE_QUEUE_ITEMS = Counter(
+    "surface_queue_items_total",
+    "Записи очередей человека по виду и результату",
+    ("kind", "result"),
+)
+
 # Служебные значения метки tool: имена MCP-серверов и их тулзов не раскрываются.
 TOOL_LABEL_MCP = "mcp"
 TOOL_LABEL_SUBAGENT = "subagent"
@@ -500,6 +514,18 @@ def sync_backup_state() -> None:
     BACKUP_LAST_DURATION.set(state.last_duration_seconds)
     RESTORE_CHECK_FAILURES.set(state.restore_check_failures)
     RESTORE_CHECK_LAST_SUCCESS_TIMESTAMP.set(state.restore_check_last_success_timestamp)
+
+
+def record_surface_stream_event(*, event_type: str) -> None:
+    """Счётчик доставленных событий потока: метка — тип доменного события (D15)."""
+
+    SURFACE_STREAM_EVENTS.labels(type=event_type).inc()
+
+
+def record_surface_queue_item(*, kind: str, result: str) -> None:
+    """Счётчик показанных записей очереди: вид записи и результат показа (D15)."""
+
+    SURFACE_QUEUE_ITEMS.labels(kind=kind, result=result).inc()
 
 
 def render_metrics() -> tuple[bytes, str]:

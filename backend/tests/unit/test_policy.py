@@ -55,6 +55,8 @@ SPEC_MATRIX: dict[Action, set[Role]] = {
     # Phase 5 (D14): чтение — всем ролям, запись — owner, admin и member.
     Action.WORKFLOW_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
     Action.WORKFLOW_WRITE: {Role.OWNER, Role.ADMIN, Role.MEMBER},
+    # Phase 6: реестр поверхностей проекта читают все роли (D14).
+    Action.SURFACE_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
 }
 
 READ_ACTIONS = {
@@ -74,6 +76,7 @@ READ_ACTIONS = {
     Action.ARTIFACT_READ,
     Action.NOTIFICATION_READ,
     Action.WORKFLOW_READ,
+    Action.SURFACE_READ,
 }
 
 # Отметка своих уведомлений прочитанными — личное состояние участника, поэтому она
@@ -218,6 +221,18 @@ def test_workflow_token_scopes() -> None:
     assert not scope_allows(frozenset({"workflows:read"}), Action.WORKFLOW_WRITE)
     assert scope_allows(frozenset({"workflows:write"}), Action.WORKFLOW_WRITE)
     assert scope_allows(frozenset({"workflows:read"}), Action.WORKFLOW_READ)
+
+
+def test_surface_read_scope_is_separate_from_stream_scope() -> None:
+    # Реестр поверхностей читают все роли; поток поверхностей остаётся потоком журнала.
+    for role in Role:
+        assert role_allows(role, Action.SURFACE_READ)
+    assert ACTION_SCOPES[Action.SURFACE_READ] == "surfaces:read"
+    assert ACTION_SCOPES[Action.EVENTS_READ] == "events:read"
+    # Область реестра не открывает поток и наоборот.
+    assert not scope_allows(frozenset({"surfaces:read"}), Action.EVENTS_READ)
+    assert not scope_allows(frozenset({"events:read"}), Action.SURFACE_READ)
+    assert "surfaces:read" in TOKEN_SCOPES
 
 
 def test_repository_read_scope_is_separate_from_write() -> None:

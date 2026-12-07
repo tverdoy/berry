@@ -71,6 +71,9 @@ QUESTION_FIELDS = {
     "answered_at",
 }
 
+# Поля ответа на вопрос: вопрос и обновлённые статусы шага, задачи и прогона (D8).
+ANSWER_FIELDS = QUESTION_FIELDS | {"step", "task", "run"}
+
 
 @dataclass(slots=True)
 class QuestionGraph:
@@ -438,12 +441,16 @@ async def test_answer_returns_answered_question_and_resumes_step(
 
     assert response.status_code == 200, response.text
     body = response.json()
-    assert set(body) == QUESTION_FIELDS
+    assert set(body) == ANSWER_FIELDS
     assert body["id"] == str(question.id)
     assert body["status"] == QUESTION_ANSWERED
     assert body["answer"] == ANSWER_TEXT
     assert body["answered_by"] == str(member.user_id)
     assert body["answered_at"] is not None
+    # Ответ возвращает обновлённые статусы шага, задачи и прогона (D8).
+    assert body["step"] == {"id": str(graph.step_id), "status": STEP_RUNNING}
+    assert body["task"] == {"id": str(graph.task_id), "status": TASK_IN_PROGRESS}
+    assert body["run"] == {"id": None, "status": None}
 
     step = await _stored_step(db_session, graph.step_id)
     assert step.status == STEP_RUNNING

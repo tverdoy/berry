@@ -5,6 +5,9 @@
 подтверждения с фильтрами по статусу, виду и проекту, а
 `POST /approvals/{approval_id}/decide` принимает решение по подтверждению любого вида.
 
+Решение возвращает не только подтверждение, но и обновлённые статусы шага, задачи
+и прогона: панель показывает состояние сразу, не дожидаясь следующего события потока (D8).
+
 Обработчики тонкие: право проверяет policy-слой (`authorize`) до доменной операции,
 решение принимает сервис подтверждений (`app.office.approvals`), изменяющий запрос
 требует CSRF, а транзакция коммитится до ответа клиенту.
@@ -28,11 +31,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.models import AgentSession
 from app.api.deps import get_actor, require_csrf
+from app.api.routes.queues import workflow_run_status
 from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
 from app.core.errors import ConflictError, NotFoundError, ValidationError
 from app.identity.models import Membership, Project
 from app.identity.policy import Action, ActorContext, authorize
+from app.identity.roles import Role
+from app.identity.workspaces import visible_project_ids
 from app.office.approvals import DECISIONS, decide_approval
 from app.office.contracts import (
     APPROVAL_EXPIRED,
@@ -41,6 +47,7 @@ from app.office.contracts import (
     APPROVAL_STATUSES,
 )
 from app.office.models import Approval, Task
+from app.office.queues import action_statuses
 from app.workflow.models import WorkflowVersion
 from app.workflow.plans import decide_version, expire_version
 
@@ -85,6 +92,21 @@ class ApprovalListResponse(BaseModel):
     """Очередь подтверждений участника."""
 
     approvals: list[ApprovalQueueItem]
+
+
+class EntityStatus(BaseModel):
+    """Идентификатор и статус сущности: шага, задачи или прогона (D8)."""
+
+    id: uuid.UUID | None
+    status: str | None
+
+
+class ApprovalDecisionResponse(ApprovalQueueItem):
+    """Решение человека: подтверждение и обновлённые статусы шага, задачи и прогона (D8)."""
+
+    step: EntityStatus | None
+    task: EntityStatus | None
+    run: EntityStatus | None
 
 
 class ApprovalDecisionRequest(BaseModel):
@@ -133,8 +155,8 @@ async def _member_workspace_ids(session: AsyncSession, *, user_id: uuid.UUID) ->
 
 async def _authorized_workspace_ids(
     session: AsyncSession, actor: ActorContext, action: Action
-) -> list[uuid.UUID]:
-    """Workspace участника, в которых действие разрешено.
+) -> list[tuple[uuid.UUID, Role]]:
+    """Workspace участника и его роль в них: очередь общая для всех его workspace (D13).
 
     Право проверяется до выборки: участник без членства не видит чужих workspace (404),
     а недостаточная роль или область токена дают 403 с событием отказа.
@@ -143,9 +165,11 @@ async def _authorized_workspace_ids(
     workspace_ids = await _member_workspace_ids(session, user_id=actor.user_id)
     if not workspace_ids:
         raise NotFoundError("Workspace не найден")
+    memberships: list[tuple[uuid.UUID, Role]] = []
     for workspace_id in workspace_ids:
-        await authorize(session, actor, action, workspace_id=workspace_id)
-    return workspace_ids
+        auth = await authorize(session, actor, action, workspace_id=workspace_id)
+        memberships.append((workspace_id, auth.role))
+    return memberships
 
 
 async def _approval_context(
@@ -189,6 +213,8 @@ async def list_approvals_endpoint(
 
     Без проекта очередь общая для всех workspace участника, с проектом — только
     подтверждения этого проекта. Недопустимый статус или вид — 400, чужой проект — 404.
+    Закрытый проект не раскрывается: в очереди без фильтра по проекту видны только
+    подтверждения проектов, доступных участнику (D14).
     """
 
     if status != STATUS_ALL and status not in APPROVAL_STATUSES:
@@ -227,11 +253,25 @@ async def list_approvals_endpoint(
             )
         )
     else:
-        workspace_ids = await _authorized_workspace_ids(session, actor, Action.APPROVAL_READ)
+        memberships = await _authorized_workspace_ids(session, actor, Action.APPROVAL_READ)
+        workspace_ids = [workspace_id for workspace_id, _ in memberships]
+        project_ids: list[uuid.UUID] = []
+        for workspace_id, role in memberships:
+            project_ids.extend(
+                await visible_project_ids(
+                    session, workspace_id=workspace_id, user_id=actor.user_id, role=role
+                )
+            )
         stmt = stmt.where(
             or_(
-                AgentSession.workspace_id.in_(workspace_ids),
-                Task.workspace_id.in_(workspace_ids),
+                and_(
+                    AgentSession.workspace_id.in_(workspace_ids),
+                    AgentSession.project_id.in_(project_ids),
+                ),
+                and_(
+                    Task.workspace_id.in_(workspace_ids),
+                    Task.project_id.in_(project_ids),
+                ),
             )
         )
     if status != STATUS_ALL:
@@ -245,15 +285,17 @@ async def list_approvals_endpoint(
     )
 
 
-@router.post("/approvals/{approval_id}/decide", response_model=ApprovalQueueItem)
+@router.post("/approvals/{approval_id}/decide", response_model=ApprovalDecisionResponse)
 async def decide_approval_endpoint(
     approval_id: uuid.UUID,
     payload: ApprovalDecisionRequest,
     actor: ActorContext = Depends(get_actor),
     session: AsyncSession = Depends(get_db_session),
     _: None = Depends(require_csrf),
-) -> ApprovalQueueItem:
+) -> ApprovalDecisionResponse:
     """Решение человека по подтверждению любого вида.
+
+    Ответ содержит обновлённые статусы шага, задачи и прогона (D8).
 
     Повторное решение и истёкший срок — 409, недопустимое решение — 400,
     подтверждение чужого workspace — 404, недостаточная роль или область токена — 403.
@@ -293,7 +335,15 @@ async def decide_approval_endpoint(
             decision=payload.decision,
             decided_by=actor.user_id,
         )
-    return _queue_item(decided, project_id=project_id)
+    statuses = await action_statuses(session, task_id=decided.task_id, step_id=decided.step_id)
+    run_id, run_status = await workflow_run_status(session, task_id=decided.task_id)
+    item = _queue_item(decided, project_id=project_id)
+    return ApprovalDecisionResponse(
+        **item.model_dump(),
+        step=EntityStatus(id=statuses.step_id, status=statuses.step_status),
+        task=EntityStatus(id=statuses.task_id, status=statuses.task_status),
+        run=EntityStatus(id=run_id, status=run_status),
+    )
 
 
 async def _decide_plan_version(

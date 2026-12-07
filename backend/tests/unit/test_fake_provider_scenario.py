@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 from app.office.roles import handoff_contract
+from app.office.surfaces import surface_definition
 from app.tools.catalog import BUILTIN_SPECS
 from app.tools.executor import validate_arguments
 from scripts.fake_provider import (
@@ -289,6 +290,85 @@ def test_every_office_preset_matches_catalog_schema() -> None:
         for call in calls:
             assert call.name in specs
             assert validate_arguments(call.arguments, specs[call.name].parameters) is None
+
+
+# Сценарии открытия поверхностей: вид и параметры совпадают с реестром (D11).
+SURFACE_SCENARIOS = (
+    ("open_surface", "board"),
+    ("open_surface_workflow", "workflow"),
+    ("open_surface_artifact", "artifact"),
+    ("open_surface_questions", "questions"),
+    ("open_surface_approvals", "approvals"),
+)
+
+
+def test_surface_scenarios_open_surfaces_of_registry() -> None:
+    """Каждый сценарий открытия открывает известную поверхность реестра."""
+
+    for name, surface in SURFACE_SCENARIOS:
+        calls = OFFICE_SCENARIOS[name]
+        assert len(calls) == 1
+        assert calls[0].name == "open_surface"
+        assert calls[0].arguments["surface"] == surface
+        assert surface_definition(surface) is not None
+
+
+def test_surface_scenarios_declare_params_of_registry() -> None:
+    """Параметры сценария совпадают с параметрами поверхности в реестре."""
+
+    for name, surface in SURFACE_SCENARIOS:
+        definition = surface_definition(surface)
+        assert definition is not None
+        arguments = OFFICE_SCENARIOS[name][0].arguments
+        assert tuple(arguments.get("params", {})) == definition.params
+
+
+def test_surface_scenario_takes_task_and_artifact_ids() -> None:
+    """Идентификаторы задачи и артефакта приходят переопределением в метке."""
+
+    workflow = parse_office_scenario(
+        '[office:open_surface_workflow {"params": {"task_id": "abc"}}]'
+    )
+    artifact = parse_office_scenario(
+        '[office:open_surface_artifact {"params": {"task_id": "abc", "artifact_id": "def"}}]'
+    )
+
+    assert workflow[0].arguments == {"surface": "workflow", "params": {"task_id": "abc"}}
+    assert artifact[0].arguments == {
+        "surface": "artifact",
+        "params": {"task_id": "abc", "artifact_id": "def"},
+    }
+
+
+def test_surface_scenario_can_pass_unknown_surface() -> None:
+    """Неизвестная поверхность передаётся тулзу как есть: отказ даёт сам тулз."""
+
+    calls = parse_office_scenario('[office:open_surface {"surface": "unknown"}]')
+
+    assert calls[0].arguments == {"surface": "unknown"}
+
+
+def test_surface_marker_with_params_is_stripped_from_text() -> None:
+    """Метка с параметрами вырезается из текста ответа."""
+
+    text = 'Открой граф: [office:open_surface_workflow {"params": {"task_id": "abc"}}]'
+
+    assert clean_text(text) == "Открой граф:"
+
+
+async def test_provider_returns_surface_tool_call() -> None:
+    """Провайдер отдаёт вызов `open_surface` с поверхностью очереди вопросов."""
+
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "Открой очередь [office:open_surface_questions]"}
+    ]
+
+    async with _client() as client:
+        response = await _complete(client, messages)
+
+    call = response.json()["choices"][0]["message"]["tool_calls"][0]
+    assert call["function"]["name"] == "open_surface"
+    assert json.loads(call["function"]["arguments"]) == {"surface": "questions"}
 
 
 def test_handoff_preset_payload_matches_contract() -> None:

@@ -136,7 +136,17 @@ export function canWriteNotifications(role: Role | null | undefined): boolean {
 
 /* Phase 5: движок workflow — планы, прогоны, попытки и бюджет (D12, D14). */
 
-/** Чтение плана, версий, прогона и попыток доступно всем ролям workspace. */
+/* Phase 6: поверхности, очереди человека, граф и артефакты (D14). */
+
+/** Чтение реестра поверхностей доступно всем ролям workspace. */
+export function canReadSurfaces(role: Role | null | undefined): boolean {
+  return role === 'owner' || role === 'admin' || role === 'member' || role === 'viewer';
+}
+
+/**
+ * Чтение плана, версий, прогона и попыток доступно всем ролям workspace.
+ * Чтение графа воркфлоу доступно всем ролям workspace.
+ */
 export function canReadWorkflow(role: Role | null | undefined): boolean {
   return role === 'owner' || role === 'admin' || role === 'member' || role === 'viewer';
 }
@@ -147,4 +157,9 @@ export function canReadWorkflow(role: Role | null | undefined): boolean {
  */
 export function canWriteWorkflow(role: Role | null | undefined): boolean {
   return role === 'owner' || role === 'admin' || role === 'member';
+}
+
+/** Назначение цепочки моделей роли: owner и admin (право provider.manage). */
+export function canManageRoleAssignments(role: Role | null | undefined): boolean {
+  return role === 'owner' || role === 'admin';
 }

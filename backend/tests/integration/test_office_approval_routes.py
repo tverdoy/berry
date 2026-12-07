@@ -70,6 +70,9 @@ APPROVAL_FIELDS = {
     "arguments",
 }
 
+# Поля решения по подтверждению: подтверждение и обновлённые статусы (D8).
+DECISION_FIELDS = APPROVAL_FIELDS | {"step", "task", "run"}
+
 TOOL_NAME = "shell_exec"
 ARGUMENTS = {"command": "ls"}
 SUMMARY = "Отчёт собран, правки внесены"
@@ -482,12 +485,16 @@ async def test_decide_approves_tool_call(
 
     assert response.status_code == 200, response.text
     body = response.json()
-    assert set(body) == APPROVAL_FIELDS
+    assert set(body) == DECISION_FIELDS
     assert body["id"] == str(approval.id)
     assert body["status"] == APPROVAL_APPROVED
     assert body["comment"] == "можно"
     assert body["decided_by"] == str(team.owner.user_id)
     assert body["decided_at"] is not None
+    # Решение возвращает обновлённые статусы шага, задачи и прогона (D8).
+    assert body["step"] == {"id": None, "status": None}
+    assert body["task"] == {"id": None, "status": None}
+    assert body["run"] == {"id": None, "status": None}
 
     events = await read_events(db_session, event_type=EVENT_APPROVAL_APPROVED)
     assert len(events) == 1
@@ -511,10 +518,14 @@ async def test_decide_denies_acceptance(
 
     assert response.status_code == 200, response.text
     body = response.json()
+    assert set(body) == DECISION_FIELDS
     assert body["kind"] == APPROVAL_KIND_TASK_ACCEPTANCE
     assert body["status"] == APPROVAL_DENIED
     assert body["comment"] == "нужны правки"
     assert body["decided_by"] == str(team.owner.user_id)
+    # Приёмка знает задачу и шаг: ответ возвращает их статусы (D8).
+    assert body["task"]["status"] == TASK_AWAITING_ACCEPTANCE
+    assert body["step"]["status"] == STEP_RUNNING
 
     events = await read_events(db_session, event_type=EVENT_APPROVAL_DENIED)
     assert len(events) == 1

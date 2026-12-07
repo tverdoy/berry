@@ -6,7 +6,11 @@ import type { SurfaceLinkView } from './office-views';
 const SURFACE_LABELS: Record<SurfaceKind, string> = {
   board: 'Открыть доску задач',
   task: 'Открыть задачу',
-  tools: 'Открыть тулзы проекта',
+  workflow: 'Открыть граф воркфлоу',
+  artifact: 'Открыть артефакт',
+  questions: 'Открыть очередь вопросов',
+  approvals: 'Открыть очередь подтверждений',
+  settings: 'Открыть настройки проекта',
 };
 
 /**

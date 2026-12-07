@@ -29,6 +29,8 @@ from app.observability.metrics import (
     record_sandbox_exec,
     record_sandbox_run,
     record_subagent,
+    record_surface_queue_item,
+    record_surface_stream_event,
     record_tool_call,
     record_turn_wait,
     record_worker_waiting_pool_saturated,
@@ -87,7 +89,19 @@ PHASE_EIGHT_SERIES = (
     "restore_check_last_success_timestamp_seconds",
 )
 
-ALL_SERIES = (*PHASE_THREE_SERIES, *OFFICE_SERIES, *WORKFLOW_SERIES, *PHASE_EIGHT_SERIES)
+# Phase 6: поток поверхностей и очереди человека.
+SURFACE_SERIES = (
+    "surface_stream_events_total",
+    "surface_queue_items_total",
+)
+
+ALL_SERIES = (
+    *PHASE_THREE_SERIES,
+    *OFFICE_SERIES,
+    *WORKFLOW_SERIES,
+    *PHASE_EIGHT_SERIES,
+    *SURFACE_SERIES,
+)
 
 
 def _record_all() -> None:
@@ -109,6 +123,8 @@ def _record_all() -> None:
     record_workflow_node_attempt(node_type="agent", result="succeeded", duration=12.0)
     record_workflow_rework(node_key="developer")
     record_workflow_budget_exhausted(reason="budget_exhausted")
+    record_surface_stream_event(event_type="task.status_changed")
+    record_surface_queue_item(kind="question", result="shown")
     _record_phase_eight()
 
 
@@ -160,6 +176,8 @@ def test_series_carry_expected_labels() -> None:
     assert 'workflow_rework_total{node_key="developer"}' in text
     assert 'workflow_budget_exhausted_total{reason="budget_exhausted"}' in text
     assert "workflow_node_duration_seconds_count" in text
+    assert 'surface_stream_events_total{type="task.status_changed"}' in text
+    assert 'surface_queue_items_total{kind="question",result="shown"}' in text
 
 
 def test_tool_label_hides_mcp_server_and_tool_names() -> None:

@@ -72,7 +72,7 @@ a:hover {
 
 :focus-visible {
   outline: var(--focus-ring-width) solid var(--color-focus);
-  outline-offset: 2px;
+  outline-offset: var(--focus-ring-offset);
 }
 
 code,
@@ -88,12 +88,12 @@ button {
 
 .bd-visually-hidden {
   position: absolute;
-  width: 1px;
-  height: 1px;
+  width: var(--visually-hidden-size);
+  height: var(--visually-hidden-size);
   padding: 0;
-  margin: -1px;
+  margin: var(--visually-hidden-offset);
   overflow: hidden;
-  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
   white-space: nowrap;
   border: 0;
 }
@@ -103,11 +103,14 @@ button {
   font-size: var(--font-size-sm);
 }
 
+/* Уважение prefers-reduced-motion: анимации и переходы отключаются (D12). */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

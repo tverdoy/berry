@@ -60,6 +60,7 @@ policy-слой (`app/identity/policy.py`); обработчики роли не
 | `notification.write` | ✓ | ✓ | ✓ | ✓ | `notifications:write` |
 | `workflow.read` | ✓ | ✓ | ✓ | ✓ | `workflows:read` |
 | `workflow.write` | ✓ | ✓ | ✓ | — | `workflows:write` |
+| `surface.read` | ✓ | ✓ | ✓ | ✓ | `surfaces:read` |
 
 Правила, которые не выражаются таблицей:
 
@@ -93,6 +94,11 @@ owner, admin и member. Участник видит только свои уве
 (`workflow.read`) доступно всем ролям. Создание версии плана, перезапуск прогона и изменение
 бюджета (`workflow.write`) доступны owner, admin и member. Подтверждение новой версии плана
 требует существующего права `approval.decide`.
+Поверхности интерфейса (Phase 6): чтение реестра поверхностей проекта и списка
+поверхностей (`surface.read`) доступно всем ролям. Область `surfaces:read` относится
+только к реестру: право на поток поверхностей остаётся прежним — `events.read` с
+областью `events:read`. Отказ в доступе к реестру публикует событие
+`identity.access_denied` с действием `surface.read`.
 
 ### Области прав personal access token (Phase 3)
 
@@ -142,6 +148,17 @@ owner, admin и member. Участник видит только свои уве
 Токен с областью `workflows:read` читает план, версии, прогон и попытки задачи, но не создаёт
 версию плана, не перезапускает прогон и не меняет бюджет: для этого нужна область
 `workflows:write`.
+
+### Области прав personal access token (Phase 6)
+
+| Действие | Область токена |
+|---|---|
+| `surface.read` | `surfaces:read` |
+
+Область `surfaces:read` открывает только реестр поверхностей проекта
+(`GET /projects/{project_id}/surfaces`). Поток поверхностей читается прежним правом
+`events.read` и областью `events:read`: токен с областью `surfaces:read` поток не
+открывает.
 
 ## Аутентификация
 

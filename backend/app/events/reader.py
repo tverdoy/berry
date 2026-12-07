@@ -61,10 +61,17 @@ async def read_range(
     until: datetime | None = None,
     after_seq: int | None = None,
     limit: int = DEFAULT_LIMIT,
+    condition: Any | None = None,
 ) -> list[Event]:
-    """Возвращает события области в порядке публикации."""
+    """Возвращает события области в порядке публикации.
+
+    Дополнительное условие сужает выборку: его задаёт вызывающий маршрут, чтобы
+    применить правило видимости, не известное слою чтения.
+    """
 
     stmt = select(Event).where(_scope_condition(scope))
+    if condition is not None:
+        stmt = stmt.where(condition)
     if types:
         stmt = stmt.where(Event.type.in_(list(types)))
     if since is not None:
@@ -100,22 +107,21 @@ async def read_entity_history(
     entity_type: str,
     entity_id: str,
     limit: int = MAX_LIMIT,
+    condition: Any | None = None,
 ) -> list[Event]:
     """История изменений сущности: упорядоченная последовательность её событий.
 
     Сущность идентифицируется полями `entity_type` и `entity_id` в payload события.
     """
 
-    stmt = (
-        select(Event)
-        .where(
-            _scope_condition(scope),
-            func.jsonb_extract_path_text(Event.payload, "entity_type") == entity_type,
-            func.jsonb_extract_path_text(Event.payload, "entity_id") == entity_id,
-        )
-        .order_by(Event.seq)
-        .limit(max(1, min(limit, MAX_LIMIT)))
-    )
+    conditions: list[Any] = [
+        _scope_condition(scope),
+        func.jsonb_extract_path_text(Event.payload, "entity_type") == entity_type,
+        func.jsonb_extract_path_text(Event.payload, "entity_id") == entity_id,
+    ]
+    if condition is not None:
+        conditions.append(condition)
+    stmt = select(Event).where(*conditions).order_by(Event.seq).limit(max(1, min(limit, MAX_LIMIT)))
     return list((await session.execute(stmt)).scalars().all())
 
 

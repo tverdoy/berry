@@ -1,7 +1,8 @@
 # Security
 
 Ревью безопасности Phase 1 (change `office-foundation`), Phase 2 (change
-`office-agent-runtime`), Phase 3 (change `office-tools-sandbox`), Phase 4 (change `office-core`) и Phase 8 (change `office-hardening`).
+`office-agent-runtime`), Phase 3 (change `office-tools-sandbox`), Phase 4 (change `office-core`),
+Phase 6 (change `office-surfaces`) и Phase 8 (change `office-hardening`).
 Каждый пункт чеклиста закрыт и подкреплён автоматической проверкой: расхождение чеклиста с
 тестами ловит `tests/unit/test_security_doc.py`.
 
@@ -21,6 +22,10 @@
 - Git-доставка: токен репозитория, публикация только ветки песочницы, PR через API git-хоста.
 - Офис: тексты задач, комментариев, вопросов, ответов, сводок приёмки, значения payload handoff и содержимое артефактов вне событий, логов, метрик и спанов.
 - Офис: наборы тулзов ролей, право на приёмку, контракты handoff и границы workspace в маршрутах задач, вопросов, подтверждений, артефактов и уведомлений.
+- Поверхности: реестр поверхностей проекта, deep-link и право на чтение реестра.
+- Очереди человека: вопросы и подтверждения workspace, фильтры по проекту и виду, счётчики и предел очереди.
+- Поток поверхностей: сужение до проекта, доставка уведомлений только получателю, курсор и продолжение подписки.
+- Границы проекта: закрытый проект не раскрывается в очередях, в реестре поверхностей и в потоке.
 
 ## Чеклист
 
@@ -123,6 +128,16 @@
 | 95 | Бэкап: мастер-ключ и расшифрованные секреты не попадают в дамп, в вывод процедуры и в текст ошибок восстановления | закрыт | `tests/integration/test_backup_secrets.py::test_backup_archive_contains_no_master_key_and_only_encrypted_secrets`, `tests/integration/test_backup_secrets.py::test_backup_procedure_output_contains_no_secrets`, `tests/integration/test_backup_secrets.py::test_restore_error_text_contains_no_secrets`, `tests/integration/test_backup_secrets.py::test_restore_divergence_report_contains_no_secrets` |
 | 96 | Восстановление проверяется: счётчики состояния и контрольная сумма журнала событий сверяются с исходной базой, расхождение даёт ненулевой код | закрыт | `tests/integration/test_backup_restore.py::test_restore_matches_source_database`, `tests/integration/test_backup_restore.py::test_restore_reports_divergence` |
 | 97 | Файл бэкапа доступен только владельцу и хранится вне репозитория | закрыт | `tests/integration/test_backup_restore.py::test_backup_creates_dump_with_owner_only_rights`, `tests/integration/test_backup_restore.py::test_backup_refuses_path_inside_repository`, `tests/unit/test_backup_restore.py::test_backup_path_inside_repository_is_rejected` |
+| 98 | Закрытый проект не раскрывается в очередях workspace: вопросы, подтверждения и счётчики пусты для участника без доступа к нему | закрыт | `tests/integration/test_surface_stream_security.py::test_workspace_queues_hide_restricted_project` |
+| 99 | Закрытый проект не раскрывается в общей очереди подтверждений: участник без доступа к нему не видит его подтверждений | закрыт | `tests/integration/test_surface_stream_security.py::test_approval_queue_hides_restricted_project` |
+| 100 | Явный фильтр по закрытому проекту не раскрывает проект: очередь workspace и общая очередь подтверждений отвечают 404 | закрыт | `tests/integration/test_surface_stream_security.py::test_restricted_project_filter_is_not_found` |
+| 101 | Уведомление видно только получателю: список событий и история сущности не отдают чужое уведомление | закрыт | `tests/integration/test_surface_stream_security.py::test_event_list_hides_notification_of_another_user`, `tests/integration/test_surface_stream_security.py::test_entity_history_hides_notification_of_another_user` |
+| 102 | Получатель отбирается до ограничения выборки: чужое уведомление не занимает место в странице событий | закрыт | `tests/integration/test_surface_stream_security.py::test_event_list_filters_recipient_before_limit` |
+| 103 | Поток поверхностей доставляет уведомление только получателю, сужается до проекта и требует области `events:read` | закрыт | `tests/integration/test_surface_stream.py::test_notification_is_delivered_only_to_recipient`, `tests/integration/test_surface_stream.py::test_stream_narrows_to_project`, `tests/integration/test_surface_stream.py::test_stream_without_events_read_scope_is_denied` |
+| 104 | Тексты офиса и payload поверхностей не попадают в события, поток, метрики и спаны | закрыт | `tests/unit/test_office_surfaces.py::test_event_payloads_carry_no_texts`, `tests/unit/test_office_surfaces.py::test_surface_metrics_carry_no_payload`, `tests/unit/test_office_surfaces.py::test_surface_span_carries_only_event_type`, `tests/integration/test_surface_stream.py::test_stream_payload_has_no_texts_and_observability_has_no_payload` |
+| 105 | Права Phase 6: области токенов разделены — `surfaces:read` для реестра поверхностей, `events:read` для потока, очереди требуют областей чтения вопросов и подтверждений | закрыт | `tests/unit/test_policy.py::test_surface_read_scope_is_separate_from_stream_scope`, `tests/integration/test_office_queues_routes.py::test_queues_without_scope_is_denied`, `tests/integration/test_office_queues_routes.py::test_queues_without_approval_scope_is_denied`, `tests/integration/test_surfaces_routes.py::test_surfaces_route_without_scope_is_denied` |
+| 106 | Чужой workspace и чужой проект не раскрываются в маршрутах Phase 6: реестр поверхностей, очереди и поток | закрыт | `tests/integration/test_surfaces_routes.py::test_surfaces_route_of_foreign_project_is_not_found`, `tests/integration/test_office_queues_routes.py::test_queues_of_foreign_workspace_is_not_found`, `tests/integration/test_surface_stream.py::test_stream_of_foreign_workspace_is_not_found` |
+| 107 | Секреты настроек не отдаются в ответы API: ключ провайдера, токен репозитория и секреты MCP-сервера возвращаются только масками и именами | закрыт | `tests/integration/test_providers_api.py::test_owner_creates_provider_and_gets_only_the_mask`, `tests/integration/test_git_repositories.py::test_token_is_encrypted_and_masked`, `tests/integration/test_mcp_service.py::test_secrets_are_encrypted_and_names_stay_open` |
 
 ## Требования к эксплуатации
 
@@ -204,6 +219,18 @@
   не отменяются, и при массовом ожидании задачи копятся. Решение: насыщение пула видно в
   метрике и алерте, ход остаётся в активном пуле и не теряется (пункт 93), а срок ожидания
   ограничен (пункт 75).
+
+## Остаточные риски Phase 6
+
+- Чтение журнала workspace не сужено до проектов, видимых участнику: события закрытого проекта видны
+  участнику workspace в `GET /api/events`. Payload событий не содержит текстов (пункт 104), поэтому утечка
+  ограничена идентификаторами проекта, задачи и сущности. Реестр поверхностей и поток, суженный
+  параметром `project_id`, закрытый проект участнику без доступа не отдают (пункты 100, 106).
+- Отдельного маршрута `GET /api/events/{event_id}` нет: событие читается диапазоном журнала или историей
+  сущности, и обе точки отбирают уведомление по получателю (пункты 101, 102).
+- Секреты настроек живут только в backend: ключ провайдера, токен репозитория и секреты MCP-сервера
+  API отдаёт масками и именами (пункт 107). Во фронтенде `localStorage` и `sessionStorage` не используются:
+  браузер хранит только cookie сессии (httpOnly) и CSRF-cookie, доступную коду страницы по назначению.
 
 ## Что не входит в Phase 3
 

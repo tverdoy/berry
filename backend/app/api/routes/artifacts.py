@@ -3,6 +3,11 @@
 Маршруты `GET /tasks/{task_id}/artifacts` и `GET /artifacts/{artifact_id}` отдают
 артефакты задачи в порядке появления и один артефакт по идентификатору.
 
+Чтение одного артефакта ограничено настройкой `BERRY_SURFACE_ARTIFACT_MAX_BYTES`:
+содержимое обрезается до предела, а ответ содержит полный размер и признак усечения.
+Для просмотра ответ дополняется метаданными: для diff — число добавленных и удалённых
+строк, для pull request — провайдер, репозиторий, номер, адрес и ветки (D6).
+
 Обработчики тонкие: право `artifact.read` проверяет policy-слой (`authorize`) до
 операции, ответ собирается из доменного объекта. Содержимое артефакта — это состояние
 задачи, которое читает интерфейс, поэтому в ответе API оно есть; в журнал событий,
@@ -26,13 +31,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_actor
 from app.api.transactions import TransactionalRoute
+from app.core.config import get_settings
 from app.core.db import get_db_session
 from app.core.errors import NotFoundError
 from app.identity.policy import Action, ActorContext, authorize
 from app.office.artifacts import get_artifact, list_task_artifacts
+from app.office.contracts import ARTIFACT_DIFF, ARTIFACT_PULL_REQUEST
 from app.office.models import Artifact, Task
 
 router = APIRouter(route_class=TransactionalRoute, tags=["office"])
+
+# Поля pull request в ответе: провайдер, репозиторий, номер, адрес и ветки (D6).
+PULL_REQUEST_KEYS = ("provider", "repository", "number", "url", "head_branch", "base_branch")
 
 
 class ArtifactItem(BaseModel):
@@ -51,6 +61,18 @@ class ArtifactListResponse(BaseModel):
     """Список артефактов задачи в порядке появления."""
 
     artifacts: list[ArtifactItem]
+
+
+class ArtifactDetail(ArtifactItem):
+    """Артефакт с размером содержимого и признаком усечения (D6).
+
+    `size` — полный размер содержимого в байтах, `size_bytes` — то же значение под
+    именем из контракта `design.md`: поверхность читает оба поля.
+    """
+
+    size: int | None
+    size_bytes: int | None
+    truncated: bool
 
 
 async def _task_scope(session: AsyncSession, *, task_id: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID]:
@@ -98,6 +120,99 @@ def _item(artifact: Artifact) -> ArtifactItem:
     )
 
 
+def _detail_item(artifact: Artifact) -> ArtifactDetail:
+    """Артефакт с обрезанным содержимым, размером и метаданными просмотра (D6)."""
+
+    limit = max(1, get_settings().surface_artifact_max_bytes)
+    content, size, truncated = _truncated_content(artifact.content, limit=limit)
+    data = _item(artifact).model_dump()
+    data["content"] = content
+    data["metadata"] = _view_metadata(artifact)
+    return ArtifactDetail(
+        **data,
+        size=size,
+        size_bytes=size,
+        truncated=truncated,
+    )
+
+
+def _truncated_content(content: str | None, *, limit: int) -> tuple[str | None, int, bool]:
+    """Обрезает содержимое артефакта до предела байтов (D6).
+
+    Предел считается в байтах UTF-8, а не в символах: многоязычный текст иначе
+    превысил бы лимит ответа. Неполный многобайтовый символ на границе отбрасывается,
+    поэтому содержимое остаётся текстом.
+    """
+
+    if content is None:
+        return None, 0, False
+    encoded = content.encode("utf-8")
+    size = len(encoded)
+    if size <= limit:
+        return content, size, False
+    return encoded[:limit].decode("utf-8", errors="ignore"), size, True
+
+
+def _view_metadata(artifact: Artifact) -> dict[str, Any]:
+    """Метаданные артефакта для просмотра: счётчики diff и поля pull request (D6).
+
+    Метаданные артефактов других видов отдаются как есть: дополнять их нечем.
+    """
+
+    metadata = dict(artifact.metadata_)
+    if artifact.kind == ARTIFACT_DIFF:
+        return _diff_metadata(metadata, content=artifact.content)
+    if artifact.kind == ARTIFACT_PULL_REQUEST:
+        return _pull_request_metadata(metadata, url=artifact.url)
+    return metadata
+
+
+def _diff_metadata(metadata: dict[str, Any], *, content: str | None) -> dict[str, Any]:
+    """Метаданные diff: число добавленных и удалённых строк (D6)."""
+
+    result = dict(metadata)
+    added, removed = _diff_line_counts(content)
+    result.setdefault("added_lines", added)
+    result.setdefault("removed_lines", removed)
+    return result
+
+
+def _pull_request_metadata(metadata: dict[str, Any], *, url: str | None) -> dict[str, Any]:
+    """Метаданные pull request: провайдер, репозиторий, номер, адрес и ветки (D6).
+
+    Адрес берётся и из метаданных, и из поля артефакта: git-сервис кладёт его в
+    адрес артефакта, а тулз — в метаданные.
+    """
+
+    result = dict(metadata)
+    if result.get("url") is None and url:
+        result["url"] = url
+    for key in PULL_REQUEST_KEYS:
+        result.setdefault(key, None)
+    return result
+
+
+def _diff_line_counts(content: str | None) -> tuple[int, int]:
+    """Число добавленных и удалённых строк diff (D6).
+
+    Разбор построчный и без зависимостей: строка с `+` — добавленная, с `-` —
+    удалённая, служебные заголовки (`--- `, `+++ `, `@@`) правками не считаются.
+    """
+
+    if not content:
+        return 0, 0
+    added = 0
+    removed = 0
+    for raw in content.split("\n"):
+        if raw.startswith(("diff --git", "index ", "--- ", "+++ ", "@@")):
+            continue
+        if raw.startswith("+"):
+            added += 1
+        elif raw.startswith("-"):
+            removed += 1
+    return added, removed
+
+
 @router.get("/tasks/{task_id}/artifacts", response_model=ArtifactListResponse)
 async def list_task_artifacts_endpoint(
     task_id: uuid.UUID,
@@ -114,13 +229,17 @@ async def list_task_artifacts_endpoint(
     return ArtifactListResponse(artifacts=[_item(artifact) for artifact in artifacts])
 
 
-@router.get("/artifacts/{artifact_id}", response_model=ArtifactItem)
+@router.get("/artifacts/{artifact_id}", response_model=ArtifactDetail)
 async def get_artifact_endpoint(
     artifact_id: uuid.UUID,
     actor: ActorContext = Depends(get_actor),
     session: AsyncSession = Depends(get_db_session),
-) -> ArtifactItem:
-    """Один артефакт: содержимое, адрес и метаданные."""
+) -> ArtifactDetail:
+    """Один артефакт: содержимое, адрес, метаданные, размер и признак усечения.
+
+    Содержимое длиннее `BERRY_SURFACE_ARTIFACT_MAX_BYTES` обрезается, а ответ
+    содержит полный размер содержимого и признак усечения (D6).
+    """
 
     workspace_id, project_id = await _artifact_scope(session, artifact_id=artifact_id)
     await authorize(
@@ -131,4 +250,4 @@ async def get_artifact_endpoint(
         project_id=project_id,
     )
     artifact = await get_artifact(session, workspace_id=workspace_id, artifact_id=artifact_id)
-    return _item(artifact)
+    return _detail_item(artifact)

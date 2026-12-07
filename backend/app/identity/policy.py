@@ -62,6 +62,8 @@ class Action(StrEnum):
     # Phase 5: планы, версии, прогоны, попытки и бюджет движка (D14).
     WORKFLOW_READ = "workflow.read"
     WORKFLOW_WRITE = "workflow.write"
+    # Phase 6: чтение реестра поверхностей интерфейса (D14).
+    SURFACE_READ = "surface.read"
 
 
 _ALL_ROLES = frozenset(Role)
@@ -116,6 +118,8 @@ ROLE_PERMISSIONS: dict[Action, frozenset[Role]] = {
     # Подтверждение новой версии плана решается существующим approval.decide.
     Action.WORKFLOW_READ: _ALL_ROLES,
     Action.WORKFLOW_WRITE: frozenset({Role.OWNER, Role.ADMIN, Role.MEMBER}),
+    # Реестр поверхностей проекта читают все роли workspace (D14).
+    Action.SURFACE_READ: _ALL_ROLES,
 }
 
 # Область прав personal access token, требуемая для действия.
@@ -157,6 +161,7 @@ ACTION_SCOPES: dict[Action, str] = {
     Action.NOTIFICATION_WRITE: "notifications:write",
     Action.WORKFLOW_READ: "workflows:read",
     Action.WORKFLOW_WRITE: "workflows:write",
+    Action.SURFACE_READ: "surfaces:read",
 }
 
 TOKEN_SCOPES: frozenset[str] = frozenset(ACTION_SCOPES.values())

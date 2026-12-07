@@ -163,6 +163,13 @@ def test_office_defaults_match_design() -> None:
     assert settings.office_acceptance_timeout_seconds == 3600
 
 
+def test_surface_defaults_match_design() -> None:
+    settings = Settings()
+
+    assert settings.surface_artifact_max_bytes == 65536
+    assert settings.surface_queue_limit == 100
+
+
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -210,6 +217,18 @@ def test_workflow_defaults_match_design() -> None:
     ],
 )
 def test_workflow_settings_out_of_range_are_rejected(overrides: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        Settings(**overrides)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"surface_artifact_max_bytes": 0},
+        {"surface_queue_limit": 0},
+    ],
+)
+def test_surface_settings_out_of_range_are_rejected(overrides: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         Settings(**overrides)  # type: ignore[arg-type]
 
