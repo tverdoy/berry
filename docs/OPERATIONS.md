@@ -124,6 +124,11 @@ docker compose -f deploy/compose.yaml logs api | grep "<correlation_id>"
 | `workflow_node_duration_seconds` | `node_type` | длительность попытки ноды |
 | `workflow_rework_total` | `node_key` | переходы по рёбрам `rework` и `human_reject` |
 | `workflow_budget_exhausted_total` | `reason` | остановки прогона из-за бюджета или лимита (`budget_exhausted`, `iteration_limit_reached`, `rework_limit_reached`, `circuit_breaker_open`) |
+| `coo_analyses_total` | `result` | анализы проектов по результату (`succeeded`, `failed`) |
+| `coo_findings_total` | `kind`, `severity` | находки правил детекции по виду и серьёзности |
+| `coo_improvements_total` | `status` | предложения улучшения по статусу (`proposed`, `accepted`, `rejected`, `converted`) |
+| `coo_improvement_decision_seconds` | — | время от создания предложения улучшения до решения человека |
+| `coo_analysis_duration_seconds` | — | длительность анализа проекта |
 | `process_cpu_seconds_total` | `mode` | CPU-время процесса |
 | `process_resident_memory_bytes` | — | пиковая резидентная память |
 | `process_open_fds` | — | открытые дескрипторы |
@@ -142,6 +147,10 @@ docker compose -f deploy/compose.yaml logs api | grep "<correlation_id>"
 Попытка ноды движка пишет span `workflow.node`: в атрибутах только тип ноды, её ключ и номер
 попытки. Содержимое плана, значения payload попыток, сообщения и промпты в метрики, логи и
 спаны не попадают.
+
+Анализ COO пишет span `coo.analysis`: в атрибутах только проект и источник запуска
+(`periodic` или `manual`). Содержимое метрик, находок и тексты предложений улучшения в
+метрики, логи и спаны не попадают.
 
 Примеры запросов:
 

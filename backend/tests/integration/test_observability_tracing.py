@@ -14,7 +14,12 @@ from app.core.config import Settings
 from app.core.context import Actor, context_scope
 from app.main import create_app
 from app.observability.diagnostics import clear_span_buffer, span_records, trace_ids_for
-from app.observability.tracing import configure_tracing, start_span
+from app.observability.tracing import (
+    COO_ANALYSIS_SPAN,
+    configure_tracing,
+    start_coo_analysis_span,
+    start_span,
+)
 from app.worker import handlers as _handlers  # noqa: F401 - регистрация обработчиков
 from app.worker.queue import enqueue, process_next
 from sqlalchemy import text
@@ -79,6 +84,20 @@ async def traced_client() -> AsyncIterator[httpx.AsyncClient]:
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as client:
         yield client
+
+
+def test_coo_analysis_span_carries_project_and_trigger() -> None:
+    """Спан анализа COO несёт только проект и источник запуска (D16)."""
+
+    clear_span_buffer()
+
+    with start_coo_analysis_span(project_id="project-1", trigger="manual") as span:
+        trace_id = f"{span.get_span_context().trace_id:032x}"
+
+    spans = span_records([trace_id])
+    coo_span = next(span for span in spans if span["name"] == COO_ANALYSIS_SPAN)
+    assert coo_span["attributes"]["coo.project_id"] == "project-1"
+    assert coo_span["attributes"]["coo.trigger"] == "manual"
 
 
 async def test_background_job_shares_trace_with_request(db_session: AsyncSession) -> None:

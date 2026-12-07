@@ -139,6 +139,23 @@ def start_workflow_node_span(*, node_type: str, node_key: str, attempt: int) -> 
         yield span
 
 
+# Спан анализа COO: в атрибутах только проект и источник запуска, содержимое метрик,
+# находок и тексты IMP в спаны не попадают (D16).
+COO_ANALYSIS_SPAN = "coo.analysis"
+
+
+@contextmanager
+def start_coo_analysis_span(*, project_id: str, trigger: str) -> Iterator[Span]:
+    with start_span(
+        COO_ANALYSIS_SPAN,
+        attributes={
+            "coo.project_id": project_id,
+            "coo.trigger": trigger,
+        },
+    ) as span:
+        yield span
+
+
 def shutdown_tracing() -> None:
     global _PROVIDER
     if _PROVIDER is not None:

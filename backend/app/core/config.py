@@ -129,6 +129,20 @@ class Settings(BaseSettings):
     workflow_breaker_threshold: int = Field(default=3, ge=1)
     workflow_plan_approval_timeout_seconds: int = Field(default=3600, ge=1)
 
+    # Phase 7: слой COO — интервал анализа, базовое окно, пороги правил и триаж (D5, D6, D8, D11).
+    coo_analysis_interval_seconds: int = Field(default=900, ge=60)
+    coo_baseline_days: int = Field(default=14, ge=1)
+    coo_max_lag_events: int = Field(default=100, ge=1)
+    coo_min_samples: int = Field(default=10, ge=1)
+    coo_stuck_task_seconds: int = Field(default=86400, ge=1)
+    coo_stuck_run_seconds: int = Field(default=7200, ge=1)
+    coo_human_wait_factor: float = Field(default=2.0, gt=0)
+    coo_rework_delta: float = Field(default=0.15, gt=0)
+    coo_cost_factor: float = Field(default=3.0, gt=0)
+    coo_failure_share: float = Field(default=0.4, gt=0, le=1)
+    coo_max_findings_per_imp: int = Field(default=10, ge=1)
+    coo_imp_triage_timeout_seconds: int = Field(default=259200, ge=1)
+
     # Политика удержания event log.
     event_retention_days: int = 90
     audit_retention_days: int = 365

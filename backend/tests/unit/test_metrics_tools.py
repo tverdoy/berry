@@ -14,6 +14,10 @@ from app.observability.metrics import (
     TOOL_KIND_MCP,
     TOOL_KIND_SUBAGENT,
     record_approval,
+    record_coo_analysis,
+    record_coo_finding,
+    record_coo_improvement,
+    record_coo_improvement_decision,
     record_mcp_call,
     record_office_artifact,
     record_office_question,
@@ -64,7 +68,15 @@ WORKFLOW_SERIES = (
     "workflow_budget_exhausted_total",
 )
 
-ALL_SERIES = (*PHASE_THREE_SERIES, *OFFICE_SERIES, *WORKFLOW_SERIES)
+COO_SERIES = (
+    "coo_analyses_total",
+    "coo_findings_total",
+    "coo_improvements_total",
+    "coo_improvement_decision_seconds",
+    "coo_analysis_duration_seconds",
+)
+
+ALL_SERIES = (*PHASE_THREE_SERIES, *OFFICE_SERIES, *WORKFLOW_SERIES, *COO_SERIES)
 
 
 def _record_all() -> None:
@@ -86,6 +98,10 @@ def _record_all() -> None:
     record_workflow_node_attempt(node_type="agent", result="succeeded", duration=12.0)
     record_workflow_rework(node_key="developer")
     record_workflow_budget_exhausted(reason="budget_exhausted")
+    record_coo_analysis(result="succeeded", duration=1.5)
+    record_coo_finding(kind="cycle_time_outlier", severity="warning")
+    record_coo_improvement(status="proposed")
+    record_coo_improvement_decision(seconds=3600.0)
 
 
 def test_metrics_expose_phase_three_and_office_series() -> None:
@@ -124,6 +140,11 @@ def test_series_carry_expected_labels() -> None:
     assert 'workflow_rework_total{node_key="developer"}' in text
     assert 'workflow_budget_exhausted_total{reason="budget_exhausted"}' in text
     assert "workflow_node_duration_seconds_count" in text
+    assert 'coo_analyses_total{result="succeeded"}' in text
+    assert 'coo_findings_total{kind="cycle_time_outlier",severity="warning"}' in text
+    assert 'coo_improvements_total{status="proposed"}' in text
+    assert "coo_improvement_decision_seconds_count" in text
+    assert "coo_analysis_duration_seconds_count" in text
 
 
 def test_tool_label_hides_mcp_server_and_tool_names() -> None:
