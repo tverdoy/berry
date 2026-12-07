@@ -1,7 +1,8 @@
 # Security
 
 Ревью безопасности Phase 1 (change `office-foundation`), Phase 2 (change
-`office-agent-runtime`), Phase 3 (change `office-tools-sandbox`) и Phase 4 (change `office-core`).
+`office-agent-runtime`), Phase 3 (change `office-tools-sandbox`), Phase 4 (change `office-core`)
+и Phase 6 (change `office-surfaces`).
 Каждый пункт чеклиста закрыт и подкреплён автоматической проверкой: расхождение чеклиста с
 тестами ловит `tests/unit/test_security_doc.py`.
 
@@ -21,6 +22,10 @@
 - Git-доставка: токен репозитория, публикация только ветки песочницы, PR через API git-хоста.
 - Офис: тексты задач, комментариев, вопросов, ответов, сводок приёмки, значения payload handoff и содержимое артефактов вне событий, логов, метрик и спанов.
 - Офис: наборы тулзов ролей, право на приёмку, контракты handoff и границы workspace в маршрутах задач, вопросов, подтверждений, артефактов и уведомлений.
+- Поверхности: реестр поверхностей проекта, deep-link и право на чтение реестра.
+- Очереди человека: вопросы и подтверждения workspace, фильтры по проекту и виду, счётчики и предел очереди.
+- Поток поверхностей: сужение до проекта, доставка уведомлений только получателю, курсор и продолжение подписки.
+- Границы проекта: закрытый проект не раскрывается в очередях, в реестре поверхностей и в потоке.
 
 ## Чеклист
 
@@ -111,6 +116,16 @@
 | 83 | Чтение артефактов и уведомлений не публикует событий и не раскрывает чужой workspace | закрыт | `tests/integration/test_office_artifact_routes.py::test_reading_artifacts_publishes_no_events`, `tests/integration/test_office_artifacts.py::test_list_task_artifacts_hides_other_workspace`, `tests/integration/test_office_artifacts.py::test_get_artifact_hides_other_workspace`, `tests/integration/test_office_notification_routes.py::test_mark_read_of_foreign_notification_is_not_found` |
 | 84 | Тулзы вопроса, приёмки и артефакта вне шага задачи отклоняются: у хода основной сессии шага нет | закрыт | `tests/integration/test_office_questions.py::test_ask_human_tool_outside_step_is_invalid_arguments`, `tests/integration/test_office_artifacts.py::test_artifact_create_tool_outside_step_requires_task_id` |
 | 85 | Отмена задачи запрашивает отмену хода шага и закрывает его ожидающие вопросы и подтверждения; песочницу отменённого хода останавливает воркер | закрыт | `tests/integration/test_office_step_cancel.py::test_cancel_task_requests_turn_cancel_and_cancels_step`, `tests/integration/test_office_step_cancel.py::test_cancel_task_cancels_queued_turn_before_it_starts`, `tests/integration/test_office_step_cancel.py::test_cancelled_turn_stops_sandbox` |
+| 86 | Закрытый проект не раскрывается в очередях workspace: вопросы, подтверждения и счётчики пусты для участника без доступа к нему | закрыт | `tests/integration/test_surface_stream_security.py::test_workspace_queues_hide_restricted_project` |
+| 87 | Закрытый проект не раскрывается в общей очереди подтверждений: участник без доступа к нему не видит его подтверждений | закрыт | `tests/integration/test_surface_stream_security.py::test_approval_queue_hides_restricted_project` |
+| 88 | Явный фильтр по закрытому проекту не раскрывает проект: очередь workspace и общая очередь подтверждений отвечают 404 | закрыт | `tests/integration/test_surface_stream_security.py::test_restricted_project_filter_is_not_found` |
+| 89 | Уведомление видно только получателю: список событий и история сущности не отдают чужое уведомление | закрыт | `tests/integration/test_surface_stream_security.py::test_event_list_hides_notification_of_another_user`, `tests/integration/test_surface_stream_security.py::test_entity_history_hides_notification_of_another_user` |
+| 90 | Получатель отбирается до ограничения выборки: чужое уведомление не занимает место в странице событий | закрыт | `tests/integration/test_surface_stream_security.py::test_event_list_filters_recipient_before_limit` |
+| 91 | Поток поверхностей доставляет уведомление только получателю, сужается до проекта и требует области `events:read` | закрыт | `tests/integration/test_surface_stream.py::test_notification_is_delivered_only_to_recipient`, `tests/integration/test_surface_stream.py::test_stream_narrows_to_project`, `tests/integration/test_surface_stream.py::test_stream_without_events_read_scope_is_denied` |
+| 92 | Тексты офиса и payload поверхностей не попадают в события, поток, метрики и спаны | закрыт | `tests/unit/test_office_surfaces.py::test_event_payloads_carry_no_texts`, `tests/unit/test_office_surfaces.py::test_surface_metrics_carry_no_payload`, `tests/unit/test_office_surfaces.py::test_surface_span_carries_only_event_type`, `tests/integration/test_surface_stream.py::test_stream_payload_has_no_texts_and_observability_has_no_payload` |
+| 93 | Права Phase 6: области токенов разделены — `surfaces:read` для реестра поверхностей, `events:read` для потока, очереди требуют областей чтения вопросов и подтверждений | закрыт | `tests/unit/test_policy.py::test_surface_read_scope_is_separate_from_stream_scope`, `tests/integration/test_office_queues_routes.py::test_queues_without_scope_is_denied`, `tests/integration/test_office_queues_routes.py::test_queues_without_approval_scope_is_denied`, `tests/integration/test_surfaces_routes.py::test_surfaces_route_without_scope_is_denied` |
+| 94 | Чужой workspace и чужой проект не раскрываются в маршрутах Phase 6: реестр поверхностей, очереди и поток | закрыт | `tests/integration/test_surfaces_routes.py::test_surfaces_route_of_foreign_project_is_not_found`, `tests/integration/test_office_queues_routes.py::test_queues_of_foreign_workspace_is_not_found`, `tests/integration/test_surface_stream.py::test_stream_of_foreign_workspace_is_not_found` |
+| 95 | Секреты настроек не отдаются в ответы API: ключ провайдера, токен репозитория и секреты MCP-сервера возвращаются только масками и именами | закрыт | `tests/integration/test_providers_api.py::test_owner_creates_provider_and_gets_only_the_mask`, `tests/integration/test_git_repositories.py::test_token_is_encrypted_and_masked`, `tests/integration/test_mcp_service.py::test_secrets_are_encrypted_and_names_stay_open` |
 
 ## Требования к эксплуатации
 
@@ -160,6 +175,18 @@
 - Ход, ждущий ответа человека, держит исполнителя воркера: выделенный пул ходов ожидания — Phase 6.
 - Ожидание человека ограничено сроком вопроса и подтверждения: истёкший срок закрывает ход отказом,
   а не оставляет задачу в подвешенном состоянии (пункт 75).
+
+## Остаточные риски Phase 6
+
+- Чтение журнала workspace не сужено до проектов, видимых участнику: события закрытого проекта видны
+  участнику workspace в `GET /api/events`. Payload событий не содержит текстов (пункт 92), поэтому утечка
+  ограничена идентификаторами проекта, задачи и сущности. Реестр поверхностей и поток, суженный
+  параметром `project_id`, закрытый проект участнику без доступа не отдают (пункты 88, 94).
+- Отдельного маршрута `GET /api/events/{event_id}` нет: событие читается диапазоном журнала или историей
+  сущности, и обе точки отбирают уведомление по получателю (пункты 89, 90).
+- Секреты настроек живут только в backend: ключ провайдера, токен репозитория и секреты MCP-сервера
+  API отдаёт масками и именами (пункт 95). Во фронтенде `localStorage` и `sessionStorage` не используются:
+  браузер хранит только cookie сессии (httpOnly) и CSRF-cookie, доступную коду страницы по назначению.
 
 ## Что не входит в Phase 3
 

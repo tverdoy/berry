@@ -19,6 +19,7 @@ from app.agent.models import (
     AgentSession,
     AgentTurn,
 )
+from app.observability.metrics import render_metrics
 from app.office.contracts import (
     APPROVAL_KIND_TASK_ACCEPTANCE,
     APPROVAL_KIND_TOOL_CALL,
@@ -164,6 +165,17 @@ def _bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def _shown_items(kind: str) -> float:
+    """Число показанных записей очереди по виду: из ответа /metrics (D15)."""
+
+    prefix = f'surface_queue_items_total{{kind="{kind}",result="shown"}}'
+    text = render_metrics()[0].decode("utf-8")
+    for line in text.splitlines():
+        if line.startswith(prefix + " "):
+            return float(line.split(" ", 1)[1])
+    return 0.0
+
+
 async def test_queues_return_questions_approvals_and_counts(
     client_factory: ClientFactory, db_session: AsyncSession
 ) -> None:
@@ -213,6 +225,43 @@ async def test_queues_return_questions_approvals_and_counts(
     assert approval["summary"] == "Результат готов к проверке"
     assert approval["project_id"] == str(project_id)
     assert approval["expires_at"]
+
+
+async def test_queues_count_shown_items_in_metric(
+    client_factory: ClientFactory, db_session: AsyncSession
+) -> None:
+    """Показанные записи очереди считаются метрикой `surface_queue_items_total` (D15)."""
+
+    team = await create_team(client_factory, roles=())
+    project_id = await _create_project(team)
+    task, step, agent_session, turn = await _task_with_step(
+        db_session, team=team, project_id=project_id
+    )
+    await _ask(
+        db_session,
+        team=team,
+        task=task,
+        step=step,
+        session_id=agent_session.id,
+        turn_id=turn.id,
+        text="Какой вариант выбрать?",
+    )
+    await _approval(
+        db_session,
+        session_id=agent_session.id,
+        turn_id=turn.id,
+        kind=APPROVAL_KIND_TASK_ACCEPTANCE,
+        task_id=task.id,
+        step_id=step.id,
+    )
+    questions_before = _shown_items("question")
+    approvals_before = _shown_items("approval")
+
+    response = await team.owner.client.get(f"/api/workspaces/{team.workspace_id}/queues")
+
+    assert response.status_code == 200, response.text
+    assert _shown_items("question") == questions_before + 1
+    assert _shown_items("approval") == approvals_before + 1
 
 
 async def test_queues_filter_by_project_and_kind(

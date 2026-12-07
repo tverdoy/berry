@@ -36,6 +36,8 @@ from app.core.db import get_db_session
 from app.core.errors import NotFoundError, ValidationError
 from app.identity.models import Membership, Project
 from app.identity.policy import Action, ActorContext, authorize
+from app.identity.roles import Role
+from app.identity.workspaces import visible_project_ids
 from app.office.approvals import DECISIONS, decide_approval
 from app.office.contracts import APPROVAL_KINDS, APPROVAL_STATUSES
 from app.office.models import Approval
@@ -139,8 +141,8 @@ async def _member_workspace_ids(session: AsyncSession, *, user_id: uuid.UUID) ->
 
 async def _authorized_workspace_ids(
     session: AsyncSession, actor: ActorContext, action: Action
-) -> list[uuid.UUID]:
-    """Workspace участника, в которых действие разрешено.
+) -> list[tuple[uuid.UUID, Role]]:
+    """Workspace участника и его роль в них: очередь общая для всех его workspace (D13).
 
     Право проверяется до выборки: участник без членства не видит чужих workspace (404),
     а недостаточная роль или область токена дают 403 с событием отказа.
@@ -149,9 +151,11 @@ async def _authorized_workspace_ids(
     workspace_ids = await _member_workspace_ids(session, user_id=actor.user_id)
     if not workspace_ids:
         raise NotFoundError("Workspace не найден")
+    memberships: list[tuple[uuid.UUID, Role]] = []
     for workspace_id in workspace_ids:
-        await authorize(session, actor, action, workspace_id=workspace_id)
-    return workspace_ids
+        auth = await authorize(session, actor, action, workspace_id=workspace_id)
+        memberships.append((workspace_id, auth.role))
+    return memberships
 
 
 async def _approval_and_session(
@@ -186,6 +190,8 @@ async def list_approvals_endpoint(
 
     Без проекта очередь общая для всех workspace участника, с проектом — только
     подтверждения этого проекта. Недопустимый статус или вид — 400, чужой проект — 404.
+    Закрытый проект не раскрывается: в очереди без фильтра по проекту видны только
+    подтверждения проектов, доступных участнику (D14).
     """
 
     if status != STATUS_ALL and status not in APPROVAL_STATUSES:
@@ -212,8 +218,19 @@ async def list_approvals_endpoint(
             AgentSession.project_id == project_id,
         )
     else:
-        workspace_ids = await _authorized_workspace_ids(session, actor, Action.APPROVAL_READ)
-        stmt = stmt.where(AgentSession.workspace_id.in_(workspace_ids))
+        memberships = await _authorized_workspace_ids(session, actor, Action.APPROVAL_READ)
+        workspace_ids = [workspace_id for workspace_id, _ in memberships]
+        project_ids: list[uuid.UUID] = []
+        for workspace_id, role in memberships:
+            project_ids.extend(
+                await visible_project_ids(
+                    session, workspace_id=workspace_id, user_id=actor.user_id, role=role
+                )
+            )
+        stmt = stmt.where(
+            AgentSession.workspace_id.in_(workspace_ids),
+            AgentSession.project_id.in_(project_ids),
+        )
     if status != STATUS_ALL:
         stmt = stmt.where(Approval.status == status)
     if kind is not None:

@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from sqlalchemy import select
@@ -84,6 +85,7 @@ async def pending_questions(
     *,
     workspace_id: uuid.UUID,
     project_id: uuid.UUID | None = None,
+    project_ids: Sequence[uuid.UUID] | None = None,
     limit: int | None = None,
 ) -> list[Question]:
     """Ожидающие вопросы workspace: от более ранних к более поздним.
@@ -92,7 +94,9 @@ async def pending_questions(
     подтверждений в общей очереди (D7).
 
     Чужой workspace не раскрывается: выборка идёт по workspace, а проект —
-    фильтр очереди, а не источник доступа (D7).
+    фильтр очереди, а не источник доступа (D7). Перечень видимых проектов
+    ограничивает очередь: вопрос закрытого проекта не попадает в очередь
+    участника без доступа к нему (D14).
     """
 
     stmt = select(Question).where(
@@ -101,6 +105,8 @@ async def pending_questions(
     )
     if project_id is not None:
         stmt = stmt.where(Question.project_id == project_id)
+    if project_ids is not None:
+        stmt = stmt.where(Question.project_id.in_(list(project_ids)))
     stmt = stmt.order_by(Question.asked_at, Question.id).limit(queue_limit(limit))
     return list((await session.execute(stmt)).scalars().all())
 
@@ -110,6 +116,7 @@ async def pending_approvals(
     *,
     workspace_id: uuid.UUID,
     project_id: uuid.UUID | None = None,
+    project_ids: Sequence[uuid.UUID] | None = None,
     kind: str | None = None,
     limit: int | None = None,
 ) -> list[ApprovalEntry]:
@@ -117,6 +124,8 @@ async def pending_approvals(
 
     Проект подтверждения берётся из его сессии: в таблице `approvals` проекта нет,
     а очередь workspace показывает подтверждения всех проектов workspace (D7).
+    Перечень видимых проектов ограничивает очередь: подтверждение закрытого
+    проекта не попадает в очередь участника без доступа к нему (D14).
     """
 
     stmt = (
@@ -129,6 +138,8 @@ async def pending_approvals(
     )
     if project_id is not None:
         stmt = stmt.where(AgentSession.project_id == project_id)
+    if project_ids is not None:
+        stmt = stmt.where(AgentSession.project_id.in_(list(project_ids)))
     if kind is not None:
         stmt = stmt.where(Approval.kind == kind)
     stmt = stmt.order_by(Approval.requested_at, Approval.id).limit(queue_limit(limit))
@@ -141,6 +152,7 @@ async def workspace_queues(
     *,
     workspace_id: uuid.UUID,
     project_id: uuid.UUID | None = None,
+    project_ids: Sequence[uuid.UUID] | None = None,
     kind: str | None = None,
     limit: int | None = None,
 ) -> WorkspaceQueues:
@@ -154,12 +166,14 @@ async def workspace_queues(
         session,
         workspace_id=workspace_id,
         project_id=project_id,
+        project_ids=project_ids,
         limit=limit,
     )
     approvals = await pending_approvals(
         session,
         workspace_id=workspace_id,
         project_id=project_id,
+        project_ids=project_ids,
         kind=kind,
         limit=limit,
     )

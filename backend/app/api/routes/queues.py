@@ -32,6 +32,8 @@ from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
 from app.core.errors import ValidationError
 from app.identity.policy import Action, ActorContext, authorize
+from app.identity.workspaces import visible_project_ids
+from app.observability.metrics import record_surface_queue_item
 from app.office.contracts import APPROVAL_KINDS
 from app.office.models import Question
 from app.office.queues import ApprovalEntry, workspace_queues
@@ -186,24 +188,34 @@ async def workspace_queues_endpoint(
     с числом элементов списков.
 
     Чужой workspace — 404, недостаточная роль или область токена — 403 с
-    событием отказа, недопустимый вид подтверждения — 400.
+    событием отказа, недопустимый вид подтверждения — 400. Закрытый проект не
+    раскрывается: в очередь попадают только проекты, видимые участнику (D14).
     """
 
     if kind is not None and kind not in APPROVAL_KINDS:
         raise ValidationError(f"Недопустимый вид подтверждения: {kind}")
-    await authorize(
+    auth = await authorize(
         session, actor, Action.QUESTION_READ, workspace_id=workspace_id, project_id=project_id
     )
     await authorize(
         session, actor, Action.APPROVAL_READ, workspace_id=workspace_id, project_id=project_id
     )
+    project_ids = await visible_project_ids(
+        session, workspace_id=workspace_id, user_id=actor.user_id, role=auth.role
+    )
     queues = await workspace_queues(
         session,
         workspace_id=workspace_id,
         project_id=project_id,
+        project_ids=project_ids,
         kind=kind,
         limit=limit,
     )
+    # Показанные записи очередей: вид записи и результат показа, без текстов (D15).
+    for _ in queues.questions:
+        record_surface_queue_item(kind="question", result="shown")
+    for _ in queues.approvals:
+        record_surface_queue_item(kind="approval", result="shown")
     return WorkspaceQueuesResponse(
         questions=[_question_item(question) for question in queues.questions],
         approvals=[_approval_item(entry) for entry in queues.approvals],

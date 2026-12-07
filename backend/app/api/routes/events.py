@@ -208,6 +208,7 @@ async def list_events(
         until=until,
         after_seq=after_seq,
         limit=limit,
+        condition=_recipient_condition(actor.user_id),
     )
     return [_to_response(event) for event in events]
 
@@ -228,7 +229,11 @@ async def entity_history(
 
     scope = await _build_scope(session, actor, workspace_id)
     events = await read_entity_history(
-        session, scope=scope, entity_type=entity_type, entity_id=entity_id
+        session,
+        scope=scope,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        condition=_recipient_condition(actor.user_id),
     )
     return [_to_response(event) for event in events]
 

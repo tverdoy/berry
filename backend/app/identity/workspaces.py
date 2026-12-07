@@ -116,6 +116,23 @@ async def list_projects(
     return list(result.scalars().all())
 
 
+async def visible_project_ids(
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    user_id: uuid.UUID,
+    role: Role,
+) -> list[uuid.UUID]:
+    """Идентификаторы проектов, видимых участнику в workspace.
+
+    Закрытый проект виден только его участникам и менеджерам workspace — так же,
+    как его проверяет policy-слой в `get_project_for_actor`.
+    """
+
+    projects = await list_projects(session, workspace_id=workspace_id, user_id=user_id, role=role)
+    return [project.id for project in projects]
+
+
 async def update_project(
     session: AsyncSession, *, project: Project, name: str, visibility: str
 ) -> Project:
