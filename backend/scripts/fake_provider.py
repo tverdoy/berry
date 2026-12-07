@@ -31,6 +31,16 @@
 | `[office:<имя> {json}]` | тот же сценарий с переопределением аргументов |
 | `fake-office-<сценарий>` | сценарий офисных тулзов по имени модели: для шага задачи |
 
+Модели сценариев прогона движка (план роли `team_lead` и handoff с исходом):
+
+| Имя модели | Сценарий |
+|---|---|
+| `fake-office-workflow-plan` | один вызов тулза `workflow_plan` с планом прогона |
+| `fake-office-handoff-developer-success` | handoff получателю `developer`, исход `success` |
+| `fake-office-handoff-tester-success` | handoff получателю `tester`, исход `success` |
+| `fake-office-handoff-developer-rework` | handoff получателю `developer`, исход `rework` |
+| `fake-office-handoff-team-lead-success` | handoff получателю `team_lead`, исход `success` |
+
 Сценарий вызовов тулзов задаётся блоками `<tool>имя {json}</tool>` в последнем
 сообщении пользователя: провайдер отдаёт вызовы по порядку блоков, а следующий вызов
 выбирается по числу уже полученных результатов тулзов (сообщения роли `tool` в запросе).
@@ -46,12 +56,24 @@ handoff из основной сессии проекта в метке нужн
 `handoff_analyst`, `handoff_developer` и `handoff_tester` рассчитаны на отправителя
 `team_lead`: payload соответствует контракту получателя.
 
+Сценарии прогона добавлены отдельно: `workflow_plan` и handoff с исходом
+(`success`, `rework`, `failure`). Их имена — `handoff_<отправитель>_<получатель>_<исход>`,
+например `handoff_analyst_developer_success`: payload соответствует контракту получателя
+пары «отправитель → получатель», а исход работы объявляет модель. В отличие от сценариев
+`handoff_developer` и `handoff_tester` (отправитель `team_lead`) они рассчитаны на роли
+исполнителей: `analyst`, `developer` и `tester`.
+
 Сообщение шага задачи собирает офис, поэтому меток в нём нет. Ход без меток берёт сценарий по
 имени модели: `fake-office-handoff-analyst`, `fake-office-handoff-developer`,
 `fake-office-handoff-tester`, `fake-office-ask-human`, `fake-office-request-acceptance` и
 `fake-office-ask-then-accept` (вопрос человеку, затем приёмка задачи в одном ходе). Следующий
 вызов выбирается по числу уже полученных результатов тулзов, а когда сценарий кончился — модель
 отвечает текстом.
+
+Ход ноды прогона собирает офис, поэтому меток в нём нет: сценарий ноды задаёт модель роли.
+Модели сценариев прогона — `fake-office-workflow-plan`, `fake-office-handoff-developer-success`,
+`fake-office-handoff-tester-success`, `fake-office-handoff-developer-rework` и
+`fake-office-handoff-team-lead-success`.
 
 Ключ авторизации задаётся `--api-key` (по умолчанию `fake-key`): без него сервер отвечает 401.
 """
@@ -92,6 +114,12 @@ MODEL_IDS = (
     "fake-fail-protocol",
     "fake-fail-after-first-chunk",
     "fake-tool-call",
+    # Модели сценариев прогона: план роли team_lead и handoff с исходом.
+    "fake-office-workflow-plan",
+    "fake-office-handoff-developer-success",
+    "fake-office-handoff-tester-success",
+    "fake-office-handoff-developer-rework",
+    "fake-office-handoff-team-lead-success",
 )
 
 # Код отказа -> HTTP-статус и код ошибки в теле ответа.
@@ -149,6 +177,73 @@ class ToolSpec:
 
     name: str
     arguments: dict[str, Any]
+
+
+# Исходы работы роли в прогоне: их объявляет handoff (D5).
+HANDOFF_OUTCOMES = ("success", "rework", "failure")
+
+# Handoff в прогоне: пары «отправитель → получатель». Payload соответствует контракту
+# получателя пары, а сводка описывает передачу (D5).
+_HANDOFF_PAIRS: dict[str, tuple[str, str, dict[str, Any]]] = {
+    "analyst_developer": (
+        "developer",
+        "Передача спецификации разработчику.",
+        {
+            "goal": "Реализовать задачу по спецификации аналитика.",
+            "spec": "Спецификация: внести изменение в рабочую копию песочницы.",
+            "constraints": [],
+            "references": [],
+        },
+    ),
+    "developer_tester": (
+        "tester",
+        "Передача результата тестировщику.",
+        {
+            "summary": "Изменения внесены в рабочую копию.",
+            "changes": ["Изменён файл рабочей копии песочницы."],
+            "how_to_check": "Запустить проверки задачи и сравнить с критериями приёмки.",
+            "references": [],
+        },
+    ),
+    "tester_developer": (
+        "developer",
+        "Возврат задачи разработчику с найденными дефектами.",
+        {
+            "summary": "Проверка выявила дефекты, задача возвращена разработчику.",
+            "defects": ["Дефект из сценария фиктивного провайдера."],
+            "reproduction_steps": "Повторить проверку из шага задачи.",
+        },
+    ),
+    "tester_team_lead": (
+        "team_lead",
+        "Передача итога проверки руководителю команды.",
+        {
+            "summary": "Проверка пройдена, результат готов к приёмке.",
+            "verdict": "passed",
+            "defects": [],
+        },
+    ),
+}
+
+
+def _handoff_scenarios() -> dict[str, tuple[ToolSpec, ...]]:
+    """Сценарии handoff с исходом: у каждой пары отправителя и получателя три исхода."""
+
+    scenarios: dict[str, tuple[ToolSpec, ...]] = {}
+    for pair, (to_role, summary, payload) in _HANDOFF_PAIRS.items():
+        for outcome in HANDOFF_OUTCOMES:
+            scenarios[f"handoff_{pair}_{outcome}"] = (
+                ToolSpec(
+                    name="handoff",
+                    arguments={
+                        "to_role": to_role,
+                        "outcome": outcome,
+                        "summary": summary,
+                        "payload": dict(payload),
+                    },
+                ),
+            )
+    return scenarios
 
 
 # Готовые сценарии офисных тулзов: имя сценария -> вызовы по порядку (D7).
@@ -252,6 +347,38 @@ OFFICE_SCENARIOS: dict[str, tuple[ToolSpec, ...]] = {
         ),
     ),
     "open_surface": (ToolSpec(name="open_surface", arguments={"surface": "board"}),),
+    # План прогона: роль team_lead сохраняет версию плана, а первая версия запускает прогон.
+    "workflow_plan": (
+        ToolSpec(
+            name="workflow_plan",
+            arguments={
+                "plan": {
+                    "start": "dev",
+                    "nodes": [
+                        {"key": "dev", "type": "agent", "title": "Реализация", "role": "developer"},
+                        {"key": "review", "type": "agent", "title": "Проверка", "role": "tester"},
+                        {"key": "fix", "type": "agent", "title": "Доработка", "role": "developer"},
+                        {"key": "approve", "type": "human_approval", "title": "Приёмка"},
+                    ],
+                    "edges": [
+                        {"from_key": "dev", "to_key": "review", "condition": "success"},
+                        {"from_key": "review", "to_key": "fix", "condition": "rework"},
+                        {"from_key": "review", "to_key": "approve", "condition": "success"},
+                        {"from_key": "fix", "to_key": "approve", "condition": "success"},
+                    ],
+                    "limits": {
+                        "cost_usd": 1,
+                        "tokens": 200000,
+                        "max_iterations": 10,
+                        "max_rework": 3,
+                    },
+                },
+                "summary": "План для e2e: разработка, проверка, доработка, приёмка.",
+            },
+        ),
+    ),
+    # Handoff в прогоне: у пары «отправитель → получатель» свой исход работы.
+    **_handoff_scenarios(),
 }
 
 
@@ -266,6 +393,14 @@ MODEL_OFFICE_SCENARIOS: dict[str, tuple[str, ...]] = {
     "fake-office-request-acceptance": ("request_acceptance",),
     # Вопрос человеку, затем приёмка задачи в одном ходе шага.
     "fake-office-ask-then-accept": ("ask_human", "request_acceptance"),
+    # Сценарии прогона: план роли team_lead и handoff с исходом.
+    "fake-office-workflow-plan": ("workflow_plan",),
+    # Отправитель handoff задаёт роль, которой назначена модель, поэтому payload
+    # берётся по контракту пары «отправитель → получатель» сценария.
+    "fake-office-handoff-developer-success": ("handoff_analyst_developer_success",),
+    "fake-office-handoff-tester-success": ("handoff_developer_tester_success",),
+    "fake-office-handoff-developer-rework": ("handoff_tester_developer_rework",),
+    "fake-office-handoff-team-lead-success": ("handoff_tester_team_lead_success",),
 }
 
 

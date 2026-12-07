@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 
+import app.worker.handlers  # noqa: F401 - импорт регистрирует обработчики задач
 from app.agent.assignments import replace_chain
 from app.agent.messages import add_message
 from app.agent.models import (
@@ -45,7 +46,10 @@ from app.tools.contracts import (
 )
 from app.tools.mcp.service import create_server
 from app.tools.models import AgentToolCall, SandboxRun
-from app.worker.models import Job
+from app.worker.models import STATUS_QUEUED, STATUS_RUNNING, Job
+from app.worker.queue import run_claimed_job
+from app.workflow.engine import WORKFLOW_ADVANCE_JOB, WORKFLOW_NODE_JOB
+from app.workflow.models import NodeAttempt, WorkflowPlan, WorkflowRun, WorkflowVersion
 from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -53,6 +57,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 EVAL_MCP_TOKEN = "eval-mcp-token"  # noqa: S105 - фиктивный секрет фикстуры, не настоящий
 # Сколько раз решение человека ждёт появления запроса подтверждения.
 DECISION_ATTEMPTS = 400
+# Идентификатор воркера прогона: им исполняются задачи движка workflow в eval.
+EVAL_WORKER_ID = "eval-workflow"
 
 
 @dataclass(frozen=True, slots=True)
@@ -273,8 +279,10 @@ class Harness:
             await asyncio.sleep(0.05)
         raise AssertionError("Запрос подтверждения не появился")
 
-    async def _assign_models(self, session: AsyncSession, models: Sequence[EvalModel]) -> None:
-        """Создаёт провайдеров и модели прогона и назначает цепочку workspace (D8)."""
+    async def _create_models(
+        self, session: AsyncSession, models: Sequence[EvalModel]
+    ) -> list[uuid.UUID]:
+        """Создаёт провайдеров и модели прогона и возвращает их идентификаторы."""
 
         if self.workspace_id is None:
             raise RuntimeError("Harness.setup() не вызван")
@@ -302,12 +310,38 @@ class Harness:
                 cached_price_per_million=spec.cached_price,
             )
             model_ids.append(model.id)
+        return model_ids
+
+    async def _assign_models(self, session: AsyncSession, models: Sequence[EvalModel]) -> None:
+        """Создаёт провайдеров и модели прогона и назначает цепочку workspace (D8)."""
+
+        if self.workspace_id is None:
+            raise RuntimeError("Harness.setup() не вызван")
+        model_ids = await self._create_models(session, models)
         await replace_chain(
             session,
             workspace_id=self.workspace_id,
             project_id=None,
             model_ids=model_ids,
         )
+
+    async def assign_role_models(self, *, role_key: str, models: Sequence[EvalModel]) -> None:
+        """Назначает цепочку моделей роли проекта: назначение роли важнее workspace (D8).
+
+        У роли своя цепочка: сценарий хода ноды задаёт модель, назначенную роли.
+        """
+
+        if self.workspace_id is None or self.project_id is None:
+            raise RuntimeError("Harness.setup() не вызван")
+        async with session_scope() as session:
+            model_ids = await self._create_models(session, models)
+            await replace_chain(
+                session,
+                workspace_id=self.workspace_id,
+                project_id=self.project_id,
+                model_ids=model_ids,
+                role_key=role_key,
+            )
 
     async def prepare_turn(
         self,
@@ -463,6 +497,44 @@ class Harness:
             await asyncio.sleep(0.05)
         raise AssertionError("Вопрос не появился")
 
+    async def run_workflow_jobs(self, *, limit: int = 64) -> int:
+        """Исполняет задачи движка workflow: в eval-прогоне нет воркера (D16).
+
+        Задача workflow.advance продвигает прогон, а workflow.node исполняет ход
+        ноды. Каждая задача доводит прогон до следующего ожидания человека.
+        """
+
+        processed = 0
+        for _ in range(limit):
+            job_id = await self._next_workflow_job()
+            if job_id is None:
+                break
+            await run_claimed_job(job_id, worker_id=EVAL_WORKER_ID)
+            processed += 1
+        return processed
+
+    async def _next_workflow_job(self) -> uuid.UUID | None:
+        """Следующая задача движка workflow в очереди; None — задач больше нет."""
+
+        async with session_scope() as session:
+            job = await session.scalar(
+                select(Job)
+                .where(
+                    Job.type.in_((WORKFLOW_ADVANCE_JOB, WORKFLOW_NODE_JOB)),
+                    Job.status == STATUS_QUEUED,
+                    Job.available_at <= datetime.now(UTC),
+                )
+                .order_by(Job.created_at)
+                .limit(1)
+            )
+            if job is None:
+                return None
+            # Задача берётся как в воркере: счётчик попыток растёт, статус меняется.
+            job.status = STATUS_RUNNING
+            job.attempts += 1
+            await session.flush()
+            return job.id
+
     async def tasks(self) -> list[Task]:
         """Задачи проекта прогона по порядку создания."""
 
@@ -489,6 +561,49 @@ class Harness:
         async with session_scope() as session:
             result = await session.execute(
                 select(Question).where(Question.turn_id == turn_id).order_by(Question.asked_at)
+            )
+            return list(result.scalars().all())
+
+    async def workflow_runs(self, task_id: uuid.UUID) -> list[WorkflowRun]:
+        """Прогоны задачи по порядку создания."""
+
+        async with session_scope() as session:
+            result = await session.execute(
+                select(WorkflowRun)
+                .where(WorkflowRun.task_id == task_id)
+                .order_by(WorkflowRun.created_at)
+            )
+            return list(result.scalars().all())
+
+    async def node_attempts(self, run_id: uuid.UUID) -> list[NodeAttempt]:
+        """Попытки нод прогона по порядку создания."""
+
+        async with session_scope() as session:
+            result = await session.execute(
+                select(NodeAttempt)
+                .where(NodeAttempt.run_id == run_id)
+                .order_by(NodeAttempt.created_at, NodeAttempt.attempt)
+            )
+            return list(result.scalars().all())
+
+    async def plan_versions(self, task_id: uuid.UUID) -> list[WorkflowVersion]:
+        """Версии плана задачи: план и версия связаны через таблицу планов."""
+
+        async with session_scope() as session:
+            result = await session.execute(
+                select(WorkflowVersion)
+                .join(WorkflowPlan, WorkflowPlan.id == WorkflowVersion.plan_id)
+                .where(WorkflowPlan.task_id == task_id)
+                .order_by(WorkflowVersion.version)
+            )
+            return list(result.scalars().all())
+
+    async def run_approvals(self, run_id: uuid.UUID) -> list[Approval]:
+        """Запросы подтверждения прогона по порядку появления."""
+
+        async with session_scope() as session:
+            result = await session.execute(
+                select(Approval).where(Approval.run_id == run_id).order_by(Approval.requested_at)
             )
             return list(result.scalars().all())
 

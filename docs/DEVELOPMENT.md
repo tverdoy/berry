@@ -288,12 +288,27 @@ uv run python scripts/fake_provider.py --port 8001 --api-key fake-key
 | `[delay:<секунды>]` | пауза перед ответом |
 | `[chunks:<n>]` | число фрагментов потока |
 | `[cached:<n>]` | кэшированные токены в usage |
-| `[office:<имя>]` | готовый сценарий офисного тулза: `task_create`, `handoff`, `handoff_analyst`, `handoff_developer`, `handoff_tester`, `ask_human`, `request_acceptance`, `artifact_create`, `open_surface` |
+| `[office:<имя>]` | готовый сценарий офисного тулза: `task_create`, `handoff`, `handoff_analyst`, `handoff_developer`, `handoff_tester`, `ask_human`, `request_acceptance`, `artifact_create`, `open_surface`, `workflow_plan` и handoff с исходом `handoff_<отправитель>_<получатель>_<исход>` |
 | `[office:<имя> {json}]` | тот же сценарий с переопределением аргументов |
 | `fake-office-<сценарий>` | сценарий офисных тулзов по имени модели: ход шага задачи без меток в сообщении |
 
 Сценарии `handoff_analyst`, `handoff_developer` и `handoff_tester` рассчитаны на отправителя
 `team_lead`: payload соответствует контракту получателя.
+
+Сценарии прогона добавлены отдельно: `workflow_plan` и handoff с исходом
+(`success`, `rework`, `failure`). Имена — `handoff_<отправитель>_<получатель>_<исход>`, например
+`handoff_analyst_developer_success`: payload соответствует контракту получателя пары
+«отправитель → получатель», а исход работы объявляет модель. В отличие от сценариев
+`handoff_developer` и `handoff_tester` (отправитель `team_lead`) они рассчитаны на роли
+исполнителей: `analyst`, `developer` и `tester`. Модели прогона:
+
+| Имя модели | Сценарий |
+|---|---|
+| `fake-office-workflow-plan` | один вызов тулза `workflow_plan` с планом прогона (роль `team_lead`) |
+| `fake-office-handoff-developer-success` | handoff получателю `developer`, исход `success` (отправитель `analyst`) |
+| `fake-office-handoff-tester-success` | handoff получателю `tester`, исход `success` (отправитель `developer`) |
+| `fake-office-handoff-developer-rework` | handoff получателю `developer`, исход `rework` (отправитель `tester`) |
+| `fake-office-handoff-team-lead-success` | handoff получателю `team_lead`, исход `success` (отправитель `tester`) |
 
 Сообщение шага задачи собирает офис, поэтому меток в нём нет. Ход без меток берёт сценарий по
 имени модели: `fake-office-handoff-analyst`, `fake-office-handoff-developer`,
@@ -313,6 +328,11 @@ Eval-набор проверяет инварианты рантайма на н
 Офисные сценарии набора идут по пути воркера: ассистент создаёт задачу и передаёт её роли
 через handoff, аналитик задаёт вопрос человеку и продолжает ход после ответа, тестировщик
 запрашивает приёмку, а подтверждение закрывает задачу и шаг.
+
+Сценарии прогона проверяют движок workflow: план из шага руководителя команды запускает прогон
+(analyst → developer → tester → приёмка), тестировщик возвращает задачу по ребру `rework`, а отказ
+провайдера повторяет ноду и уводит прогон по ребру `failure`. В eval нет воркера: задачи движка
+(`workflow.advance` и `workflow.node`) исполняет сам набор.
 
 ```bash
 make eval        # фиктивный провайдер поднимается внутри прогона

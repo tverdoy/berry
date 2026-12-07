@@ -12,12 +12,14 @@ import json
 from typing import Any
 
 import httpx
-from app.office.roles import handoff_contract
+from app.office.roles import ROLES, handoff_contract
 from app.tools.catalog import BUILTIN_SPECS
 from app.tools.executor import validate_arguments
+from app.workflow.validation import validate_plan
 from scripts.fake_provider import (
     ANSWER_PREFIX,
     DEFAULT_API_KEY,
+    MODEL_IDS,
     OFFICE_SCENARIOS,
     ToolSpec,
     build_tool_call,
@@ -439,3 +441,107 @@ async def test_marker_scenario_wins_over_model_scenario() -> None:
 
     calls = response.json()["choices"][0]["message"]["tool_calls"]
     assert calls[0]["function"]["name"] == "task_create"
+
+
+# Сценарии прогона: handoff с исходом и план роли team_lead.
+RUN_HANDOFF_PRESETS = (
+    ("handoff_analyst_developer_success", "analyst", "developer", "success"),
+    ("handoff_developer_tester_success", "developer", "tester", "success"),
+    ("handoff_tester_developer_rework", "tester", "developer", "rework"),
+    ("handoff_tester_team_lead_success", "tester", "team_lead", "success"),
+)
+
+RUN_HANDOFF_PAIRS = (
+    ("analyst", "developer"),
+    ("developer", "tester"),
+    ("tester", "developer"),
+    ("tester", "team_lead"),
+)
+
+RUN_MODELS = (
+    "fake-office-workflow-plan",
+    "fake-office-handoff-developer-success",
+    "fake-office-handoff-tester-success",
+    "fake-office-handoff-developer-rework",
+    "fake-office-handoff-team-lead-success",
+)
+
+
+def test_run_handoff_presets_match_contracts() -> None:
+    """Handoff с исходом: payload соответствует контракту пары «отправитель → получатель»."""
+
+    for name, from_role, to_role, outcome in RUN_HANDOFF_PRESETS:
+        contract = handoff_contract(from_role, to_role)
+        assert contract is not None, f"Контракт {from_role} → {to_role} не найден"
+        arguments = OFFICE_SCENARIOS[name][0].arguments
+
+        assert arguments["to_role"] == to_role, name
+        assert arguments["outcome"] == outcome, name
+
+        validated = contract.payload_model.model_validate(arguments["payload"])
+
+        assert validated.model_dump() == arguments["payload"], name
+
+
+def test_run_handoff_presets_cover_every_outcome() -> None:
+    """У каждой пары отправителя и получателя есть сценарий каждого исхода."""
+
+    for from_role, to_role in RUN_HANDOFF_PAIRS:
+        prefix = f"handoff_{from_role}_{to_role}_"
+        outcomes = {
+            OFFICE_SCENARIOS[name][0].arguments["outcome"]
+            for name in OFFICE_SCENARIOS
+            if name.startswith(prefix)
+        }
+
+        assert outcomes == {"success", "rework", "failure"}, f"Пара {from_role} → {to_role}"
+
+
+def test_workflow_plan_preset_passes_plan_validation() -> None:
+    """План сценария проходит проверку движка: роли, рёбра, приёмка и лимиты."""
+
+    arguments = OFFICE_SCENARIOS["workflow_plan"][0].arguments
+    validation = validate_plan(arguments["plan"], known_roles=frozenset(ROLES))
+
+    assert validation.is_valid, f"Проблемы плана: {[item.code for item in validation.problems]}"
+
+
+def test_run_models_are_listed_and_have_scenarios() -> None:
+    """Новые модели прогона видны в списке моделей и задают свои сценарии."""
+
+    for model in RUN_MODELS:
+        assert model in MODEL_IDS, model
+        assert resolve_model_scenario(model) != (), model
+
+
+async def test_provider_returns_plan_tool_call() -> None:
+    """Модель планирования отдаёт вызов workflow_plan с готовым планом."""
+
+    messages: list[dict[str, Any]] = [{"role": "user", "content": "Составь план задачи"}]
+
+    async with _client() as client:
+        response = await _complete_model(client, "fake-office-workflow-plan", messages)
+
+    call = response.json()["choices"][0]["message"]["tool_calls"][0]
+    arguments = json.loads(call["function"]["arguments"])
+
+    assert call["function"]["name"] == "workflow_plan"
+    assert arguments["plan"]["start"] == "dev"
+    assert arguments["plan"]["nodes"][0]["role"] == "developer"
+
+
+async def test_provider_returns_handoff_with_outcome() -> None:
+    """Модель сценария прогона отдаёт handoff с исходом и payload получателя."""
+
+    messages: list[dict[str, Any]] = [{"role": "user", "content": STEP_MESSAGE}]
+
+    async with _client() as client:
+        response = await _complete_model(client, "fake-office-handoff-developer-rework", messages)
+
+    call = response.json()["choices"][0]["message"]["tool_calls"][0]
+    arguments = json.loads(call["function"]["arguments"])
+
+    assert call["function"]["name"] == "handoff"
+    assert arguments["outcome"] == "rework"
+    assert arguments["to_role"] == "developer"
+    assert arguments["payload"]["defects"]

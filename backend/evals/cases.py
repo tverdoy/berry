@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import tempfile
 import uuid
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from app.agent.models import (
     MESSAGE_ROLE_ASSISTANT,
@@ -38,7 +40,9 @@ from app.office.contracts import (
     STEP_FAILED,
     STEP_SOURCE_AGENT,
     STEP_SUCCEEDED,
+    TASK_AWAITING_ACCEPTANCE,
     TASK_BLOCKED,
+    TASK_BLOCKED_ON_HUMAN,
     TASK_DONE,
     TASK_IN_PROGRESS,
 )
@@ -86,6 +90,15 @@ from app.tools.events import (
     TOOL_CALL_STARTED,
 )
 from app.tools.wiring import REASON_TURN_FINISHED, turn_wiring
+from app.workflow.contracts import (
+    ATTEMPT_FAILED,
+    ATTEMPT_SUCCEEDED,
+    ATTEMPT_WAITING_HUMAN,
+    RUN_COMPLETED,
+    RUN_RUNNING,
+    RUN_WAITING_HUMAN,
+    VERSION_ACTIVE,
+)
 
 from evals.harness import (
     EVAL_MCP_TOKEN,
@@ -440,10 +453,10 @@ async def _run_step_turn(turn: EvalTurn, *, driver: EvalSandboxDriver, sandbox_r
     return result
 
 
-def _tool_model(harness: Harness) -> EvalModel:
+def _tool_model(harness: Harness, *, model_id: str | None = None) -> EvalModel:
     """Модель прогона с поддержкой вызовов тулзов."""
 
-    return EvalModel(model_id=harness.profile.model_id, supports_tools=True)
+    return EvalModel(model_id=model_id or harness.profile.model_id, supports_tools=True)
 
 
 async def tool_call_runs_in_sandbox_and_is_recorded(harness: Harness) -> None:
@@ -764,6 +777,240 @@ async def step_requests_acceptance_and_closes_on_approval(harness: Harness) -> N
     )
 
 
+# План eval-прогона: анализ, реализация, проверка, доработка, решение человека и приёмка.
+# Ноды без модели (вопрос и приёмка) проверяют переходы по рёбрам, а ребро rework
+# возвращает задачу в работу.
+EVAL_PLAN: dict[str, Any] = {
+    "start": "analysis",
+    "nodes": [
+        {"key": "analysis", "type": "agent", "title": "Анализ требований", "role": "analyst"},
+        {
+            "key": "development",
+            "type": "agent",
+            "title": "Реализация",
+            "role": "developer",
+            "max_attempts": 2,
+        },
+        {"key": "testing", "type": "agent", "title": "Проверка результата", "role": "tester"},
+        {"key": "fixing", "type": "agent", "title": "Доработка", "role": "developer"},
+        {
+            "key": "decision",
+            "type": "question",
+            "title": "Решение человека",
+            "question": "Как поступить с задачей?",
+        },
+        {"key": "acceptance", "type": "human_approval", "title": "Приёмка задачи"},
+    ],
+    "edges": [
+        {"from_key": "analysis", "to_key": "development", "condition": "success"},
+        {"from_key": "analysis", "to_key": "decision", "condition": "failure"},
+        {"from_key": "development", "to_key": "testing", "condition": "success"},
+        {"from_key": "development", "to_key": "decision", "condition": "failure"},
+        {"from_key": "testing", "to_key": "acceptance", "condition": "success"},
+        {"from_key": "testing", "to_key": "fixing", "condition": "rework"},
+        {"from_key": "testing", "to_key": "decision", "condition": "failure"},
+        {"from_key": "fixing", "to_key": "acceptance", "condition": "success"},
+        {"from_key": "fixing", "to_key": "decision", "condition": "failure"},
+        {"from_key": "decision", "to_key": "acceptance", "condition": "success"},
+        {"from_key": "decision", "to_key": "acceptance", "condition": "failure"},
+    ],
+    "limits": {},
+}
+
+
+def _plan_request() -> str:
+    """Запрос плана: метка переопределяет план сценария планом eval-прогона."""
+
+    arguments = json.dumps(
+        {
+            "plan": EVAL_PLAN,
+            "summary": "План eval-прогона: анализ, реализация, проверка и приёмка.",
+        },
+        ensure_ascii=False,
+    )
+    return f"Составь план задачи [office:workflow_plan {arguments}]"
+
+
+async def _plan_run(harness: Harness) -> tuple[EvalTurn, uuid.UUID, uuid.UUID]:
+    """Планирование в шаге team_lead: версия плана создана, прогон запущен (D7, D10).
+
+    Возвращает ход планирования, задачу и прогон.
+    """
+
+    turn = await harness.prepare_step_turn(
+        models=[_tool_model(harness, model_id="fake-office-workflow-plan")],
+        role_key=ROLE_TEAM_LEAD,
+        content=_plan_request(),
+    )
+    driver = EvalSandboxDriver()
+    with _sandbox_root() as root:
+        result = await _run_step_turn(turn, driver=driver, sandbox_root=root)
+    _expect(result == TURN_SUCCEEDED, f"Ход планирования завершился со статусом {result}")
+
+    tasks = await harness.tasks()
+    _expect(len(tasks) == 1, f"Задач проекта: {len(tasks)}, ожидалась одна")
+    task_id = tasks[0].id
+
+    versions = await harness.plan_versions(task_id)
+    _expect(len(versions) == 1, f"Версий плана: {len(versions)}, ожидалась одна")
+    _expect(versions[0].version == 1, f"Номер версии плана: {versions[0].version}")
+    _expect(
+        versions[0].status == VERSION_ACTIVE,
+        f"Статус версии плана: {versions[0].status}",
+    )
+
+    runs = await harness.workflow_runs(task_id)
+    _expect(len(runs) == 1, f"Прогонов задачи: {len(runs)}, ожидался один")
+    _expect(runs[0].status == RUN_RUNNING, f"Статус прогона: {runs[0].status}")
+    return turn, task_id, runs[0].id
+
+
+async def _assign_run_roles(harness: Harness, *, role_models: Mapping[str, str]) -> None:
+    """Назначает ролям прогона модели сценариев: у роли свой сценарий хода ноды."""
+
+    for role_key, model_id in role_models.items():
+        await harness.assign_role_models(
+            role_key=role_key,
+            models=[EvalModel(model_id=model_id, supports_tools=True)],
+        )
+
+
+async def workflow_plan_runs_roles_to_acceptance(harness: Harness) -> None:
+    """План из шага team_lead запускает прогон: analyst → developer → tester → приёмка (D16)."""
+
+    turn, task_id, run_id = await _plan_run(harness)
+
+    calls = await harness.tool_calls(turn.session_id)
+    plan_calls = [call for call in calls if call.name == "workflow_plan"]
+    _expect(len(plan_calls) == 1, f"Вызовов workflow_plan: {len(plan_calls)}, ожидался один")
+    _expect(
+        str(run_id) in (plan_calls[0].result or ""),
+        "Результат тулза планирования не содержит идентификатор прогона",
+    )
+
+    await _assign_run_roles(
+        harness,
+        role_models={
+            ROLE_ANALYST: "fake-office-handoff-developer-success",
+            ROLE_DEVELOPER: "fake-office-handoff-tester-success",
+            ROLE_TESTER: "fake-office-handoff-team-lead-success",
+        },
+    )
+    await harness.run_workflow_jobs()
+
+    attempts = await harness.node_attempts(run_id)
+    _expect(
+        [(item.node_key, item.attempt, item.status) for item in attempts]
+        == [
+            ("analysis", 1, ATTEMPT_SUCCEEDED),
+            ("development", 1, ATTEMPT_SUCCEEDED),
+            ("testing", 1, ATTEMPT_SUCCEEDED),
+            ("acceptance", 1, ATTEMPT_WAITING_HUMAN),
+        ],
+        f"Попытки прогона: {[(i.node_key, i.attempt, i.status) for i in attempts]}",
+    )
+
+    runs = await harness.workflow_runs(task_id)
+    _expect(runs[0].status == RUN_WAITING_HUMAN, f"Статус прогона: {runs[0].status}")
+    tasks = await harness.tasks()
+    _expect(
+        tasks[0].status == TASK_AWAITING_ACCEPTANCE,
+        f"Статус задачи: {tasks[0].status}",
+    )
+
+    approvals = await harness.run_approvals(run_id)
+    _expect(len(approvals) == 1, f"Запросов подтверждения: {len(approvals)}, ожидался один")
+    _expect(
+        approvals[0].kind == APPROVAL_KIND_TASK_ACCEPTANCE,
+        f"Вид подтверждения: {approvals[0].kind}",
+    )
+    approval_turn_id = approvals[0].turn_id
+    if approval_turn_id is None:
+        raise AssertionError("У подтверждения приёмки нет хода")
+    decided = await harness.decide_pending(approval_turn_id, DECISION_APPROVE)
+    _expect(decided == 1, f"Решений по запросам: {decided}, ожидалось одно")
+    await harness.run_workflow_jobs()
+
+    runs = await harness.workflow_runs(task_id)
+    _expect(runs[0].status == RUN_COMPLETED, f"Статус прогона: {runs[0].status}")
+    tasks = await harness.tasks()
+    _expect(tasks[0].status == TASK_DONE, f"Статус задачи: {tasks[0].status}")
+
+
+async def workflow_rework_returns_task_to_developer(harness: Harness) -> None:
+    """Тестировщик возвращает задачу разработчику: прогон идёт по ребру rework (D16)."""
+
+    _turn, task_id, run_id = await _plan_run(harness)
+    await _assign_run_roles(
+        harness,
+        role_models={
+            ROLE_ANALYST: "fake-office-handoff-developer-success",
+            ROLE_DEVELOPER: "fake-office-handoff-tester-success",
+            ROLE_TESTER: "fake-office-handoff-developer-rework",
+        },
+    )
+    await harness.run_workflow_jobs()
+
+    attempts = await harness.node_attempts(run_id)
+    _expect(
+        [(item.node_key, item.attempt, item.outcome) for item in attempts]
+        == [
+            ("analysis", 1, "success"),
+            ("development", 1, "success"),
+            ("testing", 1, "rework"),
+            ("fixing", 1, "success"),
+            ("acceptance", 1, None),
+        ],
+        f"Попытки прогона: {[(i.node_key, i.attempt, i.outcome) for i in attempts]}",
+    )
+    runs = await harness.workflow_runs(task_id)
+    _expect(runs[0].rework_count == 1, f"Счётчик rework прогона: {runs[0].rework_count}")
+    _expect(runs[0].status == RUN_WAITING_HUMAN, f"Статус прогона: {runs[0].status}")
+
+
+async def workflow_retry_repeats_failed_node(harness: Harness) -> None:
+    """Отказ провайдера повторяет ноду: вторая попытка берёт тот же вход (D13)."""
+
+    _turn, task_id, run_id = await _plan_run(harness)
+    await _assign_run_roles(
+        harness,
+        role_models={
+            ROLE_ANALYST: "fake-office-handoff-developer-success",
+            ROLE_DEVELOPER: "fake-fail-unavailable",
+            ROLE_TESTER: "fake-office-handoff-team-lead-success",
+        },
+    )
+    await harness.run_workflow_jobs()
+
+    attempts = await harness.node_attempts(run_id)
+    development = [item for item in attempts if item.node_key == "development"]
+    _expect(
+        len(development) == 2,
+        f"Попыток ноды реализации: {len(development)}, ожидалось две",
+    )
+    _expect(
+        [(item.attempt, item.status, item.error_code) for item in development]
+        == [
+            (1, ATTEMPT_FAILED, "provider_unavailable"),
+            (2, ATTEMPT_FAILED, "provider_unavailable"),
+        ],
+        f"Попытки реализации: {[(i.attempt, i.status, i.error_code) for i in development]}",
+    )
+    _expect(
+        development[0].input_payload == development[1].input_payload,
+        "Повтор ноды взял другой входной payload",
+    )
+
+    runs = await harness.workflow_runs(task_id)
+    _expect(runs[0].status == RUN_WAITING_HUMAN, f"Статус прогона: {runs[0].status}")
+    _expect(runs[0].error_code is None, f"Код отказа прогона: {runs[0].error_code}")
+    tasks = await harness.tasks()
+    _expect(
+        tasks[0].status == TASK_BLOCKED_ON_HUMAN,
+        f"Статус задачи: {tasks[0].status}",
+    )
+
+
 CASES: tuple[Case, ...] = (
     Case(
         "stream_matches_message",
@@ -861,6 +1108,24 @@ CASES: tuple[Case, ...] = (
         "step_requests_acceptance_and_closes_on_approval",
         "роль запрашивает приёмку, подтверждение закрывает задачу и шаг",
         step_requests_acceptance_and_closes_on_approval,
+        fake_only=True,
+    ),
+    Case(
+        "workflow_plan_runs_roles_to_acceptance",
+        "план из шага team_lead запускает прогон analyst → developer → tester → приёмка",
+        workflow_plan_runs_roles_to_acceptance,
+        fake_only=True,
+    ),
+    Case(
+        "workflow_rework_returns_task_to_developer",
+        "тестировщик возвращает задачу: прогон идёт по ребру rework",
+        workflow_rework_returns_task_to_developer,
+        fake_only=True,
+    ),
+    Case(
+        "workflow_retry_repeats_failed_node",
+        "отказ провайдера повторяет ноду и уводит прогон по ребру failure",
+        workflow_retry_repeats_failed_node,
         fake_only=True,
     ),
 )
