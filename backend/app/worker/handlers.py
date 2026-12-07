@@ -187,9 +187,11 @@ async def _lost_turn_ids(session: AsyncSession, *, now: datetime) -> list[uuid.U
             AgentTurn.status != TURN_RUNNING,
         )
     )
+    # Выбирается идентификатор хода, а не `Approval.turn_id`: у подтверждения версии плана
+    # хода может не быть, а внутреннее соединение такие строки отбрасывает (D7).
     pending_approvals = (
-        select(Approval.turn_id)
-        .join(AgentTurn, AgentTurn.id == Approval.turn_id)
+        select(AgentTurn.id)
+        .join(Approval, Approval.turn_id == AgentTurn.id)
         .where(Approval.status == APPROVAL_PENDING, AgentTurn.status != TURN_RUNNING)
     )
     orphaned_runs = select(SandboxRun.turn_id).where(

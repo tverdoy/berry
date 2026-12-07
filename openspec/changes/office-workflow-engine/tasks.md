@@ -86,6 +86,12 @@
 - [ ] 10.2 Провести ревью безопасности Phase 5 (содержимое планов, payload попыток и описания изменений вне событий, логов, метрик и спанов; права и области токенов; границы workspace в маршрутах планов и прогонов), пополнить чеклист `docs/SECURITY.md` со ссылками на тесты и проверить `tests/unit/test_security_doc.py`
 - [ ] 10.3 Синхронизировать `memory-bank/activeContext.md` и `memory-bank/progress.md` с результатом Phase 5 и проверить, что сценарий из `docs/WORKFLOW.md` воспроизводится на чистой установке
 
+## Уточнения реализации
+
+- Миграция `0014_approvals_plan_run`: столбец `approvals.run_id`, необязательные `session_id` и `turn_id` у вида `plan_change`, ограничения `approvals_session_required` и `approvals_plan_change_links`.
+- Поля событий: `run_id` в `workflow.run_started`, `workflow.run_finished` и `workflow.run_cancelled`; `attempt_number` вместо `attempt` в `workflow.attempt_started` и `workflow.attempt_finished`; `project_id`, `run_id` и `plan_version_id` в событиях `approval.*`.
+- Общий маршрут подтверждений (`GET /approvals`, `POST /approvals/{approval_id}/decide`) должен отдавать и принимать решения по подтверждениям вида `plan_change` без сессии — задачи 2.6 и 2.7.
+
 ## Workflow follow-up
 
 - Реализация начинается после архивации change `office-core`: сверить MODIFIED-блоки дельт `handoff`, `office-runner`, `office-roles` и `approvals` с финальным текстом главных спек.

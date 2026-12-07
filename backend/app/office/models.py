@@ -263,8 +263,20 @@ class Artifact(Base):
     )
 
 
+# Сессия и ход обязательны у вызова тулза и приёмки; подтверждение версии плана может
+# создать человек, у которого их нет (D7).
+APPROVAL_SESSION_REQUIRED = (
+    "(kind = 'plan_change') OR (session_id IS NOT NULL AND turn_id IS NOT NULL)"
+)
+# Подтверждение версии плана ссылается на задачу, прогон и версию плана (D7).
+APPROVAL_PLAN_CHANGE_LINKS = (
+    "(kind <> 'plan_change') OR "
+    "(task_id IS NOT NULL AND plan_version_id IS NOT NULL AND run_id IS NOT NULL)"
+)
+
+
 class Approval(Base):
-    """Подтверждение офиса: вызов тулза или приёмка задачи (D6).
+    """Подтверждение офиса: вызов тулза, приёмка задачи или смена версии плана (D6, D7).
 
     Один вызов тулза — не более одного подтверждения: `tool_call_id` уникален
     частичным индексом. У подтверждения приёмки вызова нет: его поля — задача,
@@ -277,6 +289,8 @@ class Approval(Base):
     __table_args__ = (
         CheckConstraint(_in_clause("status", APPROVAL_STATUSES), name="approvals_status"),
         CheckConstraint(_in_clause("kind", APPROVAL_KINDS), name="approvals_kind"),
+        CheckConstraint(APPROVAL_SESSION_REQUIRED, name="approvals_session_required"),
+        CheckConstraint(APPROVAL_PLAN_CHANGE_LINKS, name="approvals_plan_change_links"),
         Index(
             "uq_approvals_tool_call_id",
             "tool_call_id",
@@ -284,15 +298,18 @@ class Approval(Base):
             postgresql_where=text("tool_call_id IS NOT NULL"),
         ),
         Index("ix_approvals_session_id", "session_id"),
+        Index("ix_approvals_run_id", "run_id"),
         Index("ix_approvals_status", "status"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    session_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("agent_sessions.id", ondelete="CASCADE"), nullable=False
+    # Сессия и ход обязательны у вызова тулза и приёмки: подтверждение версии плана
+    # может создать человек, у которого их нет (D7).
+    session_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("agent_sessions.id", ondelete="CASCADE"), nullable=True
     )
-    turn_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("agent_turns.id", ondelete="CASCADE"), nullable=False
+    turn_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("agent_turns.id", ondelete="CASCADE"), nullable=True
     )
     tool_call_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
@@ -321,6 +338,12 @@ class Approval(Base):
     plan_version_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("workflow_versions.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    # Прогон, во время которого создана новая версия плана (Phase 5, D7).
+    run_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("workflow_runs.id", ondelete="CASCADE"),
         nullable=True,
     )
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)

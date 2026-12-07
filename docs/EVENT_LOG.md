@@ -233,9 +233,12 @@ async with session_scope() as session:
 Таблица соответствует реестру `app/office/events.py`; вместе с типами Phase 1–3 её проверяет
 тест `tests/unit/test_event_log_doc.py`.
 
-Подтверждения вызовов тулзов и приёмка задач — одна семья `approval.*`: вид подтверждения
-(`kind`: `tool_call` или `task_acceptance`) обязателен, а `tool_call_id` и `tool_name`
-у приёмки отсутствуют. Типы `tool.approval_*` больше не публикуются.
+Подтверждения вызовов тулзов, приёмка задач и смена версии плана — одна семья
+`approval.*`: вид подтверждения (`kind`: `tool_call`, `task_acceptance` или `plan_change`)
+обязателен, а `tool_call_id` и `tool_name` у приёмки и смены версии отсутствуют. У
+подтверждения версии плана публикуются `run_id` и `plan_version_id`, а сессии и хода может
+не быть: его может создать человек. Проект подтверждения выводится из сессии или задачи.
+Типы `tool.approval_*` больше не публикуются.
 
 #### Payload типов Phase 4
 
@@ -256,8 +259,8 @@ async with session_scope() as session:
 | `question.asked` | `entity_type` (`question`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `step_id`, `session_id`, `turn_id`, `status`, `expires_at` |
 | `question.answered` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `step_id`, `session_id`, `turn_id`, `status`, `answered_by`, `answer_length` |
 | `question.expired`, `question.cancelled` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `step_id`, `session_id`, `turn_id`, `status` |
-| `approval.requested` | `entity_type` (`approval`), `entity_id`, `kind`, `workspace_id`, `session_id`, `turn_id`, `tool_call_id`, `tool_name`, `task_id`, `step_id`, `status`, `expires_at` |
-| `approval.approved`, `approval.denied`, `approval.expired`, `approval.cancelled` | `entity_type`, `entity_id`, `kind`, `workspace_id`, `session_id`, `turn_id`, `tool_call_id`, `tool_name`, `task_id`, `step_id`, `status`, `decided_by`, `comment_length` |
+| `approval.requested` | `entity_type` (`approval`), `entity_id`, `kind`, `workspace_id`, `project_id`, `session_id`, `turn_id`, `tool_call_id`, `tool_name`, `task_id`, `step_id`, `run_id`, `plan_version_id`, `status`, `expires_at` |
+| `approval.approved`, `approval.denied`, `approval.expired`, `approval.cancelled` | `entity_type`, `entity_id`, `kind`, `workspace_id`, `project_id`, `session_id`, `turn_id`, `tool_call_id`, `tool_name`, `task_id`, `step_id`, `run_id`, `plan_version_id`, `status`, `decided_by`, `comment_length` |
 | `artifact.created` | `entity_type` (`artifact`), `entity_id`, `workspace_id`, `task_id`, `step_id`, `kind`, `content_length` |
 | `notification.created` | `entity_type` (`notification`), `entity_id`, `workspace_id`, `user_id`, `kind`, `task_id`, `question_id`, `approval_id` |
 
@@ -305,11 +308,11 @@ async with session_scope() as session:
 | `workflow.plan_created` | `entity_type` (`workflow_plan`), `entity_id`, `workspace_id`, `project_id`, `task_id` |
 | `workflow.version_created` | `entity_type` (`workflow_version`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `plan_id`, `version`, `status`, `node_count`, `edge_count`, `created_by_step_id`, `created_by_user_id`, `approval_id` |
 | `workflow.version_approved`, `workflow.version_rejected` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `plan_id`, `version`, `status`, `approval_id`, `decided_by`, `previous_version_id` |
-| `workflow.run_started` | `entity_type` (`workflow_run`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `plan_id`, `version_id`, `status`, `start_node_key`, `limits` |
-| `workflow.run_finished` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `plan_id`, `version_id`, `status`, `error_code`, `iterations`, `rework_count`, `spent_cost_usd`, `spent_tokens` |
-| `workflow.run_cancelled` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `plan_id`, `version_id`, `status`, `cancelled_by`, `iterations`, `rework_count` |
-| `workflow.attempt_started` | `entity_type` (`node_attempt`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `run_id`, `node_key`, `node_type`, `role_key`, `attempt`, `status`, `payload_size` |
-| `workflow.attempt_finished` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `run_id`, `node_key`, `node_type`, `attempt`, `status`, `outcome`, `error_code`, `duration_ms`, `payload_size` |
+| `workflow.run_started` | `entity_type` (`workflow_run`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `run_id`, `plan_id`, `version_id`, `status`, `start_node_key`, `limits` |
+| `workflow.run_finished` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `run_id`, `plan_id`, `version_id`, `status`, `error_code`, `iterations`, `rework_count`, `spent_cost_usd`, `spent_tokens` |
+| `workflow.run_cancelled` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `run_id`, `plan_id`, `version_id`, `status`, `cancelled_by`, `iterations`, `rework_count` |
+| `workflow.attempt_started` | `entity_type` (`node_attempt`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `run_id`, `node_key`, `node_type`, `role_key`, `attempt_number`, `status`, `payload_size` |
+| `workflow.attempt_finished` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `run_id`, `node_key`, `node_type`, `attempt_number`, `status`, `outcome`, `error_code`, `duration_ms`, `payload_size` |
 | `workflow.budget_changed` | `entity_type` (`workflow_run`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `previous_limits`, `limits`, `spent_cost_usd`, `spent_tokens`, `changed_by` |
 | `workflow.budget_exhausted` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `reason`, `spent_cost_usd`, `spent_tokens`, `limits` |
 | `workflow.limits_reached` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `reason`, `iterations`, `rework_count`, `limits` |

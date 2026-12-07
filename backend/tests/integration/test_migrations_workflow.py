@@ -423,10 +423,11 @@ async def test_plan_change_approval_links_version(
     workspace_id: uuid.UUID,
     project_id: uuid.UUID,
 ) -> None:
-    """Подтверждение вида plan_change ссылается на задачу и версию плана (D7)."""
+    """Подтверждение вида plan_change ссылается на задачу, прогон и версию плана (D7)."""
 
     task, plan = await _plan_with_task(db_session, workspace_id, project_id)
     version = await _version(db_session, plan, version=2, status=VERSION_PENDING_APPROVAL)
+    run = await _run(db_session, workspace_id, project_id, task, plan, version)
     agent_session, turn = await _session_with_turn(db_session, workspace_id, project_id)
 
     approval = Approval(
@@ -435,6 +436,7 @@ async def test_plan_change_approval_links_version(
         kind=APPROVAL_KIND_PLAN_CHANGE,
         task_id=task.id,
         plan_version_id=version.id,
+        run_id=run.id,
         summary="Добавить ноду тестировщика",
         status="pending",
         expires_at=_expires_at(),
@@ -445,6 +447,8 @@ async def test_plan_change_approval_links_version(
     assert approval.kind == APPROVAL_KIND_PLAN_CHANGE
 
     result = await db_session.execute(
-        text("SELECT plan_version_id FROM approvals WHERE kind = 'plan_change'")
+        text("SELECT plan_version_id, run_id FROM approvals WHERE kind = 'plan_change'")
     )
-    assert result.scalar_one() == version.id
+    row = result.one()
+    assert row[0] == version.id
+    assert row[1] == run.id

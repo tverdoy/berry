@@ -27,7 +27,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.agent.models import STREAM_APPROVAL_REQUESTED, STREAM_APPROVAL_RESOLVED
+from app.agent.models import STREAM_APPROVAL_REQUESTED, STREAM_APPROVAL_RESOLVED, AgentSession
 from app.agent.stream import append_event, approval_requested_data, approval_resolved_data
 from app.agent.turns import is_turn_cancelled
 from app.core.config import get_settings
@@ -40,6 +40,7 @@ from app.office.contracts import (
     APPROVAL_CANCELLED,
     APPROVAL_DENIED,
     APPROVAL_EXPIRED,
+    APPROVAL_KIND_PLAN_CHANGE,
     APPROVAL_KIND_TASK_ACCEPTANCE,
     APPROVAL_KIND_TOOL_CALL,
     APPROVAL_PENDING,
@@ -59,7 +60,7 @@ from app.office.events import (
 from app.office.events import (
     APPROVAL_REQUESTED as EVENT_APPROVAL_REQUESTED,
 )
-from app.office.models import Approval
+from app.office.models import Approval, Task
 from app.tools.contracts import ApprovalExpired, ToolCancelled
 
 # Решения человека по подтверждению.
@@ -98,30 +99,47 @@ def approval_expiry(*, now: datetime, timeout_seconds: int, deadline: datetime |
 
 
 def _default_timeout(kind: str) -> int:
-    """Срок ожидания по умолчанию для вида подтверждения (D4, D5).
+    """Срок ожидания по умолчанию для вида подтверждения (D4, D5, D7).
 
     Вызов тулза ждёт человека `BERRY_AGENT_APPROVAL_TIMEOUT_SECONDS`, приёмка задачи —
-    `BERRY_OFFICE_ACCEPTANCE_TIMEOUT_SECONDS` (D5).
+    `BERRY_OFFICE_ACCEPTANCE_TIMEOUT_SECONDS` (D5), смена версии плана —
+    `BERRY_WORKFLOW_PLAN_APPROVAL_TIMEOUT_SECONDS` (D7).
     """
 
     settings = get_settings()
     if kind == APPROVAL_KIND_TASK_ACCEPTANCE:
         return settings.office_acceptance_timeout_seconds
+    if kind == APPROVAL_KIND_PLAN_CHANGE:
+        return settings.workflow_plan_approval_timeout_seconds
     return settings.agent_approval_timeout_seconds
 
 
 def _validate_kind(
     kind: str,
     *,
+    session_id: uuid.UUID | None,
+    turn_id: uuid.UUID | None,
     tool_call_id: uuid.UUID | None,
     task_id: uuid.UUID | None,
     step_id: uuid.UUID | None,
+    plan_version_id: uuid.UUID | None,
+    run_id: uuid.UUID | None,
 ) -> None:
-    """Проверяет поля подтверждения по его виду (D6).
+    """Проверяет поля подтверждения по его виду (D6, D7).
 
-    Вызов тулза ссылается на вызов, приёмка задачи — на задачу и шаг.
+    Вызов тулза ссылается на вызов, приёмка задачи — на задачу и шаг, смена версии плана —
+    на задачу, прогон и версию. Сессия и ход обязательны у вызова и приёмки: их создаёт ход
+    агента; подтверждение версии плана может создать человек.
     """
 
+    if kind == APPROVAL_KIND_PLAN_CHANGE:
+        if task_id is None or plan_version_id is None or run_id is None:
+            raise ValidationError(
+                "Подтверждение версии плана требует ссылки на задачу, прогон и версию"
+            )
+        return
+    if session_id is None or turn_id is None:
+        raise ValidationError("Подтверждение требует ссылку на сессию и ход")
     if kind == APPROVAL_KIND_TOOL_CALL:
         if tool_call_id is None:
             raise ValidationError("Подтверждение вызова тулза требует ссылку на вызов")
@@ -133,30 +151,71 @@ def _validate_kind(
     raise ValidationError(f"Недопустимый вид подтверждения: {kind}")
 
 
+async def _project_id(
+    session: AsyncSession,
+    *,
+    project_id: uuid.UUID | None,
+    session_id: uuid.UUID | None,
+    task_id: uuid.UUID | None,
+) -> uuid.UUID | None:
+    """Проект подтверждения для события: из сессии агента или из задачи.
+
+    Проект в подтверждении не хранится: он выводится из сессии или задачи, обязательных
+    у каждого вида подтверждения (D6, D7).
+    """
+
+    if project_id is not None:
+        return project_id
+    if session_id is not None:
+        return (
+            await session.execute(
+                select(AgentSession.project_id).where(AgentSession.id == session_id)
+            )
+        ).scalar_one_or_none()
+    if task_id is not None:
+        return (
+            await session.execute(select(Task.project_id).where(Task.id == task_id))
+        ).scalar_one_or_none()
+    return None
+
+
 async def create_approval(
     session: AsyncSession,
     *,
     workspace_id: uuid.UUID,
-    session_id: uuid.UUID,
-    turn_id: uuid.UUID,
+    session_id: uuid.UUID | None = None,
+    turn_id: uuid.UUID | None = None,
     kind: str = APPROVAL_KIND_TOOL_CALL,
     tool_call_id: uuid.UUID | None = None,
     tool_name: str | None = None,
     arguments: dict[str, Any] | None = None,
     task_id: uuid.UUID | None = None,
     step_id: uuid.UUID | None = None,
+    plan_version_id: uuid.UUID | None = None,
+    run_id: uuid.UUID | None = None,
+    project_id: uuid.UUID | None = None,
     summary: str | None = None,
     deadline: datetime | None = None,
     timeout_seconds: int | None = None,
     now: datetime | None = None,
 ) -> Approval:
-    """Создаёт запрос подтверждения и публикует события запроса (D4, D6).
+    """Создаёт запрос подтверждения и публикует события запроса (D4, D6, D7).
 
     Событие аудита и событие потока публикуются в той же транзакции, что и запись
-    запроса: откат отменяет и состояние, и журнал (D10).
+    запроса: откат отменяет и состояние, и журнал (D10). Событие потока публикуется только
+    у подтверждений с сессией и ходом: подтверждение версии плана может создать человек.
     """
 
-    _validate_kind(kind, tool_call_id=tool_call_id, task_id=task_id, step_id=step_id)
+    _validate_kind(
+        kind,
+        session_id=session_id,
+        turn_id=turn_id,
+        tool_call_id=tool_call_id,
+        task_id=task_id,
+        step_id=step_id,
+        plan_version_id=plan_version_id,
+        run_id=run_id,
+    )
     timeout = timeout_seconds if timeout_seconds is not None else _default_timeout(kind)
     moment = now or datetime.now(UTC)
     approval = Approval(
@@ -168,6 +227,8 @@ async def create_approval(
         arguments=arguments,
         task_id=task_id,
         step_id=step_id,
+        plan_version_id=plan_version_id,
+        run_id=run_id,
         summary=summary,
         status=APPROVAL_PENDING,
         requested_at=moment,
@@ -175,6 +236,12 @@ async def create_approval(
     )
     session.add(approval)
     await session.flush()
+    resolved_project_id = await _project_id(
+        session,
+        project_id=project_id,
+        session_id=session_id,
+        task_id=task_id,
+    )
     await publish(
         session,
         event_type=EVENT_APPROVAL_REQUESTED,
@@ -182,18 +249,23 @@ async def create_approval(
             "entity_id": str(approval.id),
             "kind": approval.kind,
             "workspace_id": str(workspace_id),
-            "session_id": str(session_id),
-            "turn_id": str(turn_id),
+            "project_id": str(resolved_project_id) if resolved_project_id else None,
+            "session_id": str(session_id) if session_id is not None else None,
+            "turn_id": str(turn_id) if turn_id is not None else None,
             "tool_call_id": str(tool_call_id) if tool_call_id is not None else None,
             "tool_name": tool_name,
             "task_id": str(task_id) if task_id is not None else None,
             "step_id": str(step_id) if step_id is not None else None,
+            "run_id": str(run_id) if run_id is not None else None,
+            "plan_version_id": str(plan_version_id) if plan_version_id is not None else None,
             "status": APPROVAL_PENDING,
             "expires_at": approval.expires_at.isoformat(),
         },
         idempotency_key=f"approval:{approval.id}:requested",
         workspace_id=workspace_id,
     )
+    if session_id is None or turn_id is None:
+        return approval
     await append_event(
         session,
         session_id=session_id,
@@ -580,13 +652,27 @@ async def _expire(
 
 
 async def _publish_resolved(
-    session: AsyncSession, *, workspace_id: uuid.UUID, approval: Approval
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    approval: Approval,
+    project_id: uuid.UUID | None = None,
 ) -> None:
-    """Публикует решение: в журнале — длина комментария, в потоке — сам комментарий."""
+    """Публикует решение: в журнале — длина комментария, в потоке — сам комментарий.
+
+    Проект подтверждения выводится из сессии или задачи; событие потока публикуется только
+    у подтверждений с сессией и ходом (D6, D7).
+    """
 
     event_type = _RESOLVED_EVENTS[approval.status]
     suffix = _RESOLVED_KEY_SUFFIX[approval.status]
     comment = approval.comment or ""
+    resolved_project_id = await _project_id(
+        session,
+        project_id=project_id,
+        session_id=approval.session_id,
+        task_id=approval.task_id,
+    )
     await publish(
         session,
         event_type=event_type,
@@ -594,12 +680,17 @@ async def _publish_resolved(
             "entity_id": str(approval.id),
             "kind": approval.kind,
             "workspace_id": str(workspace_id),
-            "session_id": str(approval.session_id),
-            "turn_id": str(approval.turn_id),
+            "project_id": str(resolved_project_id) if resolved_project_id else None,
+            "session_id": str(approval.session_id) if approval.session_id else None,
+            "turn_id": str(approval.turn_id) if approval.turn_id else None,
             "tool_call_id": str(approval.tool_call_id) if approval.tool_call_id else None,
             "tool_name": approval.tool_name,
             "task_id": str(approval.task_id) if approval.task_id is not None else None,
             "step_id": str(approval.step_id) if approval.step_id is not None else None,
+            "run_id": str(approval.run_id) if approval.run_id is not None else None,
+            "plan_version_id": (
+                str(approval.plan_version_id) if approval.plan_version_id is not None else None
+            ),
             "status": approval.status,
             "decided_by": str(approval.decided_by) if approval.decided_by is not None else None,
             "comment_length": len(comment),
@@ -607,6 +698,8 @@ async def _publish_resolved(
         idempotency_key=f"approval:{approval.id}:{suffix}",
         workspace_id=workspace_id,
     )
+    if approval.session_id is None or approval.turn_id is None:
+        return
     await append_event(
         session,
         session_id=approval.session_id,

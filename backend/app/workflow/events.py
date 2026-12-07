@@ -79,6 +79,7 @@ class RunStartedPayload(WorkflowPayload):
     workspace_id: str
     project_id: str
     task_id: str
+    run_id: str
     plan_id: str
     version_id: str
     status: str
@@ -92,6 +93,7 @@ class RunFinishedPayload(WorkflowPayload):
     workspace_id: str
     project_id: str
     task_id: str
+    run_id: str
     plan_id: str
     version_id: str
     status: str
@@ -108,6 +110,7 @@ class RunCancelledPayload(WorkflowPayload):
     workspace_id: str
     project_id: str
     task_id: str
+    run_id: str
     plan_id: str
     version_id: str
     status: str
@@ -126,7 +129,7 @@ class AttemptStartedPayload(WorkflowPayload):
     node_key: str
     node_type: str
     role_key: str | None = None
-    attempt: int = Field(ge=1)
+    attempt_number: int = Field(ge=1)
     status: str
     # Размер входного payload вместо его значений.
     payload_size: int = Field(default=0, ge=0)
@@ -141,7 +144,7 @@ class AttemptFinishedPayload(WorkflowPayload):
     run_id: str
     node_key: str
     node_type: str
-    attempt: int = Field(ge=1)
+    attempt_number: int = Field(ge=1)
     status: str
     outcome: str | None = None
     error_code: str | None = None

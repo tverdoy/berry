@@ -363,3 +363,39 @@ def test_task_acceptance_approval_has_no_tool_call() -> None:
     assert payload["kind"] == "task_acceptance"
     assert payload["tool_call_id"] is None
     assert payload["tool_name"] is None
+
+
+def test_plan_change_approval_keeps_ids_without_session() -> None:
+    """Подтверждение версии плана: вид, задача, прогон и версия, но не описание (D7)."""
+
+    base = {
+        "entity_id": str(uuid.uuid4()),
+        "kind": "plan_change",
+        "workspace_id": str(uuid.uuid4()),
+        "project_id": str(uuid.uuid4()),
+        "task_id": str(uuid.uuid4()),
+        "run_id": str(uuid.uuid4()),
+        "plan_version_id": str(uuid.uuid4()),
+        "status": "pending",
+        "expires_at": "2026-12-07T12:00:00+00:00",
+    }
+
+    _, payload = validate_event(
+        event_type=APPROVAL_REQUESTED,
+        payload=base,
+        workspace_id=uuid.uuid4(),
+    )
+
+    assert payload["kind"] == "plan_change"
+    assert payload["session_id"] is None
+    assert payload["turn_id"] is None
+    assert payload["run_id"] == base["run_id"]
+    assert payload["plan_version_id"] == base["plan_version_id"]
+    assert payload["project_id"] == base["project_id"]
+
+    with pytest.raises(EventValidationError):
+        validate_event(
+            event_type=APPROVAL_REQUESTED,
+            payload={**base, "summary": "Добавлена нода tester"},
+            workspace_id=uuid.uuid4(),
+        )

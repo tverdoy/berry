@@ -196,12 +196,18 @@ class ApprovalRequestedPayload(OfficePayload):
     entity_id: str
     kind: str
     workspace_id: str
-    session_id: str
-    turn_id: str
+    project_id: str | None = None
+    # Сессия и ход есть у подтверждений вызова тулза и приёмки; подтверждение версии
+    # плана может создать человек, у которого их нет (D7).
+    session_id: str | None = None
+    turn_id: str | None = None
     tool_call_id: str | None = None
     tool_name: str | None = None
     task_id: str | None = None
     step_id: str | None = None
+    # Подтверждение версии плана: прогон и версия, к которым оно относится (D7).
+    run_id: str | None = None
+    plan_version_id: str | None = None
     status: str
     expires_at: str
 
@@ -211,12 +217,18 @@ class ApprovalResolvedPayload(OfficePayload):
     entity_id: str
     kind: str
     workspace_id: str
-    session_id: str
-    turn_id: str
+    project_id: str | None = None
+    # Сессия и ход есть у подтверждений вызова тулза и приёмки; подтверждение версии
+    # плана может создать человек, у которого их нет (D7).
+    session_id: str | None = None
+    turn_id: str | None = None
     tool_call_id: str | None = None
     tool_name: str | None = None
     task_id: str | None = None
     step_id: str | None = None
+    # Подтверждение версии плана: прогон и версия, к которым оно относится (D7).
+    run_id: str | None = None
+    plan_version_id: str | None = None
     status: str
     decided_by: str | None = None
     # Длина комментария вместо самого комментария.

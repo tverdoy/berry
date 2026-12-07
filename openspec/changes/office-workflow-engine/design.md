@@ -142,6 +142,8 @@
 
 Действия `workflow.read`, `workflow.write`; области `workflows:read`, `workflows:write`; подтверждение версии — существующее `approval.decide`. События: `workflow.plan_created`, `workflow.version_created`, `workflow.version_approved`, `workflow.version_rejected`, `workflow.run_started`, `workflow.run_finished`, `workflow.run_cancelled`, `workflow.attempt_started`, `workflow.attempt_finished`, `workflow.budget_changed`, `workflow.budget_exhausted`, `workflow.limits_reached` — только идентификаторы, статусы, коды, счётчики и суммы. Метрики: `workflow_runs_total{result}`, `workflow_node_attempts_total{node_type,result}`, `workflow_node_duration_seconds{node_type}`, `workflow_rework_total{node_key}`, `workflow_budget_exhausted_total{reason}`; span `workflow.node`.
 
+Поля событий: прогона — `run_id`, попытки — `attempt_number`, подтверждения — `project_id`, `run_id` и `plan_version_id`.
+
 Почему: Phase 7 считает cycle time и rework по журналу; содержимое планов и payload в журнал не попадает, как и в Phase 4.
 
 ### D15. UI Phase 5 — минимальный
@@ -161,7 +163,7 @@
 - `workflow_runs`: `id`, `workspace_id`, `project_id`, `task_id`, `plan_id`, `version_id`, `status`, `current_node_key`, `current_attempt_id`, `iterations`, `rework_count`, `spent_cost_usd`, `spent_tokens`, `limits` (JSONB), `error_code`, `started_at`, `finished_at`, `created_at`, `updated_at`; частичный уникальный индекс активного прогона на задачу.
 - `node_attempts`: `id`, `run_id`, `task_id`, `step_id`, `node_key`, `node_type`, `role_key`, `attempt`, `status`, `outcome`, `input_payload` (JSONB), `output_payload` (JSONB), `error_code`, `session_id`, `turn_id`, `lease_owner`, `lease_expires_at`, `heartbeat_at`, `deadline_at`, `started_at`, `finished_at`, `created_at`; уникальность `(run_id, node_key, attempt)`, частичный уникальный индекс активной попытки на прогон.
 - `task_steps`: `attempt_id` (ссылка на попытку, nullable).
-- `approvals`: `plan_version_id` (nullable) и вид `plan_change`.
+- `approvals`: `plan_version_id` и `run_id` (nullable), вид `plan_change`; сессия и ход обязательны у вызова тулза и приёмки и необязательны у подтверждения версии плана (его может создать человек), проект подтверждения выводится из сессии или задачи.
 
 ## Модули
 

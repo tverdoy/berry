@@ -83,7 +83,7 @@ def _attempt_payload() -> dict[str, object]:
         "node_key": "analyst",
         "node_type": "agent",
         "role_key": "analyst",
-        "attempt": 1,
+        "attempt_number": 1,
         "status": "queued",
         "payload_size": 128,
     }
@@ -204,6 +204,7 @@ def test_attempt_started_keeps_payload_size_only() -> None:
     )
 
     assert payload["entity_type"] == "node_attempt"
+    assert payload["attempt_number"] == 1
     assert payload["payload_size"] == 128
     assert "input_payload" not in payload
 
@@ -250,6 +251,7 @@ def test_run_finished_keeps_counters_and_code() -> None:
         event_type=RUN_FINISHED,
         payload={
             **_ids(),
+            "run_id": str(uuid.uuid4()),
             "plan_id": str(uuid.uuid4()),
             "version_id": str(uuid.uuid4()),
             "status": "failed",
@@ -265,3 +267,51 @@ def test_run_finished_keeps_counters_and_code() -> None:
     assert payload["status"] == "failed"
     assert payload["error_code"] == "budget_exhausted"
     assert payload["iterations"] == 7
+
+
+def test_run_events_carry_run_id() -> None:
+    """События прогона содержат идентификаторы задачи, прогона и версии (D14)."""
+
+    run_id = str(uuid.uuid4())
+    _, payload = validate_event(
+        event_type=RUN_STARTED,
+        payload={
+            **_ids(),
+            "run_id": run_id,
+            "plan_id": str(uuid.uuid4()),
+            "version_id": str(uuid.uuid4()),
+            "status": "running",
+            "start_node_key": "analyst",
+            "limits": {"cost_usd": 5.0},
+        },
+        workspace_id=uuid.uuid4(),
+    )
+
+    assert payload["run_id"] == run_id
+
+
+def test_run_event_without_run_id_is_rejected() -> None:
+    """Без идентификатора прогона событие не публикуется."""
+
+    with pytest.raises(EventValidationError):
+        validate_event(
+            event_type=RUN_CANCELLED,
+            payload={
+                **_ids(),
+                "plan_id": str(uuid.uuid4()),
+                "version_id": str(uuid.uuid4()),
+                "status": "cancelled",
+            },
+            workspace_id=uuid.uuid4(),
+        )
+
+
+def test_attempt_event_uses_attempt_number() -> None:
+    """Номер попытки публикуется полем `attempt_number`: прежнее имя отклоняется."""
+
+    with pytest.raises(EventValidationError):
+        validate_event(
+            event_type=ATTEMPT_STARTED,
+            payload={**_attempt_payload(), "attempt": 1},
+            workspace_id=uuid.uuid4(),
+        )
