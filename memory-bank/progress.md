@@ -132,9 +132,12 @@
   поверхности задачи и сквозной сценарий Phase 4; сценарий из `docs/OFFICE.md` воспроизведён
   на чистой установке.
 - Чеклист `docs/SECURITY.md` пополнен пунктами 61–85; ревью безопасности Phase 4 закрыто.
-- Проверки: ruff, mypy (`app tests`), eslint, prettier и tsc чистые; `alembic check` без
-  новых операций; `openspec validate --specs --strict` проходит (12 спек); офисные e2e
-  проходят на чистой установке.
+- Проверки: ruff, mypy (`app tests` с `--platform linux`), eslint, prettier и tsc чистые;
+  `alembic check` без новых операций; `openspec validate office-core --strict` и
+  `openspec validate --specs --strict` проходят (12 спек); офисные e2e проходят на чистой
+  установке. Полный прогон: unit — 655 passed и 33 skipped, integration — 608 passed,
+  5 failed и 4 skipped, eval — 16 из 17. Все падения — POSIX-only проверки Phase 3 на
+  Windows, расхождений Phase 4 в проверках нет (см. «Известные ограничения»).
 
 ## В работе
 
@@ -167,4 +170,16 @@
 - На Windows файловые тулзы песочницы не работают (`os.open` не поддерживает `dir_fd`): сценарий
   eval `tool_call_runs_in_sandbox_and_is_recorded`, интеграционный тест сборки хода и часть
   `frontend/e2e/tools.spec.ts` падают независимо от Phase 4.
+- На Windows полный `make test` даёт 5 падений в интеграционных тестах Phase 3, не связанных
+  с Phase 4; CI идёт на `ubuntu-latest` и выполняет их там:
+  - `test_mcp_service.py` — три stdio-сценария: подменённая песочница выполняет команды
+    (`umask 077; cat > …`, `chmod 600`, `stat -c %u`) через `asyncio.create_subprocess_shell`,
+    то есть на Windows через `cmd.exe`; команда падает, `discover()` глушит `mcp_unavailable`
+    и возвращает пустой кортеж привязок;
+  - `test_sandbox_git.py::test_tampered_git_metadata_is_restored` — запись подменённого
+    содержимого в файл `.git` рабочей копии отклоняется `PermissionError`;
+  - `test_tools_wiring.py::test_turn_runs_tools_and_subagent_and_stops_sandbox` — `fs_read`
+    падает из-за `dir_fd`.
+- `make lint` на Windows: `mypy app tests` без `--platform linux` падает на `os.mkfifo` в
+  `tests/unit/test_sandbox_paths.py`; с `--platform linux` — без ошибок.
 - `gh` на машине разработки не установлен: PR открывается вручную.

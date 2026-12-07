@@ -79,7 +79,7 @@
 
 ## 11. Сквозные проверки
 
-- [ ] 11.1 Прогнать весь набор проверок (`make lint`, `make test`, `make eval`, `uv run alembic check`, `openspec validate office-core --strict`, `openspec validate --specs --strict`) и устранить расхождения
+- [x] 11.1 Прогнать весь набор проверок (`make lint`, `make test`, `make eval`, `uv run alembic check`, `openspec validate office-core --strict`, `openspec validate --specs --strict`) и устранить расхождения
 - [x] 11.2 Провести ревью безопасности Phase 4 (тексты задач, вопросов, ответов и payload handoff вне событий, логов, метрик и спанов; секреты вне промптов ролей; права и области токенов; границы workspace в маршрутах задач, вопросов, подтверждений, артефактов и уведомлений), пополнить чеклист `docs/SECURITY.md` со ссылками на тесты и проверить `tests/unit/test_security_doc.py`
 - [x] 11.3 Синхронизировать `memory-bank/activeContext.md` и `memory-bank/progress.md` с результатом Phase 4 и проверить, что сценарий из `docs/OFFICE.md` воспроизводится на чистой установке
 
