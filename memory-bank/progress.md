@@ -142,10 +142,29 @@
   (63 добавленных и 10 изменённых требований, 9 новых capability);
   `openspec validate --specs --strict` проходит (21 спека).
 
+## Phase 5 — workflow engine (change `office-workflow-engine`, ветка `feat/office-workflow-engine`)
+
+- Работа ведётся в отдельном worktree `.worktrees/office-workflow-engine`: в основном дереве
+  ветка `feat/office-core` с чужими незакоммиченными правками.
+- Слияние с `feat/office-core` (merge `897720e`): единственный конфликт `backend/app/tools/models.py`
+  разрешён переносом `plan_version_id` в `app.office.models.Approval` (внешний ключ по имени
+  таблицы: офис не импортирует движок, D1).
+- Проверки после слияния: `ruff`, `mypy app tests --platform linux`, `alembic check`,
+  `openspec validate office-workflow-engine --strict` — чисто; unit — 730 passed и 34 failed,
+  integration — 627 passed, 5 failed и 4 skipped. Все падения — POSIX-only проверки песочницы
+  и MCP на Windows, новых падений слияние не дало.
+- Поля событий и подтверждение версии плана (коммит `ec95b6b`): `run_id` в событиях прогона,
+  `attempt_number` вместо `attempt` в событиях попытки, `project_id`, `run_id` и `plan_version_id`
+  в событиях `approval.*`; миграция `0014_approvals_plan_run` — `approvals.run_id`, необязательные
+  `session_id` и `turn_id` у вида `plan_change`, ограничения `approvals_session_required` и
+  `approvals_plan_change_links`; интеграционный тест видов — `tests/integration/test_approvals_kinds.py`.
+
 ## В работе
 
-- Phase 5 (workflow engine): change `office-workflow-engine`, ветка
-  `feat/office-workflow-engine` — сведение с `feat/office-core` и закрытие разделов 2–10.
+- Phase 5 (workflow engine), волна 1: планы, подтверждение версии и маршруты (2.4–2.7, 6.3) и
+  сервисы прогонов, попыток и бюджетов (3.1–3.6, 4.1, 4.3–4.6, 7.1–7.5).
+- Phase 5, далее: движок в воркере и handoff по плану (4.2, 5.1–5.7, 6.1, 6.2, 6.4, 3.7),
+  фронтенд (8.1–8.5), фиктивный провайдер, eval и e2e (9.1–9.3), сквозные проверки (10.1–10.3).
 - Мердж ветки `chore/archive-office-tools-sandbox` в `trunk`.
 
 ## Дальше

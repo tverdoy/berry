@@ -165,17 +165,13 @@ async def send_message(
     return SendResult(message=added.message, turn=turn, created=True)
 
 
-async def start_child_turn(
+async def _create_unqueued_turn(
     session: AsyncSession,
     *,
     agent_session: AgentSession,
     content: str,
 ) -> AgentTurn:
-    """Ход дочерней сессии саб-агента: задание и ход без задачи в очереди.
-
-    Дочерний ход исполняет родительский ход, поэтому задача в очередь не ставится:
-    иначе воркер исполнил бы его повторно (D9).
-    """
+    """Ход без задачи в очереди: сообщение и ход в транзакции вызывающего."""
 
     turn = AgentTurn(session_id=agent_session.id, status=TURN_QUEUED, attempts=[])
     session.add(turn)
@@ -188,6 +184,37 @@ async def start_child_turn(
         turn_id=turn.id,
     )
     return turn
+
+
+async def start_child_turn(
+    session: AsyncSession,
+    *,
+    agent_session: AgentSession,
+    content: str,
+) -> AgentTurn:
+    """Ход дочерней сессии саб-агента: задание и ход без задачи в очереди.
+
+    Дочерний ход исполняет родительский ход, поэтому задача в очередь не ставится:
+    иначе воркер исполнил бы его повторно (D9).
+    """
+
+    return await _create_unqueued_turn(session, agent_session=agent_session, content=content)
+
+
+async def create_step_turn(
+    session: AsyncSession,
+    *,
+    agent_session: AgentSession,
+    content: str,
+) -> AgentTurn:
+    """Ход шага задачи для попытки ноды: сообщение и ход без задачи в очереди (D8).
+
+    Ход попытки исполняет задача `workflow.node` движка, поэтому задача в очередь не
+    ставится: иначе воркер исполнил бы его повторно. Сессия роли создаётся на попытку,
+    поэтому активного хода в ней нет.
+    """
+
+    return await _create_unqueued_turn(session, agent_session=agent_session, content=content)
 
 
 async def mark_running(
