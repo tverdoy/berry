@@ -32,6 +32,14 @@ Phase 4 (office core) реализована: change `office-core` закрыт 
 сценарием от чистой установки, `docs/EVENT_LOG.md`, `docs/OPERATIONS.md`, `docs/TOOLS.md`,
 `docs/AGENT_RUNTIME.md`, `docs/SECURITY.md` (пункты 61–85).
 
+Phase 8 (office hardening) реализована: change `office-hardening`, ветка
+`feat/office-hardening`. Закрыты разделы 1–3 (режимы песочницы, выделенный пул ожидания),
+5–9 (наблюдаемость с алертами, бэкап с проверенным восстановлением, апгрейд с предыдущего
+релиза, установка на чистый сервер, нагрузочный тест) и задачи 11.1–11.4. Не закрыты ревью
+безопасности (задача 4.5), полный сценарий в CI (задачи 10.1–10.3) и финальная сверка
+критериев фазы (задача 11.5); незакрытые задачи в
+`openspec/changes/office-hardening/tasks.md` оставлены без отметки.
+
 ## Текущий фокус
 
 Раздел 9 закрыт: сквозной сценарий покрыт e2e по шагам (включая fallback-цепочку), сценарий
@@ -48,6 +56,13 @@ Phase 4 — office core: все задачи change закрыты, офисны
 пунктами 61–85, рабочая память синхронизирована. Change заархивирован как
 `2026-12-07-office-core`, спеки синхронизированы (21 спека). Дальше — Phase 5
 (workflow engine).
+
+Phase 8 — office hardening: разделы 1–3 (режимы песочницы, пул ожидания), 5–9 (наблюдаемость
+и алерты, бэкап и восстановление, апгрейд, установка, нагрузочный тест) и задачи 11.1–11.4
+(релизный чеклист, документация и синхронизация рабочей памяти) закрыты. В работе — задача 4.5
+(ревью безопасности с подтверждением человека) и задача 11.5 (финальная сверка критериев фазы).
+Задачи 10.1–10.3 заблокированы: движок workflow Phase 5 (`feat/office-workflow-engine`) не
+входит в эту ветку.
 
 ## Что уже сделано в Phase 1
 
@@ -140,6 +155,51 @@ Phase 4 — office core: все задачи change закрыты, офисны
 - Eval-набор: три офисных сценария по пути воркера; e2e: карточки вопроса и приёмки в чате,
   живое обновление поверхности задачи, сквозной сценарий Phase 4.
 
+## Что уже сделано в Phase 8
+
+- Change `office-hardening`: proposal, дизайн с 20 решениями (D1–D20), дельта-спеки по восьми
+  capability в `openspec/changes/office-hardening/specs/` (sandbox, sandbox-isolation,
+  worker-capacity, backup-restore, upgrade-path, observability, release-readiness, agent-runtime),
+  54 задачи.
+- Режимы песочницы: настройки `BERRY_SANDBOX_DOCKER_MODE`, `BERRY_SANDBOX_DOCKER_HOST`,
+  `BERRY_SANDBOX_DOCKER_CERT_PATH`, `BERRY_SANDBOX_UID` и `BERRY_SANDBOX_GID` в
+  `backend/app/core/config.py`; выбор демона в `backend/app/tools/sandbox/driver.py`, режимы
+  `local_rootful`, `rootless`, `remote` и `proxy` в `backend/app/tools/sandbox/daemon.py`,
+  проверка владельца рабочей копии в `backend/app/tools/sandbox/manager.py`, профили
+  развёртывания `worker-rootless`, `worker-remote` и `worker-proxy` в `deploy/compose.yaml`.
+- Проверка демона песочницы: при старте воркера и периодически задачей `sandbox.daemon_check` из
+  `backend/app/worker/queue.py`; метрики `sandbox_daemon_reachable` и `sandbox_daemon_info`.
+- Миграция `backend/migrations/versions/0017_hardening.py`: столбец `sandbox_runs.docker_mode`
+  со значением `unknown` для существующих строк.
+- Событие `sandbox.run_started` версии 2 с полем `docker_mode`: `SandboxRunStartedPayloadV2` в
+  `backend/app/tools/events.py`; события версии 1 не переписываются.
+- Пул ожидания: `backend/app/worker/pool.py` — активный пул ходов и отдельный пул ожидания с
+  лимитом `BERRY_AGENT_MAX_CONCURRENT_WAITING_TURNS`; переход в ожидание из точек подтверждения
+  (`backend/app/office/approvals.py`) и вопроса (`backend/app/office/questions.py`); насыщение
+  пула считает `worker_waiting_pool_saturated_total`, время ожидания измеряется метрикой
+  `worker_turn_wait_seconds` по видам `approval`, `question` и `acceptance`.
+- Наблюдаемость: `backend/app/observability/metrics.py` (метрики воркера, песочницы, бэкапа и
+  миграций), отдельный адрес метрик воркера `backend/app/worker/metrics_server.py`
+  (`BERRY_WORKER_METRICS_PORT`, по умолчанию 9000), проверка миграций
+  `backend/app/worker/migrations_check.py`, правила алертов в `deploy/prometheus/alerts.yml` и
+  scraping в `deploy/prometheus/prometheus.yml`.
+- Бэкап и восстановление: `backend/scripts/backup_restore.py` (права 0600, отказ от цели внутри
+  репозитория, проверка отсутствия мастер-ключа в дампе, сверка счётчиков и контрольной
+  суммы журнала), состояние между процессами в `backend/app/observability/backup_state.py`
+  (`BERRY_BACKUP_STATE_PATH`).
+- Апгрейд: `backend/scripts/upgrade_check.py` (статическая проверка разрушающих операций,
+  сбор состояния предыдущего релиза), версионированная фикстура
+  `backend/tests/fixtures/previous_release/`.
+- Установка на чистый сервер: `backend/scripts/verify_install.py` (база, ревизия миграций, демон
+  песочниц, мастер-ключ, вход первого пользователя), `docs/INSTALL.md`.
+- Нагрузочный тест: `backend/scripts/load_test.py` с профилями `journal` и `office` и порогами
+  (200 событий в секунду при p95 не более 50 мс, задержка очереди не более 2 с, доля ошибок не
+  более 1 процента, разгон 2 минуты и прогон 10 минут).
+- CI: задания `upgrade-path`, `load-test`, `backup-restore` и `install-clean-server` в
+  `.github/workflows/ci.yml`.
+- Документация: `docs/RELEASE.md` с критериями готовности к релизу, разделы в
+  `docs/OPERATIONS.md`, `docs/INSTALL.md`, `docs/SECURITY.md` и `docs/TOOLS.md`.
+
 ## Расхождения с артефактами
 
 - Истёкший курсор потока: 409 `stream_cursor_expired` только при `cursor > 0`; курсор 0 — чтение
@@ -192,6 +252,18 @@ Phase 4 — office core: все задачи change закрыты, офисны
   в нём нет; на Windows `make test` и `make eval` не зелёные из-за POSIX-only проверок Phase 3
   (песочница на `dir_fd`, POSIX-команды в подменённой песочнице MCP, запись в файл `.git`),
   а `mypy` без `--platform linux` падает на `os.mkfifo`. CI на `ubuntu-latest` выполняет их.
+
+- Миграция Phase 8 получила номер `0017_hardening` с `down_revision = "0011_approvals"`: Phase 5
+  занимает `0012`–`0014`, Phase 7 — `0015`–`0016`, поэтому при слиянии с этими ветками
+  `down_revision` переставляется на голову (комментарий в
+  `backend/migrations/versions/0017_hardening.py`).
+- `backend/scripts/load_event_log.py` переименован в `backend/scripts/load_test.py` (задача 9.1):
+  профиль проверки журнала сохранён под именем `journal`, добавлен профиль `office`.
+- Ветка `feat/office-workflow-engine` не является предком `feat/office-hardening`: движка
+  workflow Phase 5 в этой ветке нет, поэтому задачи 10.1–10.3 (полный сценарий в CI) не
+  выполнимы и остаются незакрытыми.
+- Настройка `BERRY_BACKUP_STATE_PATH` добавлена в `backend/app/core/config.py` и
+  `deploy/.env.example`, но ещё не описана в `docs/DEVELOPMENT.md`.
 
 ## Открытые вопросы
 

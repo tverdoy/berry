@@ -142,8 +142,46 @@
   (63 добавленных и 10 изменённых требований, 9 новых capability);
   `openspec validate --specs --strict` проходит (21 спека).
 
+## Phase 8 — hardening (change `office-hardening`, ветка `feat/office-hardening`)
+
+- Разделы 1–3 закрыты (задачи 1.1–3.6): режимы песочницы `local_rootful`, `rootless`,
+  `remote` и `proxy`, выбор демона и проверка его доступности при старте воркера и по расписанию,
+  миграция `0017_hardening` со столбцом `sandbox_runs.docker_mode`, событие `sandbox.run_started`
+  версии 2, выделенный пул ожидания ходов с лимитом
+  `BERRY_AGENT_MAX_CONCURRENT_WAITING_TURNS` и измерение времени ожидания человека.
+- Раздел 5 закрыт (задачи 5.1–5.4): метрики воркера, песочницы, бэкапа и миграций в
+  `backend/app/observability/metrics.py`, отдельный адрес метрик воркера
+  `backend/app/worker/metrics_server.py`, семь правил алертов в `deploy/prometheus/alerts.yml`,
+  описания метрик, порогов, инцидентов и нагрузочных критериев в `docs/OPERATIONS.md`.
+- Раздел 6 закрыт (задачи 6.1–6.5): `backend/scripts/backup_restore.py` (дамп без мастер-ключа,
+  права 0600, отказ от цели внутри репозитория), восстановление в чистую БД со сверкой
+  счётчиков и контрольной суммы журнала, метрики свежести бэкапа, регламент проверки
+  восстановления в `docs/OPERATIONS.md`, CI-задание `backup-restore`.
+- Раздел 7 закрыт (задачи 7.1–7.5): `backend/scripts/upgrade_check.py`, фикстура предыдущего
+  релиза `backend/tests/fixtures/previous_release/`, процедура обновления и отката в
+  `docs/OPERATIONS.md`, CI-задание `upgrade-path` с предыдущим тегом релиза.
+- Раздел 8 закрыт (задачи 8.1–8.4): `docs/INSTALL.md`, `backend/scripts/verify_install.py`,
+  CI-задание `install-clean-server`.
+- Раздел 9 закрыт (задачи 9.1–9.4): `backend/scripts/load_test.py` с профилями `journal` и
+  `office` и зафиксированными порогами, CI-задание `load-test`.
+- Задачи 11.1–11.3 закрыты: `docs/RELEASE.md` с критериями готовности к релизу и ссылками на
+  машинные проверки, обновление `docs/OPERATIONS.md`, `docs/DEVELOPMENT.md`, `docs/TOOLS.md`,
+  `docs/AGENT_RUNTIME.md` и `docs/ARCHITECTURE.md`.
+- Раздел 4 закрыт частично: права, роли и маршруты не расширены, обслуживание осталось за
+  оператором через CLI и контейнеры, чеклист `docs/SECURITY.md` пополнен пунктами Phase 8 со
+  ссылками на проверки режима песочницы, пула ожидания и бэкапа.
+- Задача 11.4 закрыта: `memory-bank/activeContext.md`, `memory-bank/progress.md` и
+  `memory-bank/techContext.md` приведены в состояние Phase 8, проверка —
+  `backend/tests/unit/test_memory_bank.py`.
+
 ## В работе
 
+- Phase 8 (office hardening): change `office-hardening`, ветка `feat/office-hardening` —
+  задача 4.5 (ревью безопасности песочницы и секретов с подтверждением человека) и задача 11.5
+  (финальная сверка критериев фазы).
+- Задачи 10.1–10.3 (полный сценарий «задача от CEO до приёмки» и CI-задание `e2e-scenario`)
+  заблокированы: движок workflow Phase 5 (`feat/office-workflow-engine`) не является предком
+  `feat/office-hardening` и в ветке отсутствует.
 - Phase 5 (workflow engine): change `office-workflow-engine`, ветка
   `feat/office-workflow-engine` — сведение с `feat/office-core` и закрытие разделов 2–10.
 - Мердж ветки `chore/archive-office-tools-sandbox` в `trunk`.
@@ -153,7 +191,9 @@
 1. Смержить ветку `chore/archive-office-tools-sandbox` в `trunk`.
 2. Открыть PR по ветке `feat/office-core` и смержить его после ревью человека.
 3. Закрыть Phase 5 (workflow engine).
-4. Держать `AGENTS.md` и `memory-bank/` в синхроте с реальным состоянием репо.
+4. Довести Phase 8: ревью безопасности (задача 4.5), полный сценарий в CI (задачи 10.1–10.3)
+   после слияния движка workflow, финальная сверка критериев фазы (задача 11.5).
+5. Держать `AGENTS.md` и `memory-bank/` в синхроте с реальным состоянием репо.
 
 ## Известные ограничения
 
@@ -186,3 +226,6 @@
 - `make lint` на Windows: `mypy app tests` без `--platform linux` падает на `os.mkfifo` в
   `tests/unit/test_sandbox_paths.py`; с `--platform linux` — без ошибок.
 - `gh` на машине разработки не установлен: PR открывается вручную.
+- В ветке `feat/office-hardening` нет движка workflow Phase 5: ветка
+  `feat/office-workflow-engine` не является её предком, поэтому полный сценарий «задача от CEO
+  до приёмки» (задачи 10.1–10.3) написать и прогнать в этой ветке нельзя.

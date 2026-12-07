@@ -6,8 +6,13 @@
 - Frontend: React, TypeScript в strict-режиме, Vite, собственный design system.
 - Хранилище: Postgres — состояние, event log и очередь в одной БД.
 - Наблюдаемость: структурные логи, OpenTelemetry, Prometheus.
-- Песочница: контейнеры Docker, git worktree.
 - Деплой: Docker Compose, миграции отдельным шагом.
+- Песочница: контейнеры Docker, git worktree; режимы запуска `local_rootful`, `rootless`,
+  `remote` и `proxy`.
+- Воркер: пул активных ходов и отдельный пул ожидания; адрес метрик воркера отдельно от API.
+- Обслуживание: бэкап и восстановление через CLI в контейнерах, без сетевого интерфейса.
+- Релиз: статическая проверка миграций, сбор состояния предыдущего релиза, нагрузочный тест
+  с зафиксированными порогами.
 
 ## Фактически в коде (проверено)
 
@@ -16,6 +21,19 @@
 - Конфигурация приложения читается с префиксом `BERRY_`; редакция секретов встроена в логгер.
 - `frontend/package.json`: React 19, react-router-dom 7, Vite 7, TypeScript 5.9, eslint 9, prettier 3, Playwright.
 - `deploy/`: `compose.yaml` и `.env.example`.
+- Phase 8 в коде: `backend/app/tools/sandbox/daemon.py` и `backend/app/tools/sandbox/driver.py`
+  (режимы и выбор демона), `backend/app/worker/pool.py` (пул ожидания),
+  `backend/app/worker/metrics_server.py` (метрики воркера),
+  `backend/app/observability/backup_state.py` (состояние бэкапа между процессами),
+  `backend/migrations/versions/0017_hardening.py`, `backend/scripts/backup_restore.py`,
+  `backend/scripts/verify_install.py`, `backend/scripts/upgrade_check.py`,
+  `backend/scripts/load_test.py`.
+- Настройки Phase 8 в `backend/app/core/config.py`: `BERRY_SANDBOX_DOCKER_MODE`,
+  `BERRY_SANDBOX_DOCKER_HOST`, `BERRY_SANDBOX_DOCKER_CERT_PATH`, `BERRY_SANDBOX_UID`,
+  `BERRY_SANDBOX_GID`, `BERRY_AGENT_MAX_CONCURRENT_WAITING_TURNS`, `BERRY_WORKER_METRICS_HOST`,
+  `BERRY_WORKER_METRICS_PORT`, `BERRY_BACKUP_STATE_PATH`.
+- Алерты и сбор метрик: `deploy/prometheus/alerts.yml` и `deploy/prometheus/prometheus.yml`;
+  документация фазы — `docs/INSTALL.md`, `docs/RELEASE.md`, `docs/OPERATIONS.md`.
 
 ## Окружение (проверено на машине разработки)
 
