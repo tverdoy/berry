@@ -12,7 +12,9 @@
     "format": "prettier --check .",
     "format:write": "prettier --write .",
     "test:e2e": "playwright test",
-    "check:design": "node e2e/design-system-check.mjs"
+    "check:design": "node e2e/design-system-check.mjs",
+    "check:surface": "node e2e/surface-logic-check.mjs",
+    "check": "node e2e/design-system-check.mjs && node e2e/surface-logic-check.mjs"
   },
   "dependencies": {
     "react": "^19.0.0",

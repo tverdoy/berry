@@ -66,8 +66,8 @@
 
 ## 9. Фиктивный провайдер, eval и e2e
 
-- [ ] 9.1 Научить `backend/scripts/fake_provider.py` сценариям открытия поверхностей ассистентом (`open_surface` с поверхностями `workflow`, `artifact`, `questions`, `approvals`); проверить `tests/unit/test_fake_provider_scenario.py` и `tests/integration/test_fake_provider.py`
-- [ ] 9.2 Дополнить eval-набор сценарием «ассистент открывает граф по deep-link после планирования» и сценарием открытия очереди; проверить `make eval`
+- [x] 9.1 Научить `backend/scripts/fake_provider.py` сценариям открытия поверхностей ассистентом (`open_surface` с поверхностями `workflow`, `artifact`, `questions`, `approvals`); проверить `tests/unit/test_fake_provider_scenario.py` и `tests/integration/test_fake_provider.py`
+- [x] 9.2 Дополнить eval-набор сценарием «ассистент открывает граф по deep-link после планирования» и сценарием открытия очереди; проверить `make eval`
 - [ ] 9.3 Добавить e2e-сценарий Phase 6 в `frontend/e2e/`: задача от CEO до приёмки, граф с живым обновлением статуса ноды, ответ на вопрос из очереди и решение по подтверждению из очереди — оба без перезагрузки страницы; проверить `pnpm test:e2e` на dev-стеке
 - [ ] 9.4 Добавить e2e-проверку deep-link: ассистент открывает поверхность из ответа, переход по очереди и по уведомлению открывают поверхность без перезагрузки; проверить `pnpm test:e2e` и что переход не перезагружает страницу
 
@@ -76,7 +76,7 @@
 - [ ] 10.1 Прогнать весь набор проверок (`make lint`, `make test`, `make eval`, `uv run alembic check`, `openspec validate office-surfaces --strict`, `openspec validate --specs --strict`) и устранить расхождения
 - [ ] 10.2 Провести ревью безопасности Phase 6 (тексты задач, вопросов, ответов, payload handoff и содержимое артефактов вне событий, потока, логов, метрик и спанов; чужие проекты и чужие уведомления в потоке; права и области токенов; секреты вне настроек и localStorage), пополнить чеклист `docs/SECURITY.md` со ссылками на тесты и проверить `tests/unit/test_security_doc.py`
 - [ ] 10.3 Синхронизировать `memory-bank/activeContext.md` и `memory-bank/progress.md` с результатом Phase 6 и проверить, что сценарий из `docs/SURFACES.md` воспроизводится на чистой установке
-- [ ] 10.4 Сверить MODIFIED-блоки дельт (`office-shell`, `notifications`, `questions`, `approvals`, `artifacts`) с финальным текстом главных спек фаз 4 и 5 после их архивации; проверить, что в дельтах нет требований, которых нет в главных спеках, и что `openspec validate --specs --strict` проходит
+- [x] 10.4 Сверить MODIFIED-блоки дельт (`office-shell`, `notifications`, `questions`, `approvals`, `artifacts`) с финальным текстом главных спек фаз 4 и 5 после их архивации; проверить, что в дельтах нет требований, которых нет в главных спеках, и что `openspec validate --specs --strict` проходит
 - [ ] 10.5 Обновить `docs/OFFICE.md`, `docs/WORKFLOW.md`, `docs/TOOLS.md` и `docs/ARCHITECTURE.md` разделами о поверхностях, потоке, очередях и графе; проверить `tests/unit/test_development_doc.py`, `tests/unit/test_access_doc.py` и `tests/unit/test_event_log_doc.py`
 
 ## Workflow follow-up

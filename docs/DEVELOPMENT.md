@@ -279,12 +279,20 @@ uv run python scripts/fake_provider.py --port 8001 --api-key fake-key
 | `[delay:<секунды>]` | пауза перед ответом |
 | `[chunks:<n>]` | число фрагментов потока |
 | `[cached:<n>]` | кэшированные токены в usage |
-| `[office:<имя>]` | готовый сценарий офисного тулза: `task_create`, `handoff`, `handoff_analyst`, `handoff_developer`, `handoff_tester`, `ask_human`, `request_acceptance`, `artifact_create`, `open_surface` |
+| `[office:<имя>]` | готовый сценарий офисного тулза: `task_create`, `handoff`, `handoff_analyst`, `handoff_developer`, `handoff_tester`, `ask_human`, `request_acceptance`, `artifact_create`, `open_surface`, `open_surface_workflow`, `open_surface_artifact`, `open_surface_questions`, `open_surface_approvals` |
 | `[office:<имя> {json}]` | тот же сценарий с переопределением аргументов |
 | `fake-office-<сценарий>` | сценарий офисных тулзов по имени модели: ход шага задачи без меток в сообщении |
 
 Сценарии `handoff_analyst`, `handoff_developer` и `handoff_tester` рассчитаны на отправителя
 `team_lead`: payload соответствует контракту получателя.
+
+Сценарии `open_surface_*` открывают поверхности проекта: `open_surface` — доску,
+`open_surface_workflow` — граф воркфлоу задачи, `open_surface_artifact` — артефакт задачи,
+`open_surface_questions` и `open_surface_approvals` — очереди человека. Идентификаторы задачи и
+артефакта фиктивный провайдер не знает, поэтому они передаются переопределением в метке:
+`[office:open_surface_workflow {"params": {"task_id": "<идентификатор>"}}]`. Поле `params`
+переопределяется целиком, а очереди человека параметров не требуют. Неизвестная поверхность
+остаётся отказом тулза: `invalid_surface` без события потока.
 
 Сообщение шага задачи собирает офис, поэтому меток в нём нет. Ход без меток берёт сценарий по
 имени модели: `fake-office-handoff-analyst`, `fake-office-handoff-developer`,
@@ -302,8 +310,10 @@ Eval-набор проверяет инварианты рантайма на н
 истории и отсутствие ключей в событиях.
 
 Офисные сценарии набора идут по пути воркера: ассистент создаёт задачу и передаёт её роли
-через handoff, аналитик задаёт вопрос человеку и продолжает ход после ответа, тестировщик
-запрашивает приёмку, а подтверждение закрывает задачу и шаг.
+через handoff, ассистент открывает граф задачи по deep-link после планирования (планом здесь
+служит созданная задача: движка воркфлоу в наборе ещё нет) и очереди человека, аналитик задаёт
+вопрос человеку и продолжает ход после ответа, тестировщик запрашивает приёмку, а подтверждение
+закрывает задачу и шаг.
 
 ```bash
 make eval        # фиктивный провайдер поднимается внутри прогона
