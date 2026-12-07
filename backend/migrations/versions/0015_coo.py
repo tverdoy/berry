@@ -284,6 +284,9 @@ def upgrade() -> None:
     )
     # Задача помнит предложение улучшения, из которого создана: soft-ссылка без внешнего ключа.
     op.add_column("tasks", sa.Column("imp_id", sa.UUID(), nullable=True))
+    # Уведомление вида imp_proposed ссылается на предложение улучшения: тоже soft-ссылка,
+    # потому что слой офиса не импортирует слой COO (D17).
+    op.add_column("notifications", sa.Column("imp_id", sa.UUID(), nullable=True))
     # Вид уведомления imp_proposed входит в перечень значений CHECK notifications_kind (D17):
     # констрейнт пересоздаётся с новым списком, существующие уведомления сохраняются.
     op.drop_constraint(op.f("ck_notifications_notifications_kind"), "notifications", type_="check")
@@ -304,6 +307,7 @@ def downgrade() -> None:
         "notifications",
         _in_clause("kind", OLD_NOTIFICATION_KINDS),
     )
+    op.drop_column("notifications", "imp_id")
     op.drop_column("tasks", "imp_id")
     op.drop_index("uq_coo_findings_rule_subject", table_name="coo_findings")
     op.drop_index("ix_coo_findings_project_status", table_name="coo_findings")

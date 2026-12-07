@@ -262,7 +262,7 @@ async with session_scope() as session:
 | `approval.requested` | `entity_type` (`approval`), `entity_id`, `kind`, `workspace_id`, `project_id`, `session_id`, `turn_id`, `tool_call_id`, `tool_name`, `task_id`, `step_id`, `run_id`, `plan_version_id`, `status`, `expires_at` |
 | `approval.approved`, `approval.denied`, `approval.expired`, `approval.cancelled` | `entity_type`, `entity_id`, `kind`, `workspace_id`, `project_id`, `session_id`, `turn_id`, `tool_call_id`, `tool_name`, `task_id`, `step_id`, `run_id`, `plan_version_id`, `status`, `decided_by`, `comment_length` |
 | `artifact.created` | `entity_type` (`artifact`), `entity_id`, `workspace_id`, `task_id`, `step_id`, `kind`, `content_length` |
-| `notification.created` | `entity_type` (`notification`), `entity_id`, `workspace_id`, `user_id`, `kind`, `task_id`, `question_id`, `approval_id` |
+| `notification.created` | `entity_type` (`notification`), `entity_id`, `workspace_id`, `user_id`, `kind`, `task_id`, `question_id`, `approval_id`, `imp_id` |
 
 Тексты названия и описания задачи, комментария, вопроса, ответа, описание результата приёмки,
 значения payload handoff и содержимое артефактов в журнал не попадают: вместо них публикуются

@@ -50,6 +50,7 @@ class NotificationItem(BaseModel):
     id: uuid.UUID
     kind: str
     task_id: uuid.UUID | None
+    imp_id: uuid.UUID | None
     created_at: datetime
     read_at: datetime | None
 
@@ -79,6 +80,7 @@ def _item(notification: Notification) -> NotificationItem:
         id=notification.id,
         kind=notification.kind,
         task_id=notification.task_id,
+        imp_id=notification.imp_id,
         created_at=notification.created_at,
         read_at=notification.read_at,
     )

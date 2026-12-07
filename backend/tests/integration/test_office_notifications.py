@@ -63,6 +63,7 @@ EVENT_FIELDS = {
     "task_id",
     "question_id",
     "approval_id",
+    "imp_id",
 }
 
 

@@ -391,6 +391,9 @@ class Notification(Base):
     approval_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("approvals.id", ondelete="CASCADE"), nullable=True
     )
+    # Предложение улучшения, о котором сообщает уведомление вида imp_proposed (D17):
+    # soft-ссылка без внешнего ключа — слой офиса не импортирует слой COO.
+    imp_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

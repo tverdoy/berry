@@ -31,6 +31,7 @@ from app.core.errors import NotFoundError, ValidationError
 from app.events.publisher import publish
 from app.office.contracts import (
     NOTIFICATION_ACCEPTANCE_REQUESTED,
+    NOTIFICATION_IMP_PROPOSED,
     NOTIFICATION_KINDS,
     NOTIFICATION_QUESTION_ASKED,
     NOTIFICATION_TASK_BLOCKED,
@@ -45,6 +46,7 @@ from app.office.models import Notification
 ACTION_QUESTION_ANSWER = "question.answer"
 ACTION_APPROVAL_DECIDE = "approval.decide"
 ACTION_TASK_WRITE = "task.write"
+ACTION_IMP_TRIAGE = "imp.triage"
 
 # Вид уведомления -> право, которым должен обладать получатель (D10).
 KIND_ACTIONS: dict[str, str] = {
@@ -52,6 +54,7 @@ KIND_ACTIONS: dict[str, str] = {
     NOTIFICATION_ACCEPTANCE_REQUESTED: ACTION_APPROVAL_DECIDE,
     NOTIFICATION_TASK_BLOCKED: ACTION_TASK_WRITE,
     NOTIFICATION_TASK_DONE: ACTION_TASK_WRITE,
+    NOTIFICATION_IMP_PROPOSED: ACTION_IMP_TRIAGE,
 }
 
 # Верхняя граница выборки уведомлений за один запрос.
@@ -102,9 +105,10 @@ async def create_notifications(
     workspace_id: uuid.UUID,
     project_id: uuid.UUID,
     kind: str,
-    task_id: uuid.UUID,
+    task_id: uuid.UUID | None = None,
     question_id: uuid.UUID | None = None,
     approval_id: uuid.UUID | None = None,
+    imp_id: uuid.UUID | None = None,
     actor: Actor | None = None,
 ) -> list[Notification]:
     """Создаёт уведомление каждому участнику проекта с правом на действие.
@@ -123,6 +127,8 @@ async def create_notifications(
         raise ValidationError("Уведомление о вопросе требует вопрос")
     if kind == NOTIFICATION_ACCEPTANCE_REQUESTED and approval_id is None:
         raise ValidationError("Уведомление о приёмке требует подтверждение")
+    if kind == NOTIFICATION_IMP_PROPOSED and imp_id is None:
+        raise ValidationError("Уведомление о предложении улучшения требует предложение")
 
     resolver = get_recipient_resolver()
     if resolver is None:
@@ -147,6 +153,7 @@ async def create_notifications(
             task_id=task_id,
             question_id=question_id,
             approval_id=approval_id,
+            imp_id=imp_id,
         )
         session.add(notification)
         await session.flush()
@@ -158,9 +165,10 @@ async def create_notifications(
                 "workspace_id": str(workspace_id),
                 "user_id": str(user_id),
                 "kind": kind,
-                "task_id": str(task_id),
+                "task_id": str(task_id) if task_id is not None else None,
                 "question_id": str(question_id) if question_id is not None else None,
                 "approval_id": str(approval_id) if approval_id is not None else None,
+                "imp_id": str(imp_id) if imp_id is not None else None,
             },
             idempotency_key=f"notification:{notification.id}:created",
             workspace_id=workspace_id,
