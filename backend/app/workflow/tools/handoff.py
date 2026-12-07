@@ -5,6 +5,10 @@ handoff проверяет ребро по исходу и роли получа
 текущую попытку ноды и возвращает модели ключ следующей ноды. Шаг следующей ноды
 создаёт движок (D5).
 
+Роль получателя проверяется только у ноды `agent`: у нод без модели (`human_approval`,
+`gate`, `question`) роли нет, поэтому переход определяет ребро плана, а payload
+сохраняется как переданный объект. Так нода агента передаёт задачу на приёмку (D6).
+
 Вне прогона поведение Phase 4 не меняется: там handoff создаёт шаг задачи, и его
 реализация живёт в `app.office.tools.tasks` (D5).
 
@@ -52,8 +56,8 @@ class WorkflowHandoffTool:
         """Записывает исход и payload в попытку и возвращает ключ следующей ноды (D5).
 
         Ошибки возвращаются модели результатом с доменным кодом: `outcome_required`
-        без исхода, `handoff_not_in_plan` без ребра в плане,
-        `invalid_handoff_payload` и `handoff_not_allowed` по контракту получателя.
+        без исхода, `handoff_not_in_plan` без ребра в плане или при чужой роли ноды
+        агента, `invalid_handoff_payload` и `handoff_not_allowed` по контракту получателя.
         Код ошибки сохраняется в записи вызова тулза (D11).
         """
 
@@ -79,10 +83,10 @@ class WorkflowHandoffTool:
                     f"В плане нет ребра из ноды {attempt.node_key} по исходу {outcome}",
                 )
             next_node = definition.node(edge.to_key)
-            if not isinstance(next_node, AgentNode) or next_node.role != to_role:
+            if next_node is None:
                 return _failure(
                     ERROR_HANDOFF_NOT_IN_PLAN,
-                    "Ребро плана не ведёт в ноду с указанной ролью",
+                    f"В плане нет ноды {edge.to_key}",
                 )
             payload = arguments.get("payload") or {}
             if not isinstance(payload, dict):
@@ -90,24 +94,34 @@ class WorkflowHandoffTool:
                     ERROR_INVALID_HANDOFF_PAYLOAD,
                     "Payload handoff должен быть объектом",
                 )
-            contract = handoff_contract(attempt.role_key or "", to_role)
-            if contract is None:
-                return _failure(
-                    ERROR_HANDOFF_NOT_ALLOWED,
-                    f"Передача от роли {attempt.role_key} к роли {to_role} не разрешена",
-                )
-            try:
-                normalized = contract.validate(payload).model_dump()
-            except PydanticValidationError:
-                return _failure(
-                    ERROR_INVALID_HANDOFF_PAYLOAD,
-                    "Payload handoff не соответствует контракту получателя",
-                )
-            except (TypeError, ValueError):
-                return _failure(
-                    ERROR_INVALID_HANDOFF_PAYLOAD,
-                    "Payload handoff должен быть объектом с полями контракта",
-                )
+            if isinstance(next_node, AgentNode):
+                if next_node.role != to_role:
+                    return _failure(
+                        ERROR_HANDOFF_NOT_IN_PLAN,
+                        "Ребро плана не ведёт в ноду с указанной ролью",
+                    )
+                contract = handoff_contract(attempt.role_key or "", to_role)
+                if contract is None:
+                    return _failure(
+                        ERROR_HANDOFF_NOT_ALLOWED,
+                        f"Передача от роли {attempt.role_key} к роли {to_role} не разрешена",
+                    )
+                try:
+                    normalized = contract.validate(payload).model_dump()
+                except PydanticValidationError:
+                    return _failure(
+                        ERROR_INVALID_HANDOFF_PAYLOAD,
+                        "Payload handoff не соответствует контракту получателя",
+                    )
+                except (TypeError, ValueError):
+                    return _failure(
+                        ERROR_INVALID_HANDOFF_PAYLOAD,
+                        "Payload handoff должен быть объектом с полями контракта",
+                    )
+            else:
+                # У ноды без модели роли нет: переход определяет ребро плана, а payload
+                # сохраняется как переданный объект — его читает нода приёмки (D5, D6).
+                normalized = dict(payload)
             attempt.outcome = outcome
             attempt.output_payload = normalized
             await session.flush()

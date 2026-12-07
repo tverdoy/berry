@@ -111,6 +111,61 @@ async def test_handoff_in_run_records_outcome_and_payload(
     assert stored.output_payload["constraints"] == []
 
 
+async def test_handoff_to_node_without_model_is_allowed(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+) -> None:
+    """Ребро ведёт в ноду приёмки: handoff пишет исход и payload, роль не проверяется (D5)."""
+
+    task = await create_task(db_session, workspace_id=workspace_id, project_id=project_id)
+    version = await save_plan(db_session, workspace_id=workspace_id, task_id=task.id)
+    run = await start_run(db_session, workspace_id=workspace_id, task_id=task.id)
+    await db_session.commit()
+    definition = PlanDefinition.model_validate(version.definition)
+    node = definition.node("developer")
+    assert node is not None
+    attempt = await attempts.create_attempt(
+        db_session, run=run, node=node, input_payload={"goal": "Собрать спецификацию"}
+    )
+    await db_session.commit()
+    await engine.dispatch_attempt(db_session, run=run, attempt=attempt, node=node)
+    await db_session.commit()
+    session_id = attempt.session_id
+    turn_id = attempt.turn_id
+    assert session_id is not None
+    assert turn_id is not None
+    ctx = ToolRunContext(
+        workspace_id=workspace_id,
+        project_id=project_id,
+        session_id=session_id,
+        turn_id=turn_id,
+        tool_call_id=uuid.uuid4(),
+    )
+
+    result = await WorkflowHandoffTool().execute(
+        {
+            "to_role": "ceo",
+            "outcome": "success",
+            "payload": {"result": "Спецификация собрана"},
+        },
+        ctx,
+    )
+
+    assert result.is_error is False, result.content
+    answer = json.loads(result.content)
+    assert answer["next_node_key"] == "approve"
+    assert answer["outcome"] == OUTCOME_SUCCESS
+
+    attempt_id = attempt.id
+    db_session.expire_all()
+    stored = await attempts.get_attempt(db_session, attempt_id=attempt_id)
+    assert stored.outcome == OUTCOME_SUCCESS
+    # У ноды без модели контракта получателя нет: payload сохраняется как переданный объект.
+    assert stored.output_payload == {"result": "Спецификация собрана"}
+
+
 async def test_handoff_without_outcome_returns_outcome_required(
     db_session: AsyncSession,
     workspace_id: uuid.UUID,

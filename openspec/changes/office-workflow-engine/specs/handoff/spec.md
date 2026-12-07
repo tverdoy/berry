@@ -35,14 +35,18 @@ System MUST возвращать модели результат с ошибко
 ## ADDED Requirements
 
 ### Requirement: Handoff по плану
-System MUST проверять handoff в прогоне по плану: исход MUST быть `success`, `rework` или `failure`, ребро с этим условием из текущей ноды MUST вести в ноду `agent` с ролью `to_role`, а payload MUST проходить схему контракта получателя.
+System MUST проверять handoff в прогоне по плану: исход MUST быть `success`, `rework` или `failure`, а ребро с этим условием из текущей ноды MUST существовать; если ребро ведёт в ноду `agent`, `to_role` MUST совпадать с её ролью, а payload MUST проходить схему контракта получателя; если ребро ведёт в ноду без модели (`human_approval`, `gate`, `question`), роль получателя MUST NOT проверяться, а payload MUST сохраняться как переданный объект.
 
 #### Scenario: Ребро найдено
 - **WHEN** модель вызывает `handoff` с исходом `rework`, а ребро `rework` ведёт в ноду с ролью `developer`
 - **THEN** исход и payload записываются в попытку, а модель получает ключ ноды `developer`
 
+#### Scenario: Передача в ноду приёмки
+- **WHEN** модель вызывает `handoff` с исходом `success`, а ребро `success` ведёт в ноду `human_approval`
+- **THEN** исход и payload записываются в попытку, а модель получает ключ ноды `human_approval`
+
 #### Scenario: Ребра нет
-- **WHEN** ребра с таким условием или с такой ролью в плане нет
+- **WHEN** ребра с таким условием в плане нет или ребро ведёт в ноду `agent` с другой ролью
 - **THEN** модель получает ошибку `handoff_not_in_plan`, а исход не записывается
 
 #### Scenario: Исход не указан
