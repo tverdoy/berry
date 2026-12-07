@@ -20,6 +20,7 @@ from app.agent.models import (
     AgentSession,
     AgentTurn,
 )
+from app.office.contracts import TASK_IN_PROGRESS
 from app.office.models import Task
 from app.office.roles import ROLE_CEO, ROLE_TEAM_LEAD, get_role
 from app.tools.contracts import (
@@ -33,8 +34,9 @@ from app.tools.executor import ERROR_TOOL_DISABLED, ERROR_TOOL_NOT_FOUND, TurnTo
 from app.tools.models import ProjectToolPolicy
 from app.tools.registry import build_registry
 from app.tools.wiring import builtin_tools
-from app.workflow.contracts import VERSION_ACTIVE
-from app.workflow.models import WorkflowVersion
+from app.worker.models import Job
+from app.workflow.contracts import RUN_RUNNING, VERSION_ACTIVE, VERSION_PENDING_APPROVAL
+from app.workflow.models import WorkflowRun, WorkflowVersion
 from app.workflow.tools.plan import WorkflowPlanTool
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -327,3 +329,102 @@ async def test_disabled_tool_returns_tool_disabled(
     assert outcome.error_code == ERROR_TOOL_DISABLED
     db_session.expire_all()
     assert list((await db_session.execute(select(WorkflowVersion))).scalars().all()) == []
+
+
+async def test_first_version_starts_run(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+) -> None:
+    """Первая версия плана запускает прогон: событие, статус задачи и задача продвижения."""
+
+    task = await _task(db_session, workspace_id, project_id)
+    task_id = task.id
+    agent_session, turn = await _role_session(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        task_id=task_id,
+        role_key=ROLE_TEAM_LEAD,
+    )
+
+    result = await WorkflowPlanTool().execute(
+        {"plan": _plan()},
+        _context(
+            agent_session,
+            turn,
+            workspace_id=workspace_id,
+            project_id=project_id,
+        ),
+    )
+
+    assert result.is_error is False, result.content
+    payload = json.loads(result.content)
+    assert payload["run_id"] is not None
+
+    db_session.expire_all()
+    stored = list((await db_session.execute(select(WorkflowRun))).scalars().all())
+    assert len(stored) == 1
+    run = stored[0]
+    assert run.status == RUN_RUNNING
+    assert run.task_id == task_id
+    assert str(run.version_id) == payload["version_id"]
+    assert run.current_node_key == "analyst"
+
+    task_row = await db_session.get(Task, task_id)
+    assert task_row is not None
+    assert task_row.status == TASK_IN_PROGRESS
+
+    events = await read_events(db_session, event_type="workflow.run_started")
+    assert len(events) == 1
+    assert events[0].payload["run_id"] == str(run.id)
+    # Содержимое плана в событие прогона не попадает (D14).
+    assert "nodes" not in events[0].payload
+
+    jobs = list(
+        (await db_session.execute(select(Job).where(Job.type == "workflow.advance"))).scalars()
+    )
+    assert len(jobs) == 1
+    assert jobs[0].payload["run_id"] == str(run.id)
+
+
+async def test_second_version_during_run_does_not_start_second_run(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+) -> None:
+    """Версия во время прогона ждёт подтверждения и второй прогон не создаёт (D7)."""
+
+    task = await _task(db_session, workspace_id, project_id)
+    agent_session, turn = await _role_session(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        task_id=task.id,
+        role_key=ROLE_TEAM_LEAD,
+    )
+    context = _context(
+        agent_session,
+        turn,
+        workspace_id=workspace_id,
+        project_id=project_id,
+    )
+
+    first = await WorkflowPlanTool().execute({"plan": _plan()}, context)
+    assert first.is_error is False, first.content
+    second = await WorkflowPlanTool().execute(
+        {"plan": _plan(), "summary": "Добавлена нода проверки"},
+        context,
+    )
+
+    assert second.is_error is False, second.content
+    payload = json.loads(second.content)
+    assert payload["version"] == 2
+    assert payload["status"] == VERSION_PENDING_APPROVAL
+    assert payload["approval_id"] is not None
+    assert payload["run_id"] is None
+
+    db_session.expire_all()
+    assert len(list((await db_session.execute(select(WorkflowRun))).scalars().all())) == 1

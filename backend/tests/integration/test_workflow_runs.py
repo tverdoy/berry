@@ -37,6 +37,7 @@ from app.workflow.contracts import (
     RUN_FAILED,
     RUN_RUNNING,
     RUN_WAITING_HUMAN,
+    VERSION_ACTIVE,
 )
 from app.workflow.models import NodeAttempt, WorkflowRun, WorkflowVersion
 from sqlalchemy import select
@@ -158,6 +159,45 @@ async def test_run_started_and_second_run_rejected(
 
     with pytest.raises(ConflictError):
         await runs.create_run(db_session, workspace_id=workspace_id, task_id=task.id)
+
+
+async def test_start_run_for_version_starts_first_version_only(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+) -> None:
+    """Прогон запускает только первая версия плана: повторный вызов и поздние версии — нет."""
+
+    task = await _task(db_session, workspace_id, project_id)
+    version = await _version(db_session, workspace_id, task.id)
+
+    run = await runs.start_run_for_version(
+        db_session, workspace_id=workspace_id, task_id=task.id, version=version
+    )
+
+    assert run is not None
+    assert run.status == RUN_RUNNING
+    assert run.version_id == version.id
+
+    repeated = await runs.start_run_for_version(
+        db_session, workspace_id=workspace_id, task_id=task.id, version=version
+    )
+    assert repeated is None
+
+    await runs.fail_run(db_session, run=run, error_code=ERROR_NO_ROUTE)
+    second = await _version(db_session, workspace_id, task.id)
+
+    assert second.version == 2
+    assert second.status == VERSION_ACTIVE
+    later = await runs.start_run_for_version(
+        db_session, workspace_id=workspace_id, task_id=task.id, version=second
+    )
+    assert later is None
+
+    db_session.expire_all()
+    stored = list((await db_session.execute(select(WorkflowRun))).scalars().all())
+    assert len(stored) == 1
 
 
 async def test_run_without_plan_is_plan_not_found(

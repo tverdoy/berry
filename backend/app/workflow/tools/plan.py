@@ -5,9 +5,10 @@
 получает ошибку `invalid_plan` со списком проблем.
 
 Версия без активного прогона становится `active` сразу; версия во время прогона ждёт
-подтверждения человека (вид `plan_change`). Модель получает номер версии, её статус и
-ключ стартовой ноды: содержимое плана в результат не попадает, только идентификаторы
-и статус (D14).
+подтверждения человека (вид `plan_change`). Первая версия плана запускает прогон:
+движок создаёт первую попытку, когда шаг планирования завершён. Модель получает номер
+версии, её статус, ключ стартовой ноды и идентификатор прогона: содержимое плана в
+результат не попадает, только идентификаторы и статус (D14).
 
 Спека тулза живёт здесь: слой тулзов подключает её к каталогу (D1).
 """
@@ -36,6 +37,7 @@ from app.tools.contracts import (
 from app.workflow.catalog import plan_json_schema
 from app.workflow.contracts import ERROR_INVALID_PLAN
 from app.workflow.plans import InvalidPlanError, save_version
+from app.workflow.runs import start_run_for_version
 
 WORKFLOW_PLAN_TOOL_NAME = "workflow_plan"
 
@@ -83,8 +85,8 @@ class WorkflowPlanTool:
     async def execute(self, arguments: dict[str, Any], ctx: ToolRunContext) -> ToolResult:
         """Сохраняет версию плана и отдаёт модели её номер, статус и стартовую ноду.
 
-        Невалидный план возвращает модели ошибку `invalid_plan` со списком проблем:
-        версия при этом не создаётся.
+        Первая версия плана запускает прогон задачи. Невалидный план возвращает модели
+        ошибку `invalid_plan` со списком проблем: версия при этом не создаётся.
         """
 
         try:
@@ -107,6 +109,12 @@ class WorkflowPlanTool:
                     created_by_step_id=step_context.step.id if step_context.step else None,
                     summary=summary,
                 )
+                run = await start_run_for_version(
+                    session,
+                    workspace_id=ctx.workspace_id,
+                    task_id=task.id,
+                    version=version,
+                )
                 return tool_success(
                     {
                         "plan_id": str(version.plan_id),
@@ -115,6 +123,7 @@ class WorkflowPlanTool:
                         "status": version.status,
                         "start_node_key": str(version.definition.get("start", "")),
                         "approval_id": str(version.approval_id) if version.approval_id else None,
+                        "run_id": str(run.id) if run is not None else None,
                     }
                 )
         except InvalidPlanError as exc:

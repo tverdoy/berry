@@ -170,6 +170,34 @@ async def test_post_version_creates_version_and_get_returns_plan(
     assert payload["versions"][0]["version"] == 1
 
 
+async def test_first_version_starts_run(
+    client_factory: ClientFactory,
+    db_session: AsyncSession,
+    request_context: None,
+) -> None:
+    """Первая версия плана запускает прогон: он читается маршрутом прогона (workflow-runs)."""
+
+    team = await create_team(client_factory, roles=())
+    project_id = await _create_project(team)
+    task = await _task(db_session, team=team, project_id=project_id)
+
+    created = await team.owner.client.post(
+        f"/api/tasks/{task.id}/workflow/versions",
+        json={"definition": _plan()},
+        headers=csrf_headers(team.owner.csrf),
+    )
+    assert created.status_code == 201, created.text
+
+    response = await team.owner.client.get(f"/api/tasks/{task.id}/workflow/run")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["run"]["status"] == "running"
+    assert body["run"]["current_node_key"] == "analyst"
+    assert body["run"]["version_id"] == created.json()["id"]
+    assert body["attempts"] == []
+
+
 async def test_get_workflow_without_plan_is_not_found(
     client_factory: ClientFactory,
     db_session: AsyncSession,

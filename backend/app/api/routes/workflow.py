@@ -36,7 +36,13 @@ from app.workflow.attempts import list_attempts
 from app.workflow.budgets import change_budget
 from app.workflow.models import NodeAttempt, WorkflowRun, WorkflowVersion
 from app.workflow.plans import TaskPlan, get_plan, save_version
-from app.workflow.runs import get_run, restart_run, run_response, run_view
+from app.workflow.runs import (
+    get_run,
+    restart_run,
+    run_response,
+    run_view,
+    start_run_for_version,
+)
 
 router = APIRouter(route_class=TransactionalRoute, tags=["office"])
 
@@ -228,7 +234,8 @@ async def create_task_workflow_version_endpoint(
     """Сохраняет новую версию плана задачи.
 
     Невалидный план версии не создаёт: ответ — 400 с кодом `invalid_plan` и списком
-    проблем. Версия во время прогона ждёт подтверждения человека (D7).
+    проблем. Версия во время прогона ждёт подтверждения человека (D7). Первая версия
+    плана запускает прогон задачи (workflow-runs).
     """
 
     task = await _task_of(session, task_id=task_id)
@@ -247,6 +254,12 @@ async def create_task_workflow_version_endpoint(
         known_roles=frozenset(ROLES),
         created_by_user_id=actor.user_id,
         summary=payload.summary,
+    )
+    await start_run_for_version(
+        session,
+        workspace_id=task.workspace_id,
+        task_id=task.id,
+        version=version,
     )
     return _version_response(version)
 

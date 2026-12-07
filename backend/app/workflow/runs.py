@@ -155,6 +155,32 @@ async def create_run(
     return run
 
 
+async def start_run_for_version(
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    task_id: uuid.UUID,
+    version: WorkflowVersion,
+) -> WorkflowRun | None:
+    """Запускает прогон, когда первая версия плана задачи становится активной (D7, D10).
+
+    Первая версия плана запускает прогон сразу: он создаётся со статусом `running`,
+    публикует `workflow.run_started`, переводит задачу в `in_progress` и ставит задачу
+    продвижения. Поздние версии прогона не запускают: во время прогона версия ждёт
+    подтверждения человека, а остановленный прогон перезапускает участник.
+
+    Повторный вызов ничего не создаёт: активный прогон у задачи уже есть.
+    """
+
+    if version.version != 1 or version.status != VERSION_ACTIVE:
+        return None
+    if await active_run(session, task_id=task_id) is not None:
+        return None
+    return await create_run(
+        session, workspace_id=workspace_id, task_id=task_id, version_id=version.id
+    )
+
+
 async def get_run(
     session: AsyncSession, *, workspace_id: uuid.UUID, task_id: uuid.UUID
 ) -> WorkflowRun:
