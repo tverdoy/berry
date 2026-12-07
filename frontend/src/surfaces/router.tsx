@@ -4,6 +4,7 @@ import { Alert } from '../design/components';
 import { BoardSurface } from './board/BoardSurface';
 import { ProjectToolsPage } from './project-tools/ProjectToolsPage';
 import { matchSurfacePath } from './registry';
+import { SurfaceParamsContext } from './surface-params';
 import { SurfaceEmpty } from './surface-state';
 
 /**
@@ -49,7 +50,14 @@ export function SurfaceRouter() {
   // Значения параметров маршрута приходят из реестра: под сплат-маршрутом
   // `useParams` отдаёт только workspace и проект, поэтому идентификатор задачи,
   // артефакта или предложения берётся из совпадения с шаблоном реестра.
-  return <Component key={shellPath} params={match.params} />;
+  // Значения отдаются и свойством компонента, и контекстом поверхности:
+  // свойство читают поверхности с адресными параметрами, контекст — те,
+  // кому параметр нужен внутри вложенных компонентов.
+  return (
+    <SurfaceParamsContext.Provider value={match.params}>
+      <Component key={shellPath} params={match.params} />
+    </SurfaceParamsContext.Provider>
+  );
 }
 
 /**

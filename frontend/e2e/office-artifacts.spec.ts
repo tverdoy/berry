@@ -9,6 +9,7 @@ import {
   seedModelChain,
   signInOwner,
   toolScenario,
+  waitForIdleTurn,
 } from './helpers';
 
 const BASE_URL = process.env.BERRY_E2E_BASE_URL ?? 'http://localhost:5173';
@@ -80,6 +81,8 @@ async function sendScenario(
   sessionId: string,
   calls: Array<{ name: string; arguments: Record<string, unknown> }>,
 ): Promise<void> {
+  // Ход шага должен закончиться: активный ход отклоняет сообщение с кодом turn_active.
+  await waitForIdleTurn(api, workspaceId, projectId, sessionId);
   const response = await api.post(
     `/api/workspaces/${workspaceId}/projects/${projectId}/agent-sessions/${sessionId}/messages`,
     { headers: { 'X-CSRF-Token': csrf }, data: { content: toolScenario(calls) } },
@@ -241,9 +244,15 @@ test('артефакт: diff разбирается построчно', async (
         arguments: {
           kind: 'diff',
           title,
-          content: ['--- a/file.txt', '+++ b/file.txt', '@@ -1 +1,2 @@', ' было', '+ стало'].join(
-            '\n',
-          ),
+          // Заголовки файла — служебные строки, а правки помечены знаком.
+          content: [
+            '--- a/file.txt',
+            '+++ b/file.txt',
+            '@@ -1,2 +1,2 @@',
+            ' было',
+            '- удалено',
+            '+ стало',
+          ].join('\n'),
         },
       },
     ]);

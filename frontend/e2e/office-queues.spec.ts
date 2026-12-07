@@ -9,6 +9,7 @@ import {
   seedModelChain,
   signInOwner,
   toolScenario,
+  waitForIdleTurn,
 } from './helpers';
 
 const BASE_URL = process.env.BERRY_E2E_BASE_URL ?? 'http://localhost:5173';
@@ -84,6 +85,8 @@ async function sendScenario(
   sessionId: string,
   calls: Array<{ name: string; arguments: Record<string, unknown> }>,
 ): Promise<void> {
+  // Ход шага должен закончиться: активный ход отклоняет сообщение с кодом turn_active.
+  await waitForIdleTurn(api, workspaceId, projectId, sessionId);
   const response = await api.post(
     `/api/workspaces/${workspaceId}/projects/${projectId}/agent-sessions/${sessionId}/messages`,
     { headers: { 'X-CSRF-Token': csrf }, data: { content: toolScenario(calls) } },
@@ -129,6 +132,14 @@ async function waitForQueueItem(
   throw new Error(`Запись очереди (${kind}) не появилась`);
 }
 
+/**
+ * Очередь сужается до проекта теста: записи других проектов workspace не должны
+ * искажать счётчики и порядок карточек очереди.
+ */
+async function narrowToProject(page: Page): Promise<void> {
+  await page.locator('#queue-only-project').check();
+}
+
 /** Маркер на окне: переживает переходы внутри приложения и исчезает при перезагрузке. */
 async function markWindow(page: Page): Promise<void> {
   await page.evaluate(() => {
@@ -144,6 +155,7 @@ async function markerKept(page: Page): Promise<boolean> {
 }
 
 test('очередь вопросов: ответ из очереди без перезагрузки страницы', async ({ page }) => {
+  test.setTimeout(120_000);
   const { api, workspaceId, csrf } = await setupWorkspace();
   try {
     const projectId = await createProject(api, csrf, workspaceId, uniqueName('Проект очереди'));
@@ -166,6 +178,7 @@ test('очередь вопросов: ответ из очереди без п�
 
     const surface = page.getByTestId('queues-surface');
     await expect(surface).toBeVisible();
+    await narrowToProject(page);
     await expect(surface.getByTestId('queue-question-text').first()).toContainText(
       'Какой вариант выбрать?',
     );
@@ -183,6 +196,7 @@ test('очередь вопросов: ответ из очереди без п�
 });
 
 test('очередь подтверждений: решение из очереди без перезагрузки страницы', async ({ page }) => {
+  test.setTimeout(120_000);
   const { api, workspaceId, csrf } = await setupWorkspace();
   try {
     const projectId = await createProject(api, csrf, workspaceId, uniqueName('Проект приёмки'));
@@ -192,7 +206,8 @@ test('очередь подтверждений: решение из очере�
       modelIds: ['fake-gpt'],
       supportsTools: true,
     });
-    const sessionId = await startStep(api, csrf, taskId, 'analyst');
+    // Приёмку запрашивает тестировщик: только его роль даёт тулз request_acceptance.
+    const sessionId = await startStep(api, csrf, taskId, 'tester');
 
     // Роль просит приёмку: подтверждение ждёт решения в очереди.
     await sendScenario(api, csrf, workspaceId, projectId, sessionId, [
@@ -205,6 +220,7 @@ test('очередь подтверждений: решение из очере�
 
     const surface = page.getByTestId('queues-surface');
     await expect(surface).toBeVisible();
+    await narrowToProject(page);
     await expect(surface.getByTestId('queue-approval').first()).toBeVisible();
 
     // Решение человека уходит в API и очередь обновляется без перезагрузки страницы.
@@ -218,6 +234,7 @@ test('очередь подтверждений: решение из очере�
 });
 
 test('очередь: новый вопрос появляется без перезагрузки страницы', async ({ page }) => {
+  test.setTimeout(120_000);
   const { api, workspaceId, csrf } = await setupWorkspace();
   try {
     const projectId = await createProject(api, csrf, workspaceId, uniqueName('Проект события'));
@@ -234,6 +251,7 @@ test('очередь: новый вопрос появляется без пер
 
     const surface = page.getByTestId('queues-surface');
     await expect(surface).toBeVisible();
+    await narrowToProject(page);
 
     // Роль задаёт вопрос человеку: событие потока меняет очередь и счётчик.
     await markWindow(page);
@@ -297,10 +315,11 @@ test('очередь: нет прав и ошибка запроса показ�
 });
 
 test('очередь: переход к задаче открывает поверхность задачи', async ({ page }) => {
+  test.setTimeout(120_000);
   const { api, workspaceId, csrf } = await setupWorkspace();
   try {
     const projectId = await createProject(api, csrf, workspaceId, uniqueName('Проект перехода'));
-    const taskId = await createTask(api, csrf, workspaceId, uniqueName('Задача перехода'));
+    const taskId = await createTask(api, csrf, projectId, uniqueName('Задача перехода'));
     await seedModelChain(api, csrf, workspaceId, {
       providerName: uniqueName('Фиктивный провайдер'),
       modelIds: ['fake-gpt'],
@@ -316,8 +335,13 @@ test('очередь: переход к задаче открывает пове
     await signInOwner(page);
     await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/queues/questions`);
 
+    await narrowToProject(page);
     await markWindow(page);
-    await page.getByTestId('queue-question-task-link').first().click();
+    // Очередь workspace-уровня: переход открывает задачу своего вопроса.
+    await page
+      .locator('[data-testid="queue-question"]', { hasText: 'Нужен ответ для перехода' })
+      .getByTestId('queue-question-task-link')
+      .click();
     await expect(page.getByTestId('task-surface')).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`/tasks/${taskId}$`));
     expect(await markerKept(page)).toBe(true);

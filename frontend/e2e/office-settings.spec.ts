@@ -174,7 +174,8 @@ test('настройки: назначение роли сохраняется �
     await expect(editor.getByTestId('chain-item').first()).toContainText('fake-gpt');
 
     // Участник без права provider.manage не меняет назначение.
-    const member = await seedUserWithRole(browser, 'member', uniqueName('Участник'));
+    // Имя пользователя: латиница, цифры, точка, дефис и подчёркивание.
+    const member = await seedUserWithRole(browser, 'member', uniqueName('uchastnik'));
     try {
       await member.page.goto(settingsUrl(workspaceId, projectId, 'roles'));
       const memberRoles = member.page.getByTestId('settings-roles');

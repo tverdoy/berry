@@ -37,6 +37,7 @@ import { useTaskArtifacts } from './use-task-artifacts';
 import { useTaskCard } from './use-task-card';
 import { useTaskStream } from './use-task-stream';
 import { useTaskWorkflowPlan, useTaskWorkflowRun } from './use-task-workflow';
+import { useSurfaceParams } from '../surface-params';
 import './task.css';
 
 /**
@@ -52,11 +53,13 @@ import './task.css';
  */
 export function TaskSurface({ params: routeParams }: SurfaceComponentProps) {
   const params = useParams<{ workspaceId: string; projectId: string; taskId: string }>();
+  const surfaceParams = useSurfaceParams();
   const workspaceId = params.workspaceId ?? '';
   const projectId = params.projectId ?? '';
   // Идентификатор задачи приходит из реестра поверхностей: под сплат-маршрутом
-  // `useParams` отдаёт только workspace и проект.
-  const taskId = routeParams.taskId ?? params.taskId ?? '';
+  // `useParams` отдаёт только workspace и проект. Значение берётся из свойства
+  // компонента, а при его отсутствии — из контекста поверхности.
+  const taskId = routeParams.taskId ?? surfaceParams.taskId ?? params.taskId ?? '';
   const role = useWorkspaceRole(workspaceId);
 
   const canRead = canReadTasks(role);
