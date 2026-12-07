@@ -134,10 +134,13 @@
 - Чеклист `docs/SECURITY.md` пополнен пунктами 61–85; ревью безопасности Phase 4 закрыто.
 - Проверки: ruff, mypy (`app tests` с `--platform linux`), eslint, prettier и tsc чистые;
   `alembic check` без новых операций; `openspec validate office-core --strict` и
-  `openspec validate --specs --strict` проходят (12 спек); офисные e2e проходят на чистой
+  `openspec validate --specs --strict` проходят; офисные e2e проходят на чистой
   установке. Полный прогон: unit — 655 passed и 33 skipped, integration — 608 passed,
   5 failed и 4 skipped, eval — 16 из 17. Все падения — POSIX-only проверки Phase 3 на
   Windows, расхождений Phase 4 в проверках нет (см. «Известные ограничения»).
+- Change заархивирован как `2026-12-07-office-core`: 15 дельта-спек слиты в основные
+  (63 добавленных и 10 изменённых требований, 9 новых capability);
+  `openspec validate --specs --strict` проходит (21 спека).
 
 ## В работе
 
