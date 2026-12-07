@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent.models import AgentSession, AgentTurn
@@ -28,7 +29,7 @@ from app.core.config import Settings, get_settings
 from app.core.db import get_session_factory
 from app.core.logging import get_logger
 from app.office.contracts import RoleContext
-from app.office.roles import ROLE_CEO, get_role
+from app.office.roles import OFFICE_TOOL_REQUEST_ACCEPTANCE, ROLE_CEO, get_role
 from app.office.runner import turn_system_prompt
 from app.office.tools.artifacts import ArtifactCreateTool, ArtifactListTool
 from app.office.tools.ask_human import AskHumanTool
@@ -70,6 +71,9 @@ from app.tools.registry import TurnToolRegistry, build_registry
 from app.tools.sandbox.driver import DockerSandboxDriver
 from app.tools.sandbox.git import HostGitService
 from app.tools.sandbox.manager import SandboxManagerImpl
+from app.workflow.contracts import ATTEMPT_ACTIVE_STATUSES
+from app.workflow.models import NodeAttempt
+from app.workflow.tools.plan import WorkflowPlanTool
 
 log = get_logger(__name__)
 
@@ -111,6 +115,8 @@ def builtin_tools() -> dict[str, BuiltinTool]:
         ArtifactCreateTool(),
         ArtifactListTool(),
         OpenSurfaceTool(),
+        # Тулз планирования движка: он доступен только роли с правом планирования (D2, D6).
+        WorkflowPlanTool(),
     )
     return {tool.name: tool for tool in tools}
 
@@ -134,6 +140,28 @@ def _turn_role(agent_session: AgentSession) -> RoleContext | None:
         log.warning("wiring.role_unknown", role_key=agent_session.role_key)
         return None
     return definition.to_context()
+
+
+async def _step_in_workflow_run(session: AsyncSession, *, step_id: uuid.UUID | None) -> bool:
+    """Шаг принадлежит активной попытке прогона: в прогоне приёмка идёт через ноду (D6).
+
+    Признак — попытка прогона со ссылкой на шаг и активным статусом: прогоны ведёт
+    движок, а слой тулзов только спрашивает его о шаге сессии (D1).
+    """
+
+    if step_id is None:
+        return False
+    attempt_id = (
+        await session.execute(
+            select(NodeAttempt.id)
+            .where(
+                NodeAttempt.step_id == step_id,
+                NodeAttempt.status.in_(ATTEMPT_ACTIVE_STATUSES),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    return attempt_id is not None
 
 
 class _TurnSandbox:
@@ -411,6 +439,7 @@ async def build_turn_wiring(
         # Роль сессии задаёт реестр хода, а промпт с контекстом шага собирает офис (D2, D4).
         role = _turn_role(agent_session)
         system_prompt = await turn_system_prompt(session, agent_session=agent_session)
+        in_workflow_run = await _step_in_workflow_run(session, step_id=agent_session.step_id)
 
     host_git = (
         git
@@ -472,6 +501,10 @@ async def build_turn_wiring(
             mcp=turn_mcp,
             role=role,
         )
+        if in_workflow_run:
+            # В прогоне приёмка приходит через ноду human_approval: тулз скрыт из реестра,
+            # и его вызов даёт модели tool_not_found (D6).
+            registry = registry.scope(exclude=(OFFICE_TOOL_REQUEST_ACCEPTANCE,))
     return TurnWiring(
         session_id=session_id,
         turn_id=turn_id,

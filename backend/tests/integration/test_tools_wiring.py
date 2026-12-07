@@ -22,15 +22,16 @@ from app.core.config import Settings
 from app.core.db import session_scope
 from app.identity.models import Workspace
 from app.office.approvals import DECISION_APPROVE, decide_approval
+from app.office.contracts import STEP_RUNNING
 from app.office.events import (
     APPROVAL_APPROVED as EVENT_APPROVAL_APPROVED,
 )
 from app.office.events import (
     APPROVAL_REQUESTED as EVENT_APPROVAL_REQUESTED,
 )
-from app.office.models import Approval, Task
+from app.office.models import Approval, Task, TaskStep
 from app.office.prompts import TASK_HEADING
-from app.office.roles import ROLE_CEO, ROLE_DEVELOPER, get_role
+from app.office.roles import ROLE_CEO, ROLE_DEVELOPER, ROLE_TESTER, get_role
 from app.tools.contracts import (
     SANDBOX_STOPPED,
     TOOL_CALL_FAILED,
@@ -41,7 +42,9 @@ from app.tools.contracts import (
     ExecResult,
     SandboxProcess,
     SandboxSpec,
+    ToolCallRequest,
     ToolRunContext,
+    TurnToolScope,
 )
 from app.tools.events import (
     SANDBOX_RUN_STARTED,
@@ -49,6 +52,7 @@ from app.tools.events import (
     SUBAGENT_COMPLETED,
     SUBAGENT_STARTED,
 )
+from app.tools.executor import TurnToolExecutor
 from app.tools.models import (
     AgentToolCall,
     ProjectRepository,
@@ -57,6 +61,8 @@ from app.tools.models import (
 )
 from app.tools.sandbox.git import HostGitService
 from app.tools.wiring import REASON_TURN_FINISHED, build_turn_wiring, turn_wiring
+from app.workflow.contracts import ATTEMPT_RUNNING, RUN_RUNNING, VERSION_ACTIVE
+from app.workflow.models import NodeAttempt, WorkflowPlan, WorkflowRun, WorkflowVersion
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -713,4 +719,175 @@ async def test_main_session_reports_tool_not_found_outside_assistant_set(
     calls = await _tool_calls(db_session, setup.session_id)
     assert [(call.name, call.status, call.error_code) for call in calls] == [
         ("shell_exec", TOOL_CALL_FAILED, "tool_not_found")
+    ]
+
+
+async def _prepare_role_turn_in_run(
+    db_session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    role_key: str = ROLE_TESTER,
+) -> tuple[AgentSession, AgentTurn]:
+    """Шаг задачи внутри прогона: сессия роли со ссылкой на попытку ноды (D6, D8).
+
+    Прогон и попытка создаются напрямую: их ведёт движок, а сборка хода только спрашивает
+    о шаге сессии (D1).
+    """
+
+    task = Task(
+        workspace_id=workspace_id,
+        project_id=project_id,
+        title="Задача прогона",
+        description="Описание задачи",
+    )
+    db_session.add(task)
+    await db_session.flush()
+    step = TaskStep(task_id=task.id, seq=1, role_key=role_key, status=STEP_RUNNING)
+    db_session.add(step)
+    await db_session.flush()
+    plan = WorkflowPlan(workspace_id=workspace_id, project_id=project_id, task_id=task.id)
+    db_session.add(plan)
+    await db_session.flush()
+    version = WorkflowVersion(
+        plan_id=plan.id,
+        version=1,
+        status=VERSION_ACTIVE,
+        definition={},
+    )
+    db_session.add(version)
+    await db_session.flush()
+    run = WorkflowRun(
+        workspace_id=workspace_id,
+        project_id=project_id,
+        task_id=task.id,
+        plan_id=plan.id,
+        version_id=version.id,
+        status=RUN_RUNNING,
+        limits={},
+    )
+    db_session.add(run)
+    await db_session.flush()
+    attempt = NodeAttempt(
+        run_id=run.id,
+        task_id=task.id,
+        step_id=step.id,
+        node_key="check",
+        node_type="agent",
+        role_key=role_key,
+        attempt=1,
+        status=ATTEMPT_RUNNING,
+    )
+    db_session.add(attempt)
+    await db_session.flush()
+    role_session = await create_role_session(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        role_key=role_key,
+        task_id=task.id,
+        step_id=step.id,
+    )
+    sent = await send_message(db_session, agent_session=role_session, content="Начни задачу")
+    await db_session.commit()
+    return role_session, sent.turn
+
+
+async def test_wiring_hides_request_acceptance_inside_run(
+    db_session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    tmp_path: Path,
+    request_context: None,
+) -> None:
+    """В прогоне request_acceptance скрыт из реестра: приёмка идёт через ноду (D6)."""
+
+    setup = await prepare_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        models=[ModelSpec(base_url=FIRST_URL, supports_tools=True)],
+    )
+    assert setup.turn_id
+    _role_session, turn = await _prepare_role_turn_in_run(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+    )
+
+    wiring = await build_turn_wiring(
+        turn_id=turn.id,
+        session_factory=session_factory,
+        driver=FakeDriver(),
+        settings=Settings(sandbox_root=str(tmp_path / "sandbox")),
+    )
+    assert wiring is not None
+    role = get_role(ROLE_TESTER)
+    assert role is not None
+
+    assert wiring.registry.get("request_acceptance") is None
+    assert "request_acceptance" not in {item.name for item in wiring.registry.definitions()}
+    # Остальные тулзы роли в прогоне остаются: скрывается только приёмка (D6).
+    assert wiring.registry.get("fs_read") is not None
+    assert set(wiring.registry.names()) == set(role.tool_names) - {"request_acceptance"}
+
+    await wiring.aclose()
+
+
+async def test_request_acceptance_inside_run_reports_tool_not_found(
+    db_session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    tmp_path: Path,
+    request_context: None,
+) -> None:
+    """Вызов скрытого в прогоне тулза даёт модели отказ с кодом tool_not_found (D6)."""
+
+    setup = await prepare_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        models=[ModelSpec(base_url=FIRST_URL, supports_tools=True)],
+    )
+    assert setup.turn_id
+    role_session, turn = await _prepare_role_turn_in_run(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+    )
+
+    wiring = await build_turn_wiring(
+        turn_id=turn.id,
+        session_factory=session_factory,
+        driver=FakeDriver(),
+        settings=Settings(sandbox_root=str(tmp_path / "sandbox")),
+    )
+    assert wiring is not None
+    executor = TurnToolExecutor(
+        scope=TurnToolScope(
+            workspace_id=workspace_id,
+            project_id=project_id,
+            session_id=role_session.id,
+            turn_id=turn.id,
+            registry=wiring.registry,
+        )
+    )
+    outcome = await executor.execute(
+        ToolCallRequest(
+            name="request_acceptance",
+            arguments={"summary": "Проверка готова"},
+            iteration=1,
+            position=1,
+            call_id="call_1",
+        )
+    )
+    await executor.aclose()
+    await wiring.aclose()
+
+    assert outcome.error_code == "tool_not_found"
+    calls = await _tool_calls(db_session, role_session.id)
+    assert [(call.name, call.status, call.error_code) for call in calls] == [
+        ("request_acceptance", TOOL_CALL_FAILED, "tool_not_found")
     ]

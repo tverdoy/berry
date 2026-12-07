@@ -64,6 +64,8 @@ APPROVAL_FIELDS = {
     "project_id",
     "session_id",
     "turn_id",
+    "run_id",
+    "plan_version_id",
     "tool_call_id",
     "arguments",
 }

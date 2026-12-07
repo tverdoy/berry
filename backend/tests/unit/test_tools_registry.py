@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from typing import Any, cast
 
 from app.office.contracts import RoleContext
-from app.office.roles import ROLE_CEO, ROLE_DEVELOPER, get_role
+from app.office.roles import ROLE_ANALYST, ROLE_CEO, ROLE_DEVELOPER, ROLE_TEAM_LEAD, get_role
 from app.tools.contracts import (
     TOOL_KIND_MCP,
     TOOL_MODE_APPROVAL_REQUIRED,
@@ -323,6 +323,26 @@ async def test_mcp_tools_are_present_for_role_with_mcp_access() -> None:
 
     assert "mcp__echo__echo" in _names(registry)
     assert mcp.discovered == 1
+
+
+async def test_team_lead_registry_contains_planning_tool() -> None:
+    """Набор роли team_lead содержит тулз планирования (D6)."""
+
+    registry = await build_registry(_session(), project_id=PROJECT_ID, role=_role(ROLE_TEAM_LEAD))
+
+    assert "workflow_plan" in _names(registry)
+    binding = registry.get("workflow_plan")
+    assert binding is not None
+    assert binding.builtin is None
+
+
+async def test_planning_tool_is_absent_for_role_without_it() -> None:
+    """Роль без права планирования не получает тулз: вызов даст tool_not_found (D6)."""
+
+    registry = await build_registry(_session(), project_id=PROJECT_ID, role=_role(ROLE_ANALYST))
+
+    assert registry.get("workflow_plan") is None
+    assert "workflow_plan" not in _names(registry)
 
 
 async def test_subagent_scope_of_role_registry_is_role_set_without_spawn() -> None:
