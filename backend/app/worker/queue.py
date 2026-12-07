@@ -48,6 +48,10 @@ PERIODIC_JOBS: dict[str, int] = {
     "agent.cleanup_stream": 3600,
     "sandbox.cleanup": 3600,
     "office.recover": 60,
+    # Анализ COO: тип задачи из `app.coo.analysis.ANALYSIS_JOB` (D11). Интервал задаёт
+    # настройка `BERRY_COO_ANALYSIS_INTERVAL_SECONDS`; здесь значение по умолчанию, а
+    # рабочее берётся из настроек в `periodic_intervals`.
+    "coo.analyze": 900,
 }
 
 _handlers: dict[str, JobHandler] = {}
@@ -61,6 +65,19 @@ def register_handler(job_type: str, handler: JobHandler) -> None:
 
 def get_handler(job_type: str) -> JobHandler | None:
     return _handlers.get(job_type)
+
+
+def periodic_intervals() -> dict[str, int]:
+    """Интервалы периодических задач; интервал анализа COO берётся из настроек (D11).
+
+    Значения `PERIODIC_JOBS` — умолчания. Интервал анализа COO настраивается
+    переменной `BERRY_COO_ANALYSIS_INTERVAL_SECONDS`, поэтому он читается здесь, а не
+    при импорте модуля: настройки читаются при первом обращении к ним.
+    """
+
+    intervals = dict(PERIODIC_JOBS)
+    intervals["coo.analyze"] = get_settings().coo_analysis_interval_seconds
+    return intervals
 
 
 def _now() -> datetime:
@@ -264,7 +281,7 @@ async def ensure_periodic_jobs(session: AsyncSession) -> None:
     """Ставит периодические задачи, если с последнего запуска прошёл интервал."""
 
     now = _now()
-    for job_type, interval in PERIODIC_JOBS.items():
+    for job_type, interval in periodic_intervals().items():
         latest = (
             await session.execute(
                 select(Job).where(Job.type == job_type).order_by(Job.created_at.desc()).limit(1)

@@ -12,6 +12,7 @@ from app.agent.models import TURN_RUNNING, AgentSession, AgentTurn
 from app.agent.runtime import execute_turn
 from app.agent.stream import CLEANUP_STREAM_JOB, purge_expired
 from app.agent.turns import RUN_TURN_JOB
+from app.coo.analysis import ANALYSIS_JOB, analyze_projects
 from app.coo.projection import coo_metrics_projection
 from app.core.config import get_settings
 from app.core.logging import get_logger
@@ -217,6 +218,23 @@ async def office_recover_handler(session: AsyncSession, _: Job) -> None:
     log.info("office.recover_job", recovered=recovered)
 
 
+async def coo_analyze_handler(session: AsyncSession, _: Job) -> None:
+    """Периодический анализ COO по проектам с работой в окне (D11).
+
+    Задача периодическая (раз в `BERRY_COO_ANALYSIS_INTERVAL_SECONDS`): COO работает сам,
+    без запроса человека. Транзакцию коммитит обработчик: состояние анализов, находки и
+    события журнала публикуются вместе.
+    """
+
+    outcomes = await analyze_projects(session)
+    await session.commit()
+    log.info(
+        "coo.analyze_job",
+        analyses=len(outcomes),
+        findings=sum(len(outcome.findings) for outcome in outcomes),
+    )
+
+
 register_handler("noop", noop_handler)
 register_handler(RUN_TURN_JOB, run_turn_handler)
 register_handler(CLEANUP_STREAM_JOB, cleanup_stream_handler)
@@ -225,3 +243,4 @@ register_handler("projection.rebuild", projection_rebuild_handler)
 register_handler("event_log.apply_retention", retention_handler)
 register_handler("sandbox.cleanup", sandbox_cleanup_handler)
 register_handler(RECOVER_JOB, office_recover_handler)
+register_handler(ANALYSIS_JOB, coo_analyze_handler)

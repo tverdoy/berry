@@ -18,6 +18,10 @@ from app.agent.models import (
     AgentTurn,
 )
 from app.agent.turns import RUN_TURN_JOB, complete_turn, mark_running
+from app.coo.analysis import ANALYSIS_JOB
+from app.coo.contracts import ANALYSIS_SUCCEEDED, TRIGGER_PERIODIC
+from app.coo.models import CooAnalysis
+from app.core.config import get_settings
 from app.core.db import session_scope
 from app.events.models import Event
 from app.events.projections import catch_up, rebuild, workspace_activity_projection
@@ -30,6 +34,7 @@ from app.office.contracts import (
     STEP_SUCCEEDED,
     TASK_BLOCKED,
     TASK_IN_PROGRESS,
+    TASK_NEW,
 )
 from app.office.events import (
     TASK_STEP_FINISHED as EVENT_TASK_STEP_FINISHED,
@@ -54,6 +59,7 @@ from app.worker.queue import (
     claim,
     enqueue,
     get_handler,
+    periodic_intervals,
     process_next,
 )
 from sqlalchemy import func, select, update
@@ -429,6 +435,89 @@ def test_office_recover_is_periodic_and_registered() -> None:
 
     assert PERIODIC_JOBS[RECOVER_JOB] == RECOVER_INTERVAL_SECONDS
     assert get_handler(RECOVER_JOB) is not None
+
+
+def test_coo_analyze_is_periodic_and_registered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Задача `coo.analyze` ставится с интервалом из настройки и имеет обработчик (D11)."""
+
+    settings = get_settings()
+    assert ANALYSIS_JOB in PERIODIC_JOBS
+    assert periodic_intervals()[ANALYSIS_JOB] == settings.coo_analysis_interval_seconds
+    assert get_handler(ANALYSIS_JOB) is not None
+
+    # Интервал задаёт настройка: её значение меняет период запуска.
+    changed = settings.model_copy(update={"coo_analysis_interval_seconds": 60})
+    monkeypatch.setattr("app.worker.queue.get_settings", lambda: changed)
+    assert periodic_intervals()[ANALYSIS_JOB] == 60
+
+
+async def test_worker_runs_coo_analysis_for_project_with_work(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+) -> None:
+    """Периодическая задача `coo.analyze` анализирует проект с работой в окне (D11)."""
+
+    db_session.add(
+        Task(
+            workspace_id=workspace_id,
+            project_id=project_id,
+            title="Задача офиса",
+            status=TASK_NEW,
+        )
+    )
+    await db_session.commit()
+
+    await enqueue(db_session, type=ANALYSIS_JOB, max_attempts=1)
+    await db_session.commit()
+
+    assert await process_next("worker-coo") is True
+
+    analyses = (
+        (await db_session.execute(select(CooAnalysis).where(CooAnalysis.project_id == project_id)))
+        .scalars()
+        .all()
+    )
+    assert len(analyses) == 1
+    assert analyses[0].status == ANALYSIS_SUCCEEDED
+    assert analyses[0].trigger == TRIGGER_PERIODIC
+    assert analyses[0].findings_count == 0
+
+
+async def test_worker_coo_analysis_is_idempotent(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+) -> None:
+    """Повторный запуск периодической задачи не создаёт второй анализ (D11)."""
+
+    db_session.add(
+        Task(
+            workspace_id=workspace_id,
+            project_id=project_id,
+            title="Задача офиса",
+            status=TASK_NEW,
+        )
+    )
+    await db_session.commit()
+
+    await enqueue(db_session, type=ANALYSIS_JOB, max_attempts=1)
+    await db_session.commit()
+    assert await process_next("worker-coo-first") is True
+
+    await enqueue(db_session, type=ANALYSIS_JOB, max_attempts=1)
+    await db_session.commit()
+    assert await process_next("worker-coo-second") is True
+
+    analyses = (
+        (await db_session.execute(select(CooAnalysis).where(CooAnalysis.project_id == project_id)))
+        .scalars()
+        .all()
+    )
+    assert len(analyses) == 1
+    assert len(await read_events(db_session, event_type="coo.analysis_finished")) == 1
 
 
 def test_turn_executor_lost_code_matches_agent_runtime() -> None:
