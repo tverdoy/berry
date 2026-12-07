@@ -24,6 +24,20 @@ import { TextEncoder } from 'node:util';
 
 import { parseDiff } from '../src/surfaces/artifacts/diff.ts';
 import { createSurfaceStreamClient } from '../src/surfaces/stream-client.ts';
+import {
+    buildMetricBlocks,
+    normalizeCooFindings,
+    normalizeCooMetrics,
+} from '../src/surfaces/coo/coo-model.ts';
+import {
+    canConvertImprovement,
+    canDecideImprovement,
+    evidenceRows,
+    improvementPath,
+    normalizeImprovementCard,
+    normalizeImprovementList,
+    notificationPath,
+} from '../src/surfaces/improvements/improvements-model.ts';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -502,6 +516,420 @@ export function runDiffChecks() {
 }
 
 /**
+ * Ответ маршрута метрик COO: окно, свежесть проекции и ряды по разрезам (D4, D6).
+ */
+export const METRICS_RESPONSE = {
+    project_id: 'pr-1',
+    window_start: '2026-12-01T00:00:00Z',
+    window_end: '2026-12-07T00:00:00Z',
+    consistency: 'eventual',
+    lag_events: 12,
+    base_seq: 4200,
+    series: [
+        {
+            metric_key: 'cycle_time',
+            dimension: 'developer',
+            count: 8,
+            sum_value: 160,
+            mean: 20,
+            p50: 18,
+            p90: 30,
+            histogram: null,
+        },
+        {
+            metric_key: 'cycle_time',
+            dimension: 'analyst',
+            count: 5,
+            sum_value: 100,
+            mean: 20,
+            p50: 22,
+            p90: 26,
+            histogram: null,
+        },
+        {
+            metric_key: 'rework_rate',
+            dimension: '',
+            count: 13,
+            sum_value: 2,
+            mean: 0.15,
+            p50: 0,
+            p90: 1,
+            histogram: null,
+        },
+        {
+            metric_key: 'human_wait',
+            dimension: 'question',
+            count: 4,
+            sum_value: 400,
+            mean: 100,
+            p50: 90,
+            p90: 120,
+            histogram: null,
+        },
+        {
+            metric_key: 'task_cost',
+            dimension: 'task-1',
+            count: 1,
+            sum_value: 1.5,
+            mean: 1.5,
+            p50: 1.5,
+            p90: 1.5,
+            histogram: null,
+        },
+        {
+            metric_key: 'failure_reason',
+            dimension: 'timeout',
+            count: 3,
+            sum_value: 3,
+            mean: 1,
+            p50: 1,
+            p90: 1,
+            histogram: null,
+        },
+    ],
+};
+
+/**
+ * Ответ маршрута находок: вид, серьёзность и признак предварительности (D6).
+ */
+export const FINDINGS_RESPONSE = {
+    project_id: 'pr-1',
+    findings: [
+        {
+            id: 'f-1',
+            kind: 'stuck',
+            severity: 'warning',
+            status: 'open',
+            subject_type: 'task',
+            subject_id: 'task-1',
+            task_id: 'task-1',
+            run_id: null,
+            metric_key: null,
+            observed_value: null,
+            baseline_value: null,
+            threshold: 3600,
+            evidence: {},
+            tentative: true,
+            detected_at: '2026-12-06T10:00:00Z',
+        },
+        {
+            id: 'f-2',
+            kind: 'rework_spike',
+            severity: 'critical',
+            status: 'open',
+            subject_type: 'project',
+            subject_id: 'pr-1',
+            task_id: null,
+            run_id: null,
+            metric_key: 'rework_rate',
+            observed_value: 0.4,
+            baseline_value: 0.1,
+            threshold: 0.3,
+            evidence: {},
+            tentative: false,
+            detected_at: '2026-12-06T11:00:00Z',
+        },
+    ],
+};
+
+/** Ответ списка предложений улучшения. */
+export const IMPROVEMENTS_RESPONSE = [
+    {
+        id: 'imp-1',
+        workspace_id: 'ws-1',
+        project_id: 'pr-1',
+        title: 'Разгрузить очередь приёмки',
+        summary: 'Задачи ждут приёмки дольше суток.',
+        status: 'proposed',
+        severity: 'warning',
+        findings_count: 2,
+        task_id: null,
+        result_task_id: null,
+        created_at: '2026-12-06T12:00:00Z',
+        decided_at: null,
+    },
+];
+
+/** Ответ карточки предложения улучшения с доказательствами и находками (D7). */
+export const IMPROVEMENT_CARD = {
+    id: 'imp-1',
+    workspace_id: 'ws-1',
+    project_id: 'pr-1',
+    title: 'Разгрузить очередь приёмки',
+    summary: 'Задачи ждут приёмки дольше суток.',
+    problem: 'Очередь приёмки растёт быстрее, чем её разбирают.',
+    status: 'accepted',
+    severity: 'warning',
+    finding_ids: ['f-1', 'f-2'],
+    evidence: {
+        analysis_id: 'an-1',
+        window: { start: '2026-12-01T00:00:00Z', end: '2026-12-07T00:00:00Z' },
+        base_seq: 4200,
+        consistency: 'eventual',
+        findings_count: 2,
+        severity: 'warning',
+        findings: [
+            { finding_id: 'f-1', kind: 'stuck', severity: 'warning' },
+            { finding_id: 'f-2', kind: 'rework_spike', severity: 'critical' },
+        ],
+        metrics: [{ metric_key: 'human_wait', dimension: 'question', count: 4 }],
+    },
+    task_id: null,
+    result_task_id: null,
+    created_by_user_id: 'user-1',
+    decided_by: 'user-2',
+    decided_at: '2026-12-06T13:00:00Z',
+    decision_comment: 'Берём в работу.',
+    created_at: '2026-12-06T12:00:00Z',
+    updated_at: '2026-12-06T13:00:00Z',
+    findings: [
+        {
+            id: 'f-1',
+            analysis_id: 'an-1',
+            kind: 'stuck',
+            severity: 'warning',
+            status: 'open',
+            subject_type: 'task',
+            subject_id: 'task-1',
+            task_id: 'task-1',
+            run_id: null,
+            metric_key: null,
+            observed_value: null,
+            baseline_value: null,
+            threshold: 3600,
+            tentative: true,
+            detected_at: '2026-12-06T10:00:00Z',
+        },
+    ],
+};
+
+/**
+ * Инварианты метрик COO: свежесть проекции, порядок строк и значения блоков (D4, D6).
+ *
+ * @param {object} metrics разобранный ответ метрик
+ * @param {Array<object>} blocks блоки дашборда
+ * @returns {string[]} замечания
+ */
+export function checkCooMetrics(metrics, blocks) {
+    const problems = [];
+    if (metrics.consistency !== 'current' && metrics.consistency !== 'eventual') {
+        problems.push('согласованность чтения метрик не распознана: ' + metrics.consistency);
+    }
+    if (metrics.lag_events < 0) {
+        problems.push('отставание проекции отрицательное: ' + metrics.lag_events);
+    }
+
+    const cycle = blocks.find((block) => block.key === 'cycle_time');
+    if (cycle) {
+        for (let index = 1; index < cycle.rows.length; index += 1) {
+            const previous = cycle.rows[index - 1].value ?? Number.NEGATIVE_INFINITY;
+            const current = cycle.rows[index].value ?? Number.NEGATIVE_INFINITY;
+            if (current > previous) {
+                problems.push('строки цикла по типам нод не отсортированы по убыванию');
+                break;
+            }
+        }
+        if (cycle.dimensionLabel !== 'Тип ноды') {
+            problems.push('разрез цикла назван не типами нод: ' + cycle.dimensionLabel);
+        }
+    }
+
+    const rework = blocks.find((block) => block.key === 'rework_rate');
+    if (rework && rework.rows.length > 0) {
+        const row = rework.rows[0];
+        const expected = row.count > 0 ? row.sum / row.count : null;
+        if (row.value !== expected) {
+            problems.push('доля переделок посчитана неверно: ' + row.value);
+        }
+        if (rework.total !== expected) {
+            problems.push('итог блока переделок не совпадает с долей: ' + rework.total);
+        }
+    }
+
+    const cost = blocks.find((block) => block.key === 'task_cost');
+    if (cost) {
+        const expected = cost.rows.reduce((total, row) => total + row.sum, 0);
+        if (cost.total !== expected) {
+            problems.push('итог стоимости не совпадает с суммой строк: ' + cost.total);
+        }
+    }
+
+    const failures = blocks.find((block) => block.key === 'failure_reason');
+    if (failures && failures.rows.length > 0) {
+        const row = failures.rows[0];
+        if (row.value !== row.count) {
+            problems.push('причина отказа показана не числом случаев: ' + row.value);
+        }
+    }
+
+    return problems;
+}
+
+/**
+ * Инварианты состава дашборда: у каждой метрики с рядами есть блок и наоборот.
+ *
+ * @param {object} metrics разобранный ответ метрик
+ * @param {Array<object>} blocks блоки дашборда
+ * @returns {string[]} замечания
+ */
+export function checkCooBlocks(metrics, blocks) {
+    const problems = [];
+    const answered = new Set(metrics.series.map((series) => series.metric_key));
+    const shown = new Set(blocks.map((block) => block.key));
+    for (const key of answered) {
+        if (!shown.has(key)) {
+            problems.push('метрика без блока в дашборде: ' + key);
+        }
+    }
+    for (const key of shown) {
+        if (!answered.has(key)) {
+            problems.push('блок дашборда без метрики в ответе: ' + key);
+        }
+    }
+    return problems;
+}
+
+/**
+ * Инварианты находок: предмет, вид и признак предварительности (D6).
+ *
+ * @param {Array<object>} findings разобранные находки
+ * @returns {string[]} замечания
+ */
+export function checkCooFindings(findings) {
+    const problems = [];
+    for (const finding of findings) {
+        if (!finding.id) {
+            problems.push('находка без идентификатора');
+        }
+        if (!finding.kind) {
+            problems.push('находка без вида: ' + finding.id);
+        }
+        if (typeof finding.tentative !== 'boolean') {
+            problems.push('признак предварительности не логический: ' + finding.id);
+        }
+        if (!finding.detected_at) {
+            problems.push('находка без времени обнаружения: ' + finding.id);
+        }
+    }
+    return problems;
+}
+
+/**
+ * Инварианты карточки предложения: права на решение, конвертация и доказательства (D7, D8, D9).
+ *
+ * @param {object} card разобранная карточка
+ * @param {Array<object>} rows строки доказательств
+ * @returns {string[]} замечания
+ */
+export function checkImprovementCard(card, rows) {
+    const problems = [];
+    if (canDecideImprovement(card.status) !== (card.status === 'proposed')) {
+        problems.push('решение доступно не по статусу proposed: ' + card.status);
+    }
+    if (canConvertImprovement(card.status) !== (card.status === 'accepted')) {
+        problems.push('превращение в задачу доступно не по статусу accepted: ' + card.status);
+    }
+    const ids = new Set(card.finding_ids);
+    for (const finding of card.findings) {
+        if (!ids.has(finding.id)) {
+            problems.push('находка карточки не указана среди идентификаторов: ' + finding.id);
+        }
+    }
+    for (const row of rows) {
+        if (!row.label || !row.value) {
+            problems.push('строка доказательств без подписи или значения');
+            break;
+        }
+    }
+    return problems;
+}
+
+/**
+ * Инварианты списка предложений: предмет строки и порядок чтения.
+ *
+ * @param {Array<object>} items разобранный список
+ * @returns {string[]} замечания
+ */
+export function checkImprovementList(items) {
+    const problems = [];
+    for (const item of items) {
+        if (!item.id) {
+            problems.push('предложение без идентификатора');
+        }
+        if (!item.title) {
+            problems.push('предложение без названия: ' + item.id);
+        }
+    }
+    return problems;
+}
+
+/**
+ * Проверки логики поверхностей COO и предложений улучшения.
+ *
+ * @returns {string[]} замечания
+ */
+export function runCooChecks() {
+    const problems = [];
+
+    const metrics = normalizeCooMetrics(METRICS_RESPONSE);
+    const blocks = buildMetricBlocks(metrics);
+    problems.push(...checkCooMetrics(metrics, blocks));
+    problems.push(...checkCooBlocks(metrics, blocks));
+
+    const findings = normalizeCooFindings(FINDINGS_RESPONSE);
+    problems.push(...checkCooFindings(findings.findings));
+
+    const items = normalizeImprovementList(IMPROVEMENTS_RESPONSE);
+    problems.push(...checkImprovementList(items));
+
+    const card = normalizeImprovementCard(IMPROVEMENT_CARD);
+    const rows = evidenceRows(card.evidence);
+    problems.push(...checkImprovementCard(card, rows));
+
+    const path = improvementPath('ws-1', 'pr-1', 'imp-1');
+    if (path !== '/workspaces/ws-1/projects/pr-1/improvements/imp-1') {
+        problems.push('адрес карточки предложения собран неверно: ' + path);
+    }
+
+    // Уведомление о предложении ведёт на карточку предложения, остальные — на задачу.
+    const impNotification = {
+        id: 'n-1',
+        kind: 'imp_proposed',
+        task_id: null,
+        imp_id: 'imp-1',
+        created_at: '2026-12-06T12:00:00Z',
+        read_at: null,
+    };
+    const impTarget = notificationPath(impNotification, {
+        workspace_id: 'ws-1',
+        project_id: 'pr-1',
+        id: 'imp-1',
+    });
+    if (impTarget !== '/workspaces/ws-1/projects/pr-1/improvements/imp-1') {
+        problems.push('уведомление о предложении ведёт не на карточку предложения: ' + impTarget);
+    }
+
+    const taskNotification = {
+        id: 'n-2',
+        kind: 'task_done',
+        task_id: 'task-9',
+        imp_id: null,
+        created_at: '2026-12-06T12:00:00Z',
+        read_at: null,
+    };
+    const taskTarget = notificationPath(taskNotification, {
+        workspace_id: 'ws-1',
+        project_id: 'pr-1',
+        id: 'task-9',
+    });
+    if (taskTarget !== '/workspaces/ws-1/projects/pr-1/tasks/task-9') {
+        problems.push('уведомление о задаче ведёт не на поверхность задачи: ' + taskTarget);
+    }
+
+    return problems;
+}
+
+/**
  * Self-test: сломанный вход обязан давать замечания.
  *
  * @returns {string[]} замечания
@@ -576,6 +1004,31 @@ export function runSelfTests() {
         problems.push('self-test: проверка разметки не заметила вставку как HTML');
     }
 
+    const metrics = normalizeCooMetrics(METRICS_RESPONSE);
+    const brokenBlocks = buildMetricBlocks(metrics).map((block) =>
+        block.key === 'rework_rate' ? { ...block, total: 1 } : block,
+    );
+    if (checkCooMetrics(metrics, brokenBlocks).length === 0) {
+        problems.push('self-test: проверка метрик не заметила неверный итог доли переделок');
+    }
+
+    const droppedFinding = normalizeCooFindings({
+        project_id: 'pr-1',
+        findings: [{ id: 'f-3', severity: 'info' }],
+    });
+    if (droppedFinding.findings.length !== 0) {
+        problems.push('self-test: находка без вида не отброшена при разборе ответа');
+    }
+
+    if (canDecideImprovement('accepted') || canConvertImprovement('proposed')) {
+        problems.push('self-test: решение и конвертация проверены не по статусу предложения');
+    }
+
+    const droppedImprovement = normalizeImprovementList([{ title: 'Без идентификатора' }]);
+    if (droppedImprovement.length !== 0) {
+        problems.push('self-test: предложение без идентификатора не отброшено при разборе ответа');
+    }
+
     return problems;
 }
 
@@ -588,6 +1041,7 @@ export async function runSurfaceLogicChecks() {
     const problems = [];
     problems.push(...(await runStreamChecks()));
     problems.push(...runDiffChecks());
+    problems.push(...runCooChecks());
     problems.push(...runSelfTests());
     return problems;
 }

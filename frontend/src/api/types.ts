@@ -131,6 +131,11 @@ export const TOKEN_SCOPES = [
   'repositories:write',
   'mcp:read',
   'mcp:write',
+  // Phase 7: метрики и находки COO, предложения улучшения (D14).
+  'coo:read',
+  'coo:write',
+  'imp:read',
+  'imp:write',
 ] as const;
 
 export type TokenScope = (typeof TOKEN_SCOPES)[number];
@@ -793,12 +798,19 @@ export interface RoleAssignment {
 
 /** Вид уведомления участнику (D10). */
 export type NotificationKind =
-  'question_asked' | 'acceptance_requested' | 'task_blocked' | 'task_done';
+  | 'question_asked'
+  | 'acceptance_requested'
+  | 'task_blocked'
+  | 'task_done'
+  // Phase 7: уведомление о предложении улучшения (D17).
+  | 'imp_proposed';
 
 export interface Notification {
   id: string;
   kind: NotificationKind;
   task_id: string | null;
+  /** Предложение улучшения: заполняется у вида `imp_proposed` (D17). */
+  imp_id: string | null;
   created_at: string;
   read_at: string | null;
 }
@@ -819,7 +831,17 @@ export interface ReadAllResult {
 
 /** Ключ поверхности из реестра поверхностей (D11). */
 export type SurfaceKey =
-  'board' | 'task' | 'workflow' | 'artifact' | 'questions' | 'approvals' | 'settings';
+  | 'board'
+  | 'task'
+  | 'workflow'
+  | 'artifact'
+  | 'questions'
+  | 'approvals'
+  | 'settings'
+  // Phase 7: метрики и находки COO, список предложений улучшения и его карточка.
+  | 'coo'
+  | 'improvements'
+  | 'improvement';
 
 export const SURFACE_KEYS: readonly SurfaceKey[] = [
   'board',
@@ -829,6 +851,9 @@ export const SURFACE_KEYS: readonly SurfaceKey[] = [
   'questions',
   'approvals',
   'settings',
+  'coo',
+  'improvements',
+  'improvement',
 ] as const;
 
 /** Область поверхности: проект или workspace. */
@@ -877,6 +902,13 @@ export const SURFACE_EVENT_TYPES = [
   'approval.expired',
   'artifact.created',
   'notification.created',
+  // Phase 7: анализ COO, находки и предложения улучшения (D16).
+  'coo.analysis_started',
+  'coo.analysis_finished',
+  'coo.finding_detected',
+  'imp.created',
+  'imp.decided',
+  'imp.converted',
 ] as const;
 
 export type KnownSurfaceEventType = (typeof SURFACE_EVENT_TYPES)[number];
@@ -1035,4 +1067,290 @@ export const NOTIFICATION_KIND_LABELS: Record<NotificationKind, string> = {
   acceptance_requested: 'запрошена приёмка',
   task_blocked: 'задача заблокирована',
   task_done: 'задача готова',
+  imp_proposed: 'предложено улучшение',
+};
+
+/* Phase 7: слой COO — метрики, корзины, находки, анализы и предложения улучшения (D2, D4, D6, D7, D15). */
+
+/** Вид метрики COO: цикл, переделки, ожидание человека, стоимость и отказы (D2). */
+export type CooMetricKey =
+  'cycle_time' | 'step_cycle_time' | 'rework_rate' | 'human_wait' | 'task_cost' | 'failure_reason';
+
+export const COO_METRIC_KEYS: readonly CooMetricKey[] = [
+  'cycle_time',
+  'step_cycle_time',
+  'rework_rate',
+  'human_wait',
+  'task_cost',
+  'failure_reason',
+] as const;
+
+/** Согласованность чтения проекции: журнал догнан или проекция отстаёт (D4). */
+export type CooConsistency = 'current' | 'eventual';
+
+/** Гистограмма корзины метрики: границы и число наблюдений не выше каждой границы. */
+export interface CooHistogram {
+  bounds: number[];
+  counts: number[];
+}
+
+/** Корзина метрики: сутки проекта по одной метрике и одному разрезу. */
+export interface CooMetricBucket {
+  bucket_start: string;
+  metric_key: CooMetricKey;
+  dimension: string;
+  count: number;
+  sum_value: number;
+  histogram: CooHistogram | null;
+}
+
+/** Ряд метрики по разрезу: число наблюдений, сумма, среднее и перцентили. */
+export interface CooMetricSeries {
+  metric_key: CooMetricKey;
+  dimension: string;
+  count: number;
+  sum_value: number;
+  mean: number | null;
+  p50: number | null;
+  p90: number | null;
+  histogram: Record<string, unknown> | null;
+}
+
+/** Метрики проекта за окно закрытых суток с пометкой свежести проекции (D4). */
+export interface CooMetricsResponse {
+  project_id: string;
+  window_start: string;
+  window_end: string;
+  consistency: CooConsistency;
+  /** Сколько событий журнала проекция ещё не применила. */
+  lag_events: number;
+  /** Позиция проекции, по которой построены числа ответа. */
+  base_seq: number;
+  series: CooMetricSeries[];
+}
+
+/** Вид находки правила детекции (D5, D6). */
+export type CooFindingKind =
+  | 'stuck'
+  | 'cycle_time_outlier'
+  | 'rework_spike'
+  | 'human_wait_overrun'
+  | 'cost_overrun'
+  | 'failure_cluster'
+  | 'imp_triage_stalled';
+
+/** Статус находки: открыта, сведена в задачу или отклонена. */
+export type CooFindingStatus = 'open' | 'converted' | 'dismissed';
+
+/** Уровень серьёзности находки и предложения улучшения. */
+export type CooSeverity = 'info' | 'warning' | 'critical';
+
+/** Объект, к которому относится находка. */
+export type CooFindingSubjectType =
+  'task' | 'run' | 'attempt' | 'question' | 'approval' | 'node_type' | 'project' | 'imp';
+
+/** Находка правила детекции: объект, метрика, числа и признак предварительности (D6). */
+export interface CooFinding {
+  id: string;
+  kind: CooFindingKind;
+  severity: CooSeverity;
+  status: CooFindingStatus;
+  subject_type: CooFindingSubjectType;
+  subject_id: string;
+  task_id: string | null;
+  run_id: string | null;
+  metric_key: string | null;
+  observed_value: number | null;
+  baseline_value: number | null;
+  threshold: number | null;
+  /** Доказательства находки: только идентификаторы, числа, пороги и окно (D7). */
+  evidence: Record<string, unknown>;
+  /** Предварительность вывода: проекция отстала от журнала (D4). */
+  tentative: boolean;
+  detected_at: string;
+}
+
+/** Находки проекта с фильтрами по виду, серьёзности и статусу (D15). */
+export interface CooFindingsResponse {
+  project_id: string;
+  findings: CooFinding[];
+}
+
+/** Статус анализа COO. */
+export type CooAnalysisStatus = 'running' | 'succeeded' | 'failed';
+
+/** Источник запуска анализа: расписание или запрос участника. */
+export type CooAnalysisTrigger = 'periodic' | 'manual';
+
+/** Анализ COO: окно, статус, число находок и позиция проекции (D5). */
+export interface CooAnalysis {
+  id: string;
+  workspace_id: string;
+  project_id: string;
+  window_start: string;
+  window_end: string;
+  status: CooAnalysisStatus;
+  trigger: CooAnalysisTrigger;
+  findings_count: number;
+  consistency: CooConsistency | null;
+  base_seq: number | null;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+/** Статус предложения улучшения (IMP). */
+export type ImprovementStatus = 'proposed' | 'accepted' | 'rejected' | 'converted';
+
+/** Решение человека по предложению улучшения. */
+export type ImprovementDecision = 'accepted' | 'rejected';
+
+/** Строка списка предложений: без доказательств и находок. */
+export interface ImprovementSummary {
+  id: string;
+  workspace_id: string;
+  project_id: string;
+  title: string;
+  summary: string;
+  status: ImprovementStatus;
+  severity: CooSeverity;
+  findings_count: number;
+  task_id: string | null;
+  result_task_id: string | null;
+  created_at: string;
+  decided_at: string | null;
+}
+
+/** Находка в карточке предложения: вид, серьёзность, объект и числа (D6, D7). */
+export interface ImprovementFinding {
+  id: string;
+  analysis_id: string;
+  kind: CooFindingKind;
+  severity: CooSeverity;
+  status: CooFindingStatus;
+  subject_type: CooFindingSubjectType;
+  subject_id: string;
+  task_id: string | null;
+  run_id: string | null;
+  metric_key: string | null;
+  observed_value: number | null;
+  baseline_value: number | null;
+  threshold: number | null;
+  tentative: boolean;
+  detected_at: string;
+}
+
+/** Доказательство предложения по одной находке: только числа и ссылки (D7). */
+export interface ImprovementEvidenceFinding {
+  finding_id?: string;
+  kind?: string;
+  severity?: string;
+  metric_key?: string | null;
+  observed_value?: number | null;
+  baseline_value?: number | null;
+  threshold?: number | null;
+}
+
+/** Доказательство предложения по одному агрегату метрики: только числа и коды (D7). */
+export interface ImprovementEvidenceMetric {
+  metric_key?: string;
+  dimension?: string;
+  count?: number;
+  mean?: number | null;
+  p50?: number | null;
+}
+
+/** Доказательства предложения: окно, позиция проекции, находки и агрегаты (D7). */
+export interface ImprovementEvidence {
+  analysis_id?: string | null;
+  window?: { start?: string; end?: string } | null;
+  base_seq?: number | null;
+  consistency?: CooConsistency | null;
+  findings_count?: number;
+  severity?: CooSeverity;
+  findings?: ImprovementEvidenceFinding[];
+  metrics?: ImprovementEvidenceMetric[];
+}
+
+/** Карточка предложения: тексты, доказательства из чисел и находки (D7, D15). */
+export interface ImprovementCard {
+  id: string;
+  workspace_id: string;
+  project_id: string;
+  title: string;
+  summary: string;
+  problem: string;
+  status: ImprovementStatus;
+  severity: CooSeverity;
+  finding_ids: string[];
+  evidence: ImprovementEvidence;
+  task_id: string | null;
+  result_task_id: string | null;
+  created_by_user_id: string | null;
+  decided_by: string | null;
+  decided_at: string | null;
+  decision_comment: string | null;
+  created_at: string;
+  updated_at: string;
+  findings: ImprovementFinding[];
+}
+
+/** Человекочитаемые названия видов метрик. */
+export const COO_METRIC_LABELS: Record<CooMetricKey, string> = {
+  cycle_time: 'Цикл ноды',
+  step_cycle_time: 'Цикл шага',
+  rework_rate: 'Доля переделок',
+  human_wait: 'Ожидание человека',
+  task_cost: 'Стоимость задачи',
+  failure_reason: 'Причины отказов',
+};
+
+/** Человекочитаемые названия согласованности чтения проекции. */
+export const COO_CONSISTENCY_LABELS: Record<CooConsistency, string> = {
+  current: 'актуально',
+  eventual: 'предварительно',
+};
+
+/** Человекочитаемые названия видов находок. */
+export const COO_FINDING_KIND_LABELS: Record<CooFindingKind, string> = {
+  stuck: 'застревание',
+  cycle_time_outlier: 'выброс по циклу',
+  rework_spike: 'всплеск переделок',
+  human_wait_overrun: 'перебор ожидания',
+  cost_overrun: 'перебор стоимости',
+  failure_cluster: 'кластер отказов',
+  imp_triage_stalled: 'задержка триажа',
+};
+
+/** Человекочитаемые названия статусов находки. */
+export const COO_FINDING_STATUS_LABELS: Record<CooFindingStatus, string> = {
+  open: 'открыта',
+  converted: 'сведена в задачу',
+  dismissed: 'отклонена',
+};
+
+/** Человекочитаемые названия уровней серьёзности. */
+export const COO_SEVERITY_LABELS: Record<CooSeverity, string> = {
+  info: 'инфо',
+  warning: 'предупреждение',
+  critical: 'критично',
+};
+
+/** Человекочитаемые названия статусов предложения улучшения. */
+export const IMPROVEMENT_STATUS_LABELS: Record<ImprovementStatus, string> = {
+  proposed: 'на рассмотрении',
+  accepted: 'принято',
+  rejected: 'отклонено',
+  converted: 'превращено в задачу',
+};
+
+/** Человекочитаемые названия объектов находки. */
+export const COO_SUBJECT_TYPE_LABELS: Record<CooFindingSubjectType, string> = {
+  task: 'задача',
+  run: 'прогон',
+  attempt: 'попытка',
+  question: 'вопрос',
+  approval: 'подтверждение',
+  node_type: 'тип ноды',
+  project: 'проект',
+  imp: 'предложение',
 };
