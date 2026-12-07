@@ -11,8 +11,9 @@ payload, код ошибки и времена. Отдельной таблиц�
 живут там. Обратной зависимости нет — `tasks.cancel_task` вызывает шаги локальным
 импортом внутри функции, чтобы модули не импортировали друг друга циклически.
 
-Отмена хода шага и остановка песочницы — задача 8.5: шов `turn_canceller` оставляет
-только состояние шага.
+Отмена шага просит отменить ход шага: по умолчанию это делает `app.office.cancel`,
+`turn_canceller` — шов, которым вызывающий подменяет отмену хода. Песочницу хода
+останавливает воркер, когда отменённый ход завершается (D1, D5).
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from app.core.config import get_settings
 from app.core.errors import NotFoundError
 from app.events.publisher import publish
 from app.observability.metrics import record_office_step
+from app.office.cancel import cancel_step_turn
 from app.office.contracts import (
     ERROR_NO_HANDOFF,
     ERROR_STEP_LIMIT_REACHED,
@@ -429,14 +431,17 @@ async def cancel_step(
     turn_canceller: TurnCanceller | None = None,
     now: datetime | None = None,
 ) -> TaskStep:
-    """Переводит шаг в `cancelled`: состояние шага и запрос отмены хода (D3).
+    """Переводит шаг в `cancelled`: ход получает запрос отмены, шаг — итог (D3).
 
-    Отмена хода и остановка песочницы — задача 8.5: `turn_canceller` — шов, который
-    её подключит. Без шва меняется только состояние шага.
+    Отмена хода, его ожидающих вопросов и подтверждений — задача 8.5: по умолчанию ход
+    отменяет `app.office.cancel`. `turn_canceller` — шов, которым вызывающий подменяет
+    отмену хода: с ним отменяет только вызывающий.
     """
 
     if turn_canceller is not None:
         await turn_canceller(session, step)
+    else:
+        await cancel_step_turn(session, workspace_id=workspace_id, step=step, now=now)
     return await finish_step(
         session,
         workspace_id=workspace_id,
