@@ -215,3 +215,25 @@ async def test_response_keeps_no_private_text(
 
     assert response.status_code == 200, response.text
     assert TASK_TITLE not in response.text
+
+
+async def test_restricted_project_is_not_disclosed(
+    client_factory: ClientFactory, db_session: AsyncSession, request_context: None
+) -> None:
+    """Закрытый проект без явного доступа не раскрывается: участнику 404 (D15)."""
+
+    team = await create_team(client_factory, roles=("member",))
+    created = await team.owner.client.post(
+        f"/api/workspaces/{team.workspace_id}/projects",
+        json={"name": "Restricted", "visibility": "restricted"},
+        headers=csrf_headers(team.owner.csrf),
+    )
+    assert created.status_code == 201, created.text
+    project_id = str(created.json()["id"])
+    await _seed_findings(db_session, team=team, project_id=project_id)
+
+    hidden = await team.by_role("member").client.get(FINDINGS_URL.format(project_id=project_id))
+    allowed = await team.owner.client.get(FINDINGS_URL.format(project_id=project_id))
+
+    assert hidden.status_code == 404
+    assert allowed.status_code == 200, allowed.text

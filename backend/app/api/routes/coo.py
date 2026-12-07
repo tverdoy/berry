@@ -124,7 +124,9 @@ async def project_coo_metrics(
     """
 
     workspace_id = await _workspace_of_project(session, project_id=project_id)
-    await authorize(session, actor, Action.COO_READ, workspace_id=workspace_id)
+    await authorize(
+        session, actor, Action.COO_READ, workspace_id=workspace_id, project_id=project_id
+    )
     if metric_key is not None and metric_key not in METRIC_KEYS:
         raise ValidationError(f"metric_key должна быть одной из: {', '.join(METRIC_KEYS)}")
     window_days = days if days is not None else get_settings().coo_baseline_days
@@ -180,7 +182,9 @@ async def project_coo_findings(
     """
 
     workspace_id = await _workspace_of_project(session, project_id=project_id)
-    await authorize(session, actor, Action.COO_READ, workspace_id=workspace_id)
+    await authorize(
+        session, actor, Action.COO_READ, workspace_id=workspace_id, project_id=project_id
+    )
     if kind is not None and kind not in FINDING_KINDS:
         raise ValidationError(f"kind должен быть одной из: {', '.join(FINDING_KINDS)}")
     if severity is not None and severity not in SEVERITIES:
