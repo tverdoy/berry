@@ -231,7 +231,7 @@
 
 ### D17. Уведомление о новом предложении
 
-Вид уведомления `imp_proposed`; получатели — участники проекта с правом `imp.triage`; уведомление ведёт к карточке IMP. Вид добавляется в `app/office/contracts.py` и в перечень `NOTIFICATION_KINDS`, а колонка вида ограничена CHECK-констрейнтом `notifications_kind` в таблице `notifications` — поэтому вид требует миграции: расширение констрейнта значением `imp_proposed` входит в состав миграции `0014_coo` (DROP и CREATE `notifications_kind` с новым списком значений). Откат `0014_coo` возвращает констрейнт к прежнему списку.
+Вид уведомления `imp_proposed`; получатели — участники проекта с правом `imp.triage`; уведомление ведёт к карточке IMP. Вид добавляется в `app/office/contracts.py` и в перечень `NOTIFICATION_KINDS`, а колонка вида ограничена CHECK-констрейнтом `notifications_kind` в таблице `notifications` — поэтому вид требует миграции: расширение констрейнта значением `imp_proposed` входит в состав миграции `0015_coo` (DROP и CREATE `notifications_kind` с новым списком значений). Откат `0015_coo` возвращает констрейнт к прежнему списку.
 
 Почему: «ничего не висит молча»: предложение COO ждёт человека, пока он о нём не знает, не существует. Ограничение вида — часть схемы, а не соглашение в коде, поэтому новый вид без миграции не записать.
 
@@ -252,8 +252,8 @@
 - `coo_findings`: `id`, `workspace_id`, `project_id`, `analysis_id`, `kind`, `severity`, `status` (`open`, `converted`, `dismissed`), `subject_type`, `subject_id`, `task_id` (nullable), `run_id` (nullable), `metric_key`, `observed_value`, `baseline_value`, `threshold`, `evidence` (JSONB), `tentative` (bool), `detected_at`; уникальность `(project_id, kind, subject_type, subject_id, metric_key)`.
 - `improvements`: `id`, `workspace_id`, `project_id`, `title`, `summary`, `problem`, `status`, `severity`, `finding_ids` (JSONB), `evidence` (JSONB), `task_id` (nullable), `result_task_id` (nullable), `created_by_session_id`, `created_by_user_id`, `decided_by`, `decided_at`, `decision_comment`, `created_at`, `updated_at`; частичный уникальный индекс на открытые IMP по проекту и теме.
 - `tasks`: столбец `imp_id` (nullable, soft-ссылка без внешнего ключа — как `task_steps.attempt_id`).
-- `events`: `retention_class` получает значение `metrics` — расширение CHECK `events_retention_class` (миграция `0015_event_retention_metrics`) и новое значение в `RetentionClass` в `backend/app/events/registry.py`.
-- `notifications`: CHECK `notifications_kind` расширяется значением `imp_proposed` — в составе миграции `0014_coo`.
+- `events`: `retention_class` получает значение `metrics` — расширение CHECK `events_retention_class` (миграция `0016_event_retention_metrics`) и новое значение в `RetentionClass` в `backend/app/events/registry.py`.
+- `notifications`: CHECK `notifications_kind` расширяется значением `imp_proposed` — в составе миграции `0015_coo`.
 
 Ссылки между таблицами намеренно soft: слой офиса не импортирует слой COO, а цикл внешних ключей Alembic не сверяет.
 
@@ -280,7 +280,7 @@ app/worker/        периодическая задача coo.analyze
 
 ## Порядок реализации
 
-1. Контракты, модели, миграции `0014_coo` и `0015_event_retention_metrics`, события, права, настройки — раздел 1 задач.
+1. Контракты, модели, миграции `0015_coo` и `0016_event_retention_metrics`, события, права, настройки — раздел 1 задач.
 2. Проекция метрик и чтение с пометкой свежести — раздел 2.
 3. Детекция застреваний и аномалий, находки — раздел 3.
 4. IMP, тулз `imp_create`, роль COO, периодический анализ — раздел 4.
@@ -303,10 +303,10 @@ app/worker/        периодическая задача coo.analyze
 
 ## Migration Plan
 
-1. `0014_coo`: таблицы `coo_metric_buckets`, `coo_analyses`, `coo_findings`, `improvements`, столбец `tasks.imp_id`, частичные уникальные индексы, расширение `CheckConstraint notifications_kind` значением `imp_proposed`.
-2. `0015_event_retention_metrics`: расширение `CheckConstraint events_retention_class` значением `metrics`.
+1. `0015_coo`: таблицы `coo_metric_buckets`, `coo_analyses`, `coo_findings`, `improvements`, столбец `tasks.imp_id`, частичные уникальные индексы, расширение `CheckConstraint notifications_kind` значением `imp_proposed`.
+2. `0016_event_retention_metrics`: расширение `CheckConstraint events_retention_class` значением `metrics`.
 3. Откат: `alembic downgrade -1` дважды; таблицы COO пусты, ограничения `events_retention_class` и `notifications_kind` возвращаются к прежнему виду, столбец `tasks.imp_id` удаляется.
-4. Номера миграций (`0014_coo`, `0015_event_retention_metrics`) зафиксированы для текущего порядка мерджа: Phase 4 занимает `0010`–`0011`, Phase 5 — `0012`–`0013`, Phase 8 — с `0016`. Номер определяется порядком мерджа и MUST быть перепроверен перед реализацией: при смене порядка номера меняются, порядок миграций и их обратимость сохраняются.
+4. Номера миграций (`0015_coo`, `0016_event_retention_metrics`) зафиксированы для текущего порядка мерджа: Phase 4 занимает `0010`–`0011`, Phase 5 — `0012`–`0014`, Phase 7 — `0015`–`0016`, Phase 8 — с `0017`. Номер определяется порядком мерджа и MUST быть перепроверен перед реализацией: при смене порядка номера меняются, порядок миграций и их обратимость сохраняются.
 5. Приложение: регистрация событий COO, проекция метрик, периодическая задача `coo.analyze`, метрики и span, маршруты API.
 6. Совместимость: офис и движок работают без слоя COO; слой COO включается постепенно — сначала метрики, потом детекция, потом IMP.
 
@@ -324,7 +324,7 @@ Phase 4 и Phase 5 в работе, поэтому контракты могут
 - A8. Подтверждения различаются видом `kind` (`tool_call`, `task_acceptance`, `plan_change`); в метрике ожидания человека учитываются `task_acceptance` и `plan_change`, `tool_call` не учитывается.
 - A9. Сессия роли хранит `task_id` и `step_id`, а `agent_usage` — таблица состояния; стоимость задачи без прогона считается по сессиям ролей задачи.
 - A10. Таблица `tasks` в Phase 4 не имеет колонки источника — добавляется `imp_id` (nullable, soft-ссылка).
-- A11. Вид уведомления в Phase 4 ограничен CHECK-констрейнтом `notifications_kind` по списку `NOTIFICATION_KINDS` (`backend/app/office/contracts.py`, констрейнт — `backend/app/office/models.py`); добавление `imp_proposed` требует миграции, расширяющей этот констрейнт (входит в состав `0014_coo`).
+- A11. Вид уведомления в Phase 4 ограничен CHECK-констрейнтом `notifications_kind` по списку `NOTIFICATION_KINDS` (`backend/app/office/contracts.py`, констрейнт — `backend/app/office/models.py`); добавление `imp_proposed` требует миграции, расширяющей этот констрейнт (входит в состав `0015_coo`).
 - A12. Каталог ролей Phase 4 задаёт набор тулзов строкой; роль `coo` пополняется строкой `imp_create` без изменения структуры каталога.
 - A13. Права и области в Phase 4 и Phase 5 заданы в `app/identity/policy.py` и сверяются с `docs/ACCESS.md` тестом; новые действия добавляются в тот же словарь.
 - A14. Проекции событий в `app/events/projections.py` умеют снапшот и пересборку; проекция метрик использует тот же механизм и пишет позицию в `projection_checkpoints`.

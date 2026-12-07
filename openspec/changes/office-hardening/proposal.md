@@ -35,11 +35,11 @@ Phase 1–5 закрыли функциональность: identity, event log
 
 ## Impact
 
-- Backend: `app/tools/sandbox/` (выбор демона и проверка режима), `app/worker/` (пулы активных и ожидающих ходов), `app/core/config.py` (настройки режима и лимитов), `app/observability/metrics.py` и `tracing.py` (метрики и спаны), `app/tools/events.py` (новое поле payload), `app/events/registry.py` (`schema_version` 2 для `sandbox.run_started`), `app/office/approvals.py` (ожидание человека), миграция `0016_hardening` (режим песочницы в `sandbox_runs`), `backend/scripts/` (`load_test.py`, `backup_restore.py`, `verify_install.py`, `upgrade_check.py`).
+- Backend: `app/tools/sandbox/` (выбор демона и проверка режима), `app/worker/` (пулы активных и ожидающих ходов), `app/core/config.py` (настройки режима и лимитов), `app/observability/metrics.py` и `tracing.py` (метрики и спаны), `app/tools/events.py` (новое поле payload), `app/events/registry.py` (`schema_version` 2 для `sandbox.run_started`), `app/office/approvals.py` (ожидание человека), миграция `0017_hardening` (режим песочницы в `sandbox_runs`), `backend/scripts/` (`load_test.py`, `backup_restore.py`, `verify_install.py`, `upgrade_check.py`).
 - Frontend: новых экранов нет; e2e-сценарий полного прохода CEO → приёмка.
 - Деплой: `deploy/compose.yaml` (профиль песочницы без корневого сокета), `deploy/prometheus/alerts.yml` и `prometheus.yml`, `deploy/.env.example` (новые настройки).
 - CI: задания нагрузочного теста, полного сценария, проверки восстановления, пути «предыдущий релиз → текущий» и установки на чистый сервер.
 - Зависимости: новых библиотек нет.
 - Документация: `docs/INSTALL.md` и `docs/RELEASE.md` (новые), обновление `docs/OPERATIONS.md`, `docs/DEVELOPMENT.md`, `docs/SECURITY.md`, `docs/TOOLS.md`, `docs/AGENT_RUNTIME.md`, `docs/ARCHITECTURE.md`, `docs/EVENT_LOG.md`.
 - Тесты: unit и integration на режимы песочницы и пулы, integration на бэкап, восстановление и сверку, e2e полного сценария, статическая проверка миграций, проверка правил алертов и релизного чеклиста.
-- Допущение: change реализуется после архивации `office-core` и `office-workflow-engine`; миграция Phase 8 получает номер `0016_hardening` (Phase 4 — `0010`–`0011`, Phase 5 — `0012`–`0013`, Phase 7 — `0014`–`0015`), номер определяется порядком мерджа и перепроверяется перед реализацией, контракты Phase 4/5 считаются неизменными.
+- Допущение: change реализуется после архивации `office-core` и `office-workflow-engine`; миграция Phase 8 получает номер `0017_hardening` (Phase 4 — `0010`–`0011`, Phase 5 — `0012`–`0014`, Phase 7 — `0015`–`0016`), номер определяется порядком мерджа и перепроверяется перед реализацией, контракты Phase 4/5 считаются неизменными.
