@@ -70,6 +70,7 @@ class OpenSurfaceTool:
                     project_id=ctx.project_id,
                     task_id=values.get("task_id"),
                     artifact_id=values.get("artifact_id"),
+                    imp_id=values.get("imp_id"),
                 )
                 if path is None:
                     raise OfficeValidationError(
@@ -101,10 +102,11 @@ async def _resolve_params(
     definition: SurfaceDefinition,
     params: dict[str, Any],
 ) -> dict[str, str]:
-    """Значения параметров поверхности: идентификаторы задачи и артефакта (D11).
+    """Значения параметров поверхности: задача, артефакт и предложение улучшения (D11).
 
     Параметры сверяются с реестром: лишний или недостающий параметр — неверная
-    поверхность. Задача и артефакт принадлежат проекту вызова: чужие не раскрываются.
+    поверхность. Задача, артефакт и предложение принадлежат проекту вызова: чужие не
+    раскрываются.
     """
 
     unknown = set(params) - set(definition.params)
@@ -147,6 +149,22 @@ async def _resolve_param(
                 office_code=ERROR_INVALID_SURFACE,
             )
         return str(task.id)
+
+    if name == "imp_id":
+        # Локальный импорт: слой офиса не импортирует слой COO на уровне модуля.
+        from app.coo.models import Improvement
+
+        improvement = await session.get(Improvement, parse_uuid(raw, field="imp_id"))
+        if (
+            improvement is None
+            or improvement.project_id != ctx.project_id
+            or improvement.workspace_id != ctx.workspace_id
+        ):
+            raise OfficeValidationError(
+                "Предложение улучшения не найдено в проекте",
+                office_code=ERROR_INVALID_SURFACE,
+            )
+        return str(improvement.id)
 
     artifact = await session.get(Artifact, parse_uuid(raw, field="artifact_id"))
     if artifact is None or artifact.workspace_id != ctx.workspace_id:

@@ -495,7 +495,8 @@ OPEN_SURFACE_SPEC = ToolSpec(
                 "type": "string",
                 "description": (
                     "Вид поверхности: `board`, `task`, `workflow`, `artifact`, "
-                    "`questions`, `approvals` или `settings`."
+                    "`questions`, `approvals`, `settings`, `coo`, `improvements` "
+                    "или `improvement`."
                 ),
             },
             "params": {
@@ -511,6 +512,12 @@ OPEN_SURFACE_SPEC = ToolSpec(
                     "artifact_id": {
                         "type": "string",
                         "description": "Идентификатор артефакта для поверхности `artifact`.",
+                    },
+                    "imp_id": {
+                        "type": "string",
+                        "description": (
+                            "Идентификатор предложения улучшения для поверхности `improvement`."
+                        ),
                     },
                 },
                 "additionalProperties": False,

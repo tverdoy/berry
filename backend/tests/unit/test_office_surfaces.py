@@ -49,6 +49,9 @@ EXPECTED_KEYS = (
     "questions",
     "approvals",
     "settings",
+    "coo",
+    "improvements",
+    "improvement",
 )
 
 # Поля payload потока: идентификаторы, статусы, коды, счётчики, суммы и длины (D3).
