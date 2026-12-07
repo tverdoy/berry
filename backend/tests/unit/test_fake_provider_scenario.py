@@ -25,6 +25,7 @@ from scripts.fake_provider import (
     clean_text,
     count_tool_results,
     create_app,
+    parse_coo_context,
     parse_office_scenario,
     parse_tool_scenario,
     resolve_behavior,
@@ -519,3 +520,135 @@ async def test_marker_scenario_wins_over_model_scenario() -> None:
 
     calls = response.json()["choices"][0]["message"]["tool_calls"]
     assert calls[0]["function"]["name"] == "task_create"
+
+
+# Контекст хода COO: агрегаты окна, сводка находок и положение проекции.
+COO_FINDING_LINE = (
+    "- kind=rework_spike | severity=warning | subject_type=project "
+    "| subject_id=22222222-2222-2222-2222-222222222222 | metric_key=rework_rate "
+    "| observed=0.5 | baseline=0.1 | threshold=0.25 | tentative=False"
+)
+COO_CONTEXT = (
+    "Анализ COO по проекту 11111111-1111-1111-1111-111111111111.\n"
+    "Окно: 2026-11-23T00:00:00+00:00 — 2026-12-07T00:00:00+00:00.\n"
+    "Проекция метрик: consistency=current, base_seq=42, lag_events=0.\n"
+    "\n"
+    "Агрегаты метрик окна (metric_key, dimension, count, sum, mean, p50, p90):\n"
+    "- rework_rate |  | count=20 | sum=10 | mean=0.5 | p50=- | p90=-\n"
+    "\n"
+    "Находки (1):\n"
+    f"{COO_FINDING_LINE}\n"
+    "\n"
+    "Оформи предложение улучшения через тулз imp_create: перечисли находки этого анализа.\n"
+)
+
+# Идентификатор находки в контексте: его провайдер берёт сам, без метки.
+COO_CONTEXT_WITH_ID = COO_CONTEXT.replace(
+    COO_FINDING_LINE,
+    COO_FINDING_LINE.replace(
+        "- kind=rework_spike",
+        "- kind=rework_spike | finding_id=44444444-4444-4444-4444-444444444444",
+    ),
+)
+
+
+def test_coo_context_is_parsed() -> None:
+    """Контекст хода COO: агрегаты окна и сводки находок читаются провайдером."""
+
+    context = parse_coo_context(COO_CONTEXT)
+
+    assert context is not None
+    assert context.project_id == "11111111-1111-1111-1111-111111111111"
+    assert context.consistency == "current"
+    assert context.base_seq == 42
+    assert context.lag_events == 0
+
+    aggregate = context.aggregates[0]
+    assert (aggregate.metric_key, aggregate.dimension, aggregate.count) == ("rework_rate", "", 20)
+    assert (aggregate.sum_value, aggregate.mean) == (10.0, 0.5)
+    assert aggregate.p50 is None
+
+    finding = context.findings[0]
+    assert finding.kind == "rework_spike"
+    assert finding.severity == "warning"
+    assert finding.subject_type == "project"
+    assert finding.subject_id == "22222222-2222-2222-2222-222222222222"
+    assert finding.metric_key == "rework_rate"
+    assert (finding.observed_value, finding.baseline_value, finding.threshold) == (0.5, 0.1, 0.25)
+    assert finding.tentative is False
+    assert finding.finding_id is None
+
+
+def test_text_without_coo_context_has_no_context() -> None:
+    assert parse_coo_context("Обычный запрос без анализа") is None
+
+
+def test_coo_scenario_is_an_imp_create_call() -> None:
+    """Сценарий COO вызывает `imp_create` по схеме каталога."""
+
+    calls = OFFICE_SCENARIOS["coo_imp_create"]
+
+    assert len(calls) == 1
+    assert calls[0].name == "imp_create"
+    assert calls[0].arguments["finding_ids"] == []
+
+
+def test_model_scenario_of_coo_calls_imp_create() -> None:
+    """Ход COO без меток берёт сценарий по имени модели роли."""
+
+    calls = resolve_model_scenario("fake-office-coo-imp")
+
+    assert [call.name for call in calls] == ["imp_create"]
+
+
+async def test_coo_scenario_calls_imp_create_with_finding_ids() -> None:
+    """Сценарий COO: вызов `imp_create` несёт идентификаторы находок из метки."""
+
+    messages: list[dict[str, Any]] = [
+        {
+            "role": "user",
+            "content": (
+                f"{COO_CONTEXT}\n[office:coo_imp_create "
+                '{"finding_ids": ["33333333-3333-3333-3333-333333333333"]}]'
+            ),
+        }
+    ]
+
+    async with _client() as client:
+        response = await _complete(client, messages)
+
+    call = response.json()["choices"][0]["message"]["tool_calls"][0]
+    arguments = json.loads(call["function"]["arguments"])
+    assert call["function"]["name"] == "imp_create"
+    assert arguments["finding_ids"] == ["33333333-3333-3333-3333-333333333333"]
+
+
+async def test_coo_scenario_takes_finding_ids_from_context() -> None:
+    """Контекст с идентификатором находки: провайдер зовёт `imp_create` без метки."""
+
+    messages: list[dict[str, Any]] = [{"role": "user", "content": COO_CONTEXT_WITH_ID}]
+
+    async with _client() as client:
+        response = await _complete_model(client, "fake-office-coo-imp", messages)
+
+    call = response.json()["choices"][0]["message"]["tool_calls"][0]
+    arguments = json.loads(call["function"]["arguments"])
+    assert call["function"]["name"] == "imp_create"
+    assert arguments["finding_ids"] == ["44444444-4444-4444-4444-444444444444"]
+
+
+async def test_coo_scenario_formulates_by_context_numbers() -> None:
+    """Формулировка предложения берёт числа находки из контекста хода."""
+
+    messages: list[dict[str, Any]] = [{"role": "user", "content": COO_CONTEXT_WITH_ID}]
+
+    async with _client() as client:
+        response = await _complete_model(client, "fake-office-coo-imp", messages)
+
+    arguments = json.loads(
+        response.json()["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]
+    )
+    assert arguments["title"] == "Улучшение: rework_spike"
+    assert "rework_rate" in arguments["summary"]
+    assert "0.5" in arguments["summary"]
+    assert "0.25" in arguments["problem"]

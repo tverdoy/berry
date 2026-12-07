@@ -137,7 +137,7 @@ docker compose -f deploy/compose.yaml logs api | grep "<correlation_id>"
 | `restore_check_failures_total` | — | число неуспешных проверок восстановления (из файла состояния) |
 | `restore_check_last_success_timestamp_seconds` | — | время последней успешной проверки восстановления |
 | `coo_analyses_total` | `result` | анализы проектов по результату (`succeeded`, `failed`) |
-| `coo_findings_total` | `kind`, `severity` | находки правил детекции по виду и серьёзности |
+| `coo_analyses_total` | `result` | анализы проектов по результату (`succeeded`, `reused`: анализ того же окна уже был) || `coo_findings_total` | `kind`, `severity` | находки правил детекции по виду и серьёзности |
 | `coo_improvements_total` | `status` | предложения улучшения по статусу (`proposed`, `accepted`, `rejected`, `converted`) |
 | `coo_improvement_decision_seconds` | — | время от создания предложения улучшения до решения человека |
 | `coo_analysis_duration_seconds` | — | длительность анализа проекта |
@@ -250,9 +250,12 @@ curl -s -b cookies.txt localhost:8000/api/diagnostics/<correlation_id>
   У каждого хода свой lease и heartbeat, поэтому долгий вызов модели не задерживает ни
   другие ходы, ни проекции и удержание.
 - Периодические задачи: `projection.catch_up` (каждые 5 с), `workflow.recover` (раз в 30 секунд),
-  `office.recover` (раз в минуту), `event_log.apply_retention`, `agent.cleanup_stream` и
-  `sandbox.cleanup` (раз в час).
-- `office.recover` закрывает шаги задач, чей ход уже завершён или потерял исполнителя, а шаг
+  `office.recover` (раз в минуту), `coo.analyze` (интервал
+  `BERRY_COO_ANALYSIS_INTERVAL_SECONDS`, по умолчанию 15 минут), `event_log.apply_retention`,
+  `agent.cleanup_stream` и `sandbox.cleanup` (раз в час).
+- `coo.analyze` разбирает закрытые сутки проектов и записывает корзины метрик: повторный
+  запуск для того же окна переиспользует существующий анализ, поэтому метрика `coo_analyses_total`
+  помечает такой случай результатом `reused`.- `office.recover` закрывает шаги задач, чей ход уже завершён или потерял исполнителя, а шаг
   остался активным: шаг переходит в итог по итогу хода, задача — в `blocked` с уведомлением
   участникам. Шаг с живым исполнителем, шаг без хода и шаг в итоговом состоянии не трогаются.
 - `workflow.recover` возвращает прогон к жизни после падения воркера или потери сигнала:
@@ -278,6 +281,8 @@ curl -s -b cookies.txt localhost:8000/api/diagnostics/<correlation_id>
 
 - `BERRY_EVENT_RETENTION_DAYS` (90) — события класса `default`.
 - `BERRY_AUDIT_RETENTION_DAYS` (365) — события класса `audit`.
+- `BERRY_COO_EVENT_RETENTION_DAYS` (365) — события класса `metrics`: из них строится
+  проекция метрик COO, поэтому срок у них свой, независимый от класса `default`.
 - Перед удалением активные проекции снимают снапшоты; удаляются только события не выше
   минимального `base_seq` снапшотов, поэтому пересборка проекций не ломается.
 
@@ -408,6 +413,32 @@ workspace участника, а пути заданы без префикса w
 rate(surface_stream_events_total[5m])
 sum by (type) (rate(surface_stream_events_total[15m]))
 ```
+
+## Метрики и предложения улучшения (Phase 7)
+
+Слой COO отдаёт метрики проекта, находки правил детекции и предложения улучшения.
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| `GET` | `/api/projects/{project_id}/coo/metrics` | метрики проекта за окно закрытых суток: `days`, `metric_key`, `dimension` |
+| `GET` | `/api/projects/{project_id}/coo/findings` | находки проекта: `kind`, `severity`, `status`, `limit`, `offset` |
+| `POST` | `/api/projects/{project_id}/coo/analysis` | ручной запуск анализа проекта |
+| `GET` | `/api/improvements` | предложения улучшения: `project_id`, `status`, `limit`, `offset` |
+| `GET` | `/api/improvements/{imp_id}` | карточка предложения с доказательствами и находками |
+| `POST` | `/api/improvements/{imp_id}/decision` | решение человека: `accepted` или `rejected`, комментарий |
+| `POST` | `/api/improvements/{imp_id}/convert` | превращение принятого предложения в задачу доски |
+| `GET` | `/api/tasks/{task_id}/improvements` | предложения задачи: исходное и созданное из него |
+
+Права: чтение метрик и находок — `coo.read` (все роли), запуск анализа — `coo.run`
+(`owner` и `admin`), чтение предложений — `imp.read` (все роли),
+решение и превращение в задачу — `imp.triage` (`owner`, `admin` и `member`)
+и `task.create`. Области токена: `coo:read`, `coo:write`, `imp:read`,
+`imp:write`. Изменяющие запросы требуют CSRF-токен.
+
+Чужой workspace и закрытый проект не раскрываются: 404. Список предложений без фильтра по
+проекту ограничен видимыми участнику проектами. Ответ метрик помечается
+`consistency: eventual` и содержит `lag_events` и `base_seq`,
+если проекция отстаёт от журнала. Подробности — в `docs/COO.md`.
 
 ## Резервное копирование
 

@@ -413,6 +413,9 @@ backend-реестр живёт в `backend/app/office/surfaces.py`, клиен�
 | `questions` | Очередь вопросов | workspace | `/workspaces/{workspaceId}/projects/{projectId}/queues/questions` | `question.read` | — |
 | `approvals` | Очередь подтверждений | workspace | `/workspaces/{workspaceId}/projects/{projectId}/queues/approvals` | `approval.read` | — |
 | `settings` | Настройки проекта | проект | `/workspaces/{workspaceId}/projects/{projectId}/settings` | `tool.read` | — |
+| `coo` | Метрики и находки | проект | `/workspaces/{workspaceId}/projects/{projectId}/coo` | `coo.read` | — |
+| `improvements` | Предложения улучшения | проект | `/workspaces/{workspaceId}/projects/{projectId}/improvements` | `imp.read` | — |
+| `improvement` | Предложение улучшения | проект | `/workspaces/{workspaceId}/projects/{projectId}/improvements/{impId}` | `imp.read` | `imp_id` |
 
 Маршрут `GET /projects/{project_id}/surfaces` отдаёт реестр проекта: ключ, область,
 маршрут, право на чтение и параметры. Право — `surface.read` с областью токена
@@ -482,7 +485,7 @@ workspace — 404.
 ## Уведомления
 
 Уведомления сообщают участникам, что их ждут: роль задала вопрос, запросила приёмку,
-задача заблокирована или завершена. Уведомление — личная запись участника: вид, задача,
+задача заблокирована или завершена, COO предложил улучшение. Уведомление — личная запись участника: вид, задача,
 связанный вопрос или подтверждение, время создания и время прочтения. Требования — в
 `openspec/changes/office-core/specs/notifications/spec.md`, решение — D10 в `design.md`
 этого change.
@@ -497,6 +500,7 @@ workspace — 404.
 | Роль запросила приёмку задачи | `acceptance_requested` | `approval.decide` |
 | Задача перешла в `blocked` | `task_blocked` | `task.write` |
 | Задача перешла в `done` | `task_done` | `task.write` |
+| COO предложил улучшение | `imp_proposed` | `imp.triage` |
 
 У участника без права на действие уведомление не создаётся. Участники проекта — те, кому
 проект доступен: при открытой видимости это все участники workspace, при ограниченной —
@@ -561,11 +565,24 @@ API раз в 30 секунд, а выбор уведомления открыв
 | `task_id` | задача |
 | `question_id` | вопрос, если вид `question_asked` |
 | `approval_id` | подтверждение, если вид `acceptance_requested` |
+| `imp_id` | предложение улучшения, если вид `imp_proposed` |
+
+### Предложение улучшения (Phase 7)
+
+Вид `imp_proposed` приходит участникам проекта с правом `imp.triage`:
+решение по предложению улучшения принимает человек, а не модель. В уведомлении лежит
+только идентификатор предложения (`imp_id`) — его тексты человек читает в
+карточке, а в журнал, метрики и спаны они не попадают.
+
+Принятое предложение превращается в обычную задачу доски: в `tasks.imp_id` пишется
+идентификатор предложения, в предложении — `result_task_id`. Ссылка между слоями
+soft: внешнего ключа нет, поэтому офис не зависит от слоя COO. Подробности о предложениях,
+доказательствах и триаже — в `docs/COO.md`.
 
 ### Данные
 
 Таблица `notifications`: `id`, `workspace_id`, `user_id`, `kind`, `task_id`, `question_id`,
-`approval_id`, `created_at`, `read_at`. Вид ограничен набором из `app/office/contracts.py`,
+`approval_id`, `imp_id`, `created_at`, `read_at`. Вид ограничен набором из `app/office/contracts.py`,
 индексы — по `user_id` и `workspace_id`. Отметка прочитанным меняет только `read_at`.
 
 ## Артефакты

@@ -2,7 +2,8 @@
 
 Ревью безопасности Phase 1 (change `office-foundation`), Phase 2 (change
 `office-agent-runtime`), Phase 3 (change `office-tools-sandbox`), Phase 4 (change `office-core`),
-Phase 6 (change `office-surfaces`) и Phase 8 (change `office-hardening`).
+Phase 5 (change `office-workflow-engine`), Phase 6 (change `office-surfaces`), Phase 7
+(change `office-coo`) и Phase 8 (change `office-hardening`).
 Каждый пункт чеклиста закрыт и подкреплён автоматической проверкой: расхождение чеклиста с
 тестами ловит `tests/unit/test_security_doc.py`.
 
@@ -22,11 +23,8 @@ Phase 6 (change `office-surfaces`) и Phase 8 (change `office-hardening`).
 - Git-доставка: токен репозитория, публикация только ветки песочницы, PR через API git-хоста.
 - Офис: тексты задач, комментариев, вопросов, ответов, сводок приёмки, значения payload handoff и содержимое артефактов вне событий, логов, метрик и спанов.
 - Офис: наборы тулзов ролей, право на приёмку, контракты handoff и границы workspace в маршрутах задач, вопросов, подтверждений, артефактов и уведомлений.
-- Поверхности: реестр поверхностей проекта, deep-link и право на чтение реестра.
-- Очереди человека: вопросы и подтверждения workspace, фильтры по проекту и виду, счётчики и предел очереди.
-- Поток поверхностей: сужение до проекта, доставка уведомлений только получателю, курсор и продолжение подписки.
-- Границы проекта: закрытый проект не раскрывается в очередях, в реестре поверхностей и в потоке.
-
+Phase 6 (change `office-surfaces`) и Phase 8 (change `office-hardening`).
+- COO: доказательства предложений улучшения и находок состоят из чисел, кодов и идентификаторов; тексты задач, вопросов, ответов, значения payload handoff и содержимое планов не попадают в события, метрики, логи и спаны; границы workspace и закрытых проектов в маршрутах метрик, находок, анализа и IMP; права и области personal access token.
 ## Чеклист
 
 | # | Пункт | Статус | Проверка |
@@ -138,7 +136,15 @@ Phase 6 (change `office-surfaces`) и Phase 8 (change `office-hardening`).
 | 105 | Права Phase 6: области токенов разделены — `surfaces:read` для реестра поверхностей, `events:read` для потока, очереди требуют областей чтения вопросов и подтверждений | закрыт | `tests/unit/test_policy.py::test_surface_read_scope_is_separate_from_stream_scope`, `tests/integration/test_office_queues_routes.py::test_queues_without_scope_is_denied`, `tests/integration/test_office_queues_routes.py::test_queues_without_approval_scope_is_denied`, `tests/integration/test_surfaces_routes.py::test_surfaces_route_without_scope_is_denied` |
 | 106 | Чужой workspace и чужой проект не раскрываются в маршрутах Phase 6: реестр поверхностей, очереди и поток | закрыт | `tests/integration/test_surfaces_routes.py::test_surfaces_route_of_foreign_project_is_not_found`, `tests/integration/test_office_queues_routes.py::test_queues_of_foreign_workspace_is_not_found`, `tests/integration/test_surface_stream.py::test_stream_of_foreign_workspace_is_not_found` |
 | 107 | Секреты настроек не отдаются в ответы API: ключ провайдера, токен репозитория и секреты MCP-сервера возвращаются только масками и именами | закрыт | `tests/integration/test_providers_api.py::test_owner_creates_provider_and_gets_only_the_mask`, `tests/integration/test_git_repositories.py::test_token_is_encrypted_and_masked`, `tests/integration/test_mcp_service.py::test_secrets_are_encrypted_and_names_stay_open` |
-
+| 108 | Доказательства IMP и находок состоят из чисел, кодов и идентификаторов: текстовые и неизвестные поля отклоняются | закрыт | `tests/unit/test_coo_improvements.py::test_evidence_has_no_text_fields`, `tests/unit/test_coo_improvements.py::test_validate_evidence_rejects_text_field`, `tests/unit/test_coo_improvements.py::test_validate_evidence_rejects_nested_text_field`, `tests/unit/test_coo_findings.py::test_text_value_is_rejected`, `tests/integration/test_coo_improvements.py::test_evidence_with_text_fields_is_rejected` |
+| 109 | Тексты задач, вопросов, ответов и значения payload handoff не попадают в контекст и промпт хода COO, в находки и в доказательства IMP | закрыт | `tests/integration/test_coo_analysis.py::test_turn_context_has_no_private_texts`, `tests/integration/test_coo_improvements.py::test_evidence_has_no_task_question_and_handoff_texts` |
+| 110 | События COO и уведомления о предложении не содержат текстов: только идентификаторы, числа, коды и длины; классы удержания заданы реестром | закрыт | `tests/unit/test_coo_events.py::test_payload_with_private_text_is_rejected`, `tests/unit/test_coo_events.py::test_definitions_cover_designed_types_and_retention_classes`, `tests/integration/test_coo_imp_notifications.py::test_imp_notification_event_contains_identifiers_only`, `tests/integration/test_coo_imp_routes.py::test_owner_accepts_improvement_and_audit_event_is_published` |
+| 111 | Метрики, находки, анализ и предложения улучшения не раскрывают чужой workspace: ответ 404 | закрыт | `tests/integration/test_coo_metrics_routes.py::test_foreign_project_is_not_disclosed`, `tests/integration/test_coo_findings_routes.py::test_foreign_project_is_not_disclosed`, `tests/integration/test_coo_imp_routes.py::test_foreign_workspace_is_not_disclosed`, `tests/integration/test_coo_analysis.py::test_manual_run_returns_analysis_and_requires_coo_run` |
+| 112 | Закрытый проект не раскрывается в маршрутах метрик, находок и списка предложений: участник без явного доступа получает 404, список ограничен видимыми проектами | закрыт | `tests/integration/test_coo_metrics_routes.py::test_restricted_project_is_not_disclosed`, `tests/integration/test_coo_findings_routes.py::test_restricted_project_is_not_disclosed`, `tests/integration/test_coo_imp_routes.py::test_list_hides_improvements_of_restricted_project`, `tests/integration/test_coo_imp_routes.py::test_explicit_grant_opens_restricted_project_improvements` |
+| 113 | Права Phase 7: чтение метрик и находок открыто всем ролям, запуск анализа — owner и admin, триаж IMP — owner, admin и member; области personal access token разделены | закрыт | `tests/unit/test_policy.py::test_coo_and_imp_permissions`, `tests/unit/test_policy.py::test_coo_and_imp_token_scopes`, `tests/integration/test_coo_metrics_routes.py::test_token_scope_is_required`, `tests/integration/test_coo_findings_routes.py::test_token_scope_is_required`, `tests/integration/test_coo_imp_routes.py::test_token_scope_is_required_for_read`, `tests/integration/test_coo_imp_routes.py::test_convert_requires_task_create_scope` |
+| 114 | Изменяющие маршруты COO и IMP требуют CSRF-токен, отказ в триаже фиксируется событием отказа | закрыт | `tests/integration/test_coo_analysis.py::test_manual_run_without_csrf_is_refused`, `tests/integration/test_coo_imp_routes.py::test_decision_requires_triage_right`, `tests/integration/test_api_security.py::test_every_mutating_route_requires_csrf_token` |
+| 115 | Тулз создания IMP не доверяет числам модели и принимает только находки своего проекта и своего анализа | закрыт | `tests/integration/test_coo_imp_tool.py::test_model_cannot_substitute_numbers`, `tests/integration/test_coo_imp_tool.py::test_tool_reports_invalid_findings`, `tests/integration/test_coo_improvements.py::test_finding_of_another_project_is_rejected`, `tests/integration/test_coo_improvements.py::test_finding_of_another_analysis_is_rejected` |
+| 116 | Поверхность предложения улучшения открывается только для предложения своего проекта | закрыт | `tests/integration/test_office_open_surface.py::test_improvement_of_other_project_is_rejected_without_event` |
 ## Требования к эксплуатации
 
 - HTTPS в production: `BERRY_SESSION_COOKIE_SECURE=true`; при `false` процесс не стартует (пункт 20).
@@ -231,6 +237,18 @@ Phase 6 (change `office-surfaces`) и Phase 8 (change `office-hardening`).
 - Секреты настроек живут только в backend: ключ провайдера, токен репозитория и секреты MCP-сервера
   API отдаёт масками и именами (пункт 107). Во фронтенде `localStorage` и `sessionStorage` не используются:
   браузер хранит только cookie сессии (httpOnly) и CSRF-cookie, доступную коду страницы по назначению.
+
+## Остаточные риски Phase 7
+
+- Тексты задач, вопросов, ответов, названия и описания предложения улучшения и комментарий
+  решения хранятся в БД открытым текстом: их читают участники с правом чтения, а чужой
+  workspace и закрытый проект не раскрываются (пункты 111, 112).
+- Метрики COO считаются по журналу событий: журнал хранит длительности и коды отказов, но не
+  текст причины, поэтому разбор причины требует чтения задачи вручную.
+- Анализ COO запускает ход агента: модель получает числа и идентификаторы находок, а не приватные
+  тексты; провайдер модели должен оставаться доверенным (пункт 109).
+- Список предложений без фильтра по проекту ограничен видимыми проектами: при большом числе
+  workspace участника запрос перебирает проекты каждого из них.
 
 ## Что не входит в Phase 3
 

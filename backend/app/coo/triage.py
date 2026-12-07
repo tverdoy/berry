@@ -186,15 +186,22 @@ async def list_improvements(
     *,
     workspace_ids: Sequence[uuid.UUID],
     project_id: uuid.UUID | None = None,
+    project_ids: Sequence[uuid.UUID] | None = None,
     status: str | None = None,
     limit: int = DEFAULT_IMPROVEMENTS_LIMIT,
     offset: int = 0,
 ) -> list[Improvement]:
-    """Предложения workspace от новых к старым с фильтрами по проекту и статусу (D15)."""
+    """Предложения workspace от новых к старым с фильтрами по проекту и статусу (D15).
+
+    Список без фильтра по проекту ограничивается видимыми участнику проектами:
+    предложения закрытого проекта в общий список не попадают.
+    """
 
     stmt = select(Improvement).where(Improvement.workspace_id.in_(list(workspace_ids)))
     if project_id is not None:
         stmt = stmt.where(Improvement.project_id == project_id)
+    elif project_ids is not None:
+        stmt = stmt.where(Improvement.project_id.in_(list(project_ids)))
     if status is not None:
         stmt = stmt.where(Improvement.status == status)
     stmt = stmt.order_by(Improvement.created_at.desc(), Improvement.id.desc())

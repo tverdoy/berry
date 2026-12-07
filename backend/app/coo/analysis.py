@@ -482,7 +482,7 @@ def build_context(
     lines.append(f"Находки ({len(findings)}):")
     if findings:
         lines.extend(
-            f"- kind={finding.kind} | severity={finding.severity} | "
+            f"- finding_id={finding.id} | kind={finding.kind} | severity={finding.severity} | "
             f"subject_type={finding.subject_type} | subject_id={finding.subject_id} | "
             f"metric_key={finding.metric_key or '-'} | "
             f"observed={_number(finding.observed_value)} | "
@@ -494,7 +494,8 @@ def build_context(
         lines.append("- нет")
     lines.append("")
     lines.append(
-        "Оформи предложение улучшения через тулз imp_create: перечисли находки этого анализа."
+        "Оформи предложение улучшения через тулз imp_create: перечисли в finding_ids "
+        "идентификаторы finding_id находок этого анализа."
     )
     return "\n".join(lines)
 
