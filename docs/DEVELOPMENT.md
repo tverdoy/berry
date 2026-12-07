@@ -141,6 +141,7 @@ Makefile             команды разработки
 | `BERRY_WORKER_POLL_INTERVAL_SECONDS` | `0.5` | интервал опроса очереди воркером |
 | `BERRY_EVENT_RETENTION_DAYS` | `90` | срок хранения событий |
 | `BERRY_AUDIT_RETENTION_DAYS` | `365` | срок хранения событий аудита |
+| `BERRY_COO_EVENT_RETENTION_DAYS` | `365` | срок хранения событий класса `metrics`, из которых строится проекция метрик COO |
 | `BERRY_MASTER_KEY` | — | мастер-ключ шифрования ключей провайдеров (32 байта в hex или base64); в production обязателен |
 | `BERRY_AGENT_PROVIDER_TIMEOUT_SECONDS` | `60` | таймаут ожидания ответа провайдера модели |
 | `BERRY_AGENT_TURN_TIMEOUT_SECONDS` | `600` | предельная длительность хода |

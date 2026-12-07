@@ -36,7 +36,9 @@ class Event(Base):
     __tablename__ = "events"
     __table_args__ = (
         CheckConstraint("actor_type IN ('user', 'agent', 'system')", name="events_actor_type"),
-        CheckConstraint("retention_class IN ('default', 'audit')", name="events_retention_class"),
+        CheckConstraint(
+            "retention_class IN ('default', 'audit', 'metrics')", name="events_retention_class"
+        ),
         UniqueConstraint("seq", name="uq_events_seq"),
         Index(
             "uq_events_idempotency",

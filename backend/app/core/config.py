@@ -132,6 +132,8 @@ class Settings(BaseSettings):
     # Политика удержания event log.
     event_retention_days: int = 90
     audit_retention_days: int = 365
+    # Срок хранения событий класса metrics, из которых строится проекция метрик COO (D10).
+    coo_event_retention_days: int = 365
 
     # Воркер фоновых задач.
     worker_id: str = "worker-1"

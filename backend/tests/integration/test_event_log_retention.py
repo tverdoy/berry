@@ -6,6 +6,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from app.coo.events import register_coo_events
 from app.events.models import Event
 from app.events.projections import catch_up, rebuild, workspace_activity_projection
 from app.events.publisher import publish
@@ -150,3 +151,49 @@ async def test_journal_stays_append_only_after_retention(
 
     count = (await db_session.execute(select(func.count()).select_from(Event))).scalar_one()
     assert count == 1
+
+
+async def test_retention_deletes_metrics_class_by_its_own_deadline(
+    db_session: AsyncSession, event_types: None, request_context: None
+) -> None:
+    """События класса metrics живут по своему сроку и не попадают под срок default (D10)."""
+
+    register_coo_events()
+    now = datetime.now(UTC)
+    workspace_id = uuid.uuid4()
+    payload = {
+        "entity_id": str(uuid.uuid4()),
+        "workspace_id": str(workspace_id),
+        "project_id": str(uuid.uuid4()),
+        "window_start": (now - timedelta(days=2)).isoformat(),
+        "window_end": (now - timedelta(days=1)).isoformat(),
+        "status": "succeeded",
+        "trigger": "periodic",
+        "consistency": "current",
+    }
+    for key, age in (("metrics-fresh", 200), ("metrics-expired", 400)):
+        await publish(
+            db_session,
+            event_type="coo.analysis_finished",
+            payload={**payload, "entity_id": key},
+            idempotency_key=key,
+            workspace_id=workspace_id,
+            occurred_at=now - timedelta(days=age),
+        )
+        await db_session.commit()
+
+    await _publish(db_session, key="default-expired", occurred_at=now - timedelta(days=200))
+    await _publish(
+        db_session,
+        key="audit-young",
+        event_type="identity.login_failed",
+        payload={"username": "alice", "reason": "invalid_credentials"},
+        workspace_id=None,
+        occurred_at=now - timedelta(days=200),
+    )
+
+    result = await apply_retention(db_session, now=now, projections=[])
+    await db_session.commit()
+
+    assert result.deleted == 2
+    assert await _remaining(db_session) == ["metrics-fresh", "audit-young"]

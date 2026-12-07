@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from app.agent.events import DEFINITIONS as AGENT_DEFINITIONS
+from app.coo.events import DEFINITIONS as COO_DEFINITIONS
 from app.identity.events import DEFINITIONS as IDENTITY_DEFINITIONS
 from app.office.events import DEFINITIONS as OFFICE_DEFINITIONS
 from app.tools.events import DEFINITIONS as TOOLS_DEFINITIONS
@@ -22,6 +23,7 @@ def test_event_log_doc_lists_every_registered_type() -> None:
         *TOOLS_DEFINITIONS,
         *OFFICE_DEFINITIONS,
         *WORKFLOW_DEFINITIONS,
+        *COO_DEFINITIONS,
     )
 
     for definition in definitions:

@@ -1,0 +1,123 @@
+"""Контракты слоя COO: статусы IMP и находок, виды метрик и правил, серьёзность, коды ошибок.
+
+Модуль нейтрален: в нём нет импортов `app.agent`, `app.tools`, `app.identity`, `app.office`
+и `app.workflow`, поэтому его можно импортировать из любого слоя (D1).
+
+Через эти структуры не передаются тексты задач, вопросов, ответов, значения payload handoff
+и содержимое планов: в журнал событий, метрики и спаны попадают только идентификаторы, виды,
+статусы, коды и числа (D7, D16).
+"""
+
+from __future__ import annotations
+
+# Статусы предложения улучшения (IMP).
+IMP_PROPOSED = "proposed"
+IMP_ACCEPTED = "accepted"
+IMP_REJECTED = "rejected"
+IMP_CONVERTED = "converted"
+IMP_STATUSES = (IMP_PROPOSED, IMP_ACCEPTED, IMP_REJECTED, IMP_CONVERTED)
+# Открытые IMP: по проекту и теме не создаётся второе предложение, пока первое не закрыто.
+IMP_OPEN_STATUSES = (IMP_PROPOSED, IMP_ACCEPTED)
+# Решения человека по IMP (D8).
+DECISIONS = (IMP_ACCEPTED, IMP_REJECTED)
+
+# Статусы находки.
+FINDING_OPEN = "open"
+FINDING_CONVERTED = "converted"
+FINDING_DISMISSED = "dismissed"
+FINDING_STATUSES = (FINDING_OPEN, FINDING_CONVERTED, FINDING_DISMISSED)
+
+# Виды находок: застревание, аномалии базового окна и задержка триажа (D5, D6, D8).
+FINDING_KIND_STUCK = "stuck"
+FINDING_KIND_CYCLE_TIME_OUTLIER = "cycle_time_outlier"
+FINDING_KIND_REWORK_SPIKE = "rework_spike"
+FINDING_KIND_HUMAN_WAIT_OVERRUN = "human_wait_overrun"
+FINDING_KIND_COST_OVERRUN = "cost_overrun"
+FINDING_KIND_FAILURE_CLUSTER = "failure_cluster"
+FINDING_KIND_IMP_TRIAGE_STALLED = "imp_triage_stalled"
+FINDING_KINDS = (
+    FINDING_KIND_STUCK,
+    FINDING_KIND_CYCLE_TIME_OUTLIER,
+    FINDING_KIND_REWORK_SPIKE,
+    FINDING_KIND_HUMAN_WAIT_OVERRUN,
+    FINDING_KIND_COST_OVERRUN,
+    FINDING_KIND_FAILURE_CLUSTER,
+    FINDING_KIND_IMP_TRIAGE_STALLED,
+)
+
+# Виды метрик (D2).
+METRIC_CYCLE_TIME = "cycle_time"
+METRIC_STEP_CYCLE_TIME = "step_cycle_time"
+METRIC_REWORK_RATE = "rework_rate"
+METRIC_HUMAN_WAIT = "human_wait"
+METRIC_TASK_COST = "task_cost"
+METRIC_FAILURE_REASON = "failure_reason"
+METRIC_KEYS = (
+    METRIC_CYCLE_TIME,
+    METRIC_STEP_CYCLE_TIME,
+    METRIC_REWORK_RATE,
+    METRIC_HUMAN_WAIT,
+    METRIC_TASK_COST,
+    METRIC_FAILURE_REASON,
+)
+
+# Виды ожидания человека: вопрос, приёмка задачи и смена версии плана (A8).
+WAIT_KIND_QUESTION = "question"
+WAIT_KIND_TASK_ACCEPTANCE = "task_acceptance"
+WAIT_KIND_PLAN_CHANGE = "plan_change"
+WAIT_KINDS = (WAIT_KIND_QUESTION, WAIT_KIND_TASK_ACCEPTANCE, WAIT_KIND_PLAN_CHANGE)
+
+# Уровни серьёзности находки и IMP.
+SEVERITY_INFO = "info"
+SEVERITY_WARNING = "warning"
+SEVERITY_CRITICAL = "critical"
+SEVERITIES = (SEVERITY_INFO, SEVERITY_WARNING, SEVERITY_CRITICAL)
+
+# Объекты, к которым относится находка.
+SUBJECT_TASK = "task"
+SUBJECT_RUN = "run"
+SUBJECT_ATTEMPT = "attempt"
+SUBJECT_QUESTION = "question"
+SUBJECT_APPROVAL = "approval"
+SUBJECT_NODE_TYPE = "node_type"
+SUBJECT_PROJECT = "project"
+SUBJECT_IMP = "imp"
+SUBJECT_TYPES = (
+    SUBJECT_TASK,
+    SUBJECT_RUN,
+    SUBJECT_ATTEMPT,
+    SUBJECT_QUESTION,
+    SUBJECT_APPROVAL,
+    SUBJECT_NODE_TYPE,
+    SUBJECT_PROJECT,
+    SUBJECT_IMP,
+)
+
+# Статусы анализа и источник запуска (D11).
+ANALYSIS_RUNNING = "running"
+ANALYSIS_SUCCEEDED = "succeeded"
+ANALYSIS_FAILED = "failed"
+ANALYSIS_STATUSES = (ANALYSIS_RUNNING, ANALYSIS_SUCCEEDED, ANALYSIS_FAILED)
+TRIGGER_PERIODIC = "periodic"
+TRIGGER_MANUAL = "manual"
+TRIGGERS = (TRIGGER_PERIODIC, TRIGGER_MANUAL)
+
+# Согласованность чтения метрик и причина предварительности (D4).
+CONSISTENCY_CURRENT = "current"
+CONSISTENCY_EVENTUAL = "eventual"
+CONSISTENCIES = (CONSISTENCY_CURRENT, CONSISTENCY_EVENTUAL)
+REASON_PROJECTION_LAGGED = "projection_lagged"
+
+# Коды ошибок COO: модель получает их в результате тулза, маршрут — в ответе (D13).
+ERROR_INVALID_FINDINGS = "invalid_findings"
+ERROR_TOO_MANY_FINDINGS = "too_many_findings"
+ERROR_IMP_NOT_ACCEPTED = "imp_not_accepted"
+ERROR_IMP_ALREADY_CONVERTED = "imp_already_converted"
+ERROR_IMP_ALREADY_DECIDED = "imp_already_decided"
+COO_ERROR_CODES = (
+    ERROR_INVALID_FINDINGS,
+    ERROR_TOO_MANY_FINDINGS,
+    ERROR_IMP_NOT_ACCEPTED,
+    ERROR_IMP_ALREADY_CONVERTED,
+    ERROR_IMP_ALREADY_DECIDED,
+)
