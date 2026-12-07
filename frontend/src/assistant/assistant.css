@@ -442,6 +442,84 @@
   font-size: var(--font-size-xs);
 }
 
+/* Карточки вопроса роли и приёмки задачи (D5, D6). */
+
+.assistant-question,
+.assistant-acceptance {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-width: 46rem;
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--color-accent);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.assistant-question__header,
+.assistant-acceptance__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.assistant-question__title,
+.assistant-acceptance__title {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.assistant-question__text,
+.assistant-acceptance__summary {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.assistant-question__context {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.assistant-question__deadline,
+.assistant-question__answer,
+.assistant-question__readonly,
+.assistant-acceptance__deadline,
+.assistant-acceptance__decided,
+.assistant-acceptance__readonly {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.assistant-question__actions,
+.assistant-acceptance__actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* Ссылка на поверхность проекта из ответа ассистента (D14). */
+
+.assistant-surface-link {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  max-width: 46rem;
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+}
+
+.assistant-surface-link__hint {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
 @media (max-width: 60rem) {
   .assistant {
     grid-template-columns: minmax(0, 1fr);

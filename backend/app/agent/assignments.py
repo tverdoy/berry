@@ -1,8 +1,12 @@
-"""Назначение моделей: fallback-цепочка на workspace и project.
+"""Назначение моделей: fallback-цепочка на workspace, project и роль проекта.
 
-Назначение проекта переопределяет назначение workspace. В цепочке от одной до пяти моделей;
-в ходе используются только те, у которых включены и модель, и её провайдер — остальные
-пропускаются, а порядок сохраняется (D6).
+Назначение роли переопределяет назначение проекта, назначение проекта — назначение
+workspace. Роль без назначения откатывается к проекту, затем к workspace. В цепочке от
+одной до пяти моделей; в ходе используются только те, у которых включены и модель, и её
+провайдер — остальные пропускаются, а порядок сохраняется (D6, D8).
+
+Ключ роли здесь — непрозрачная строка: каталог ролей офиса лежит в слое `app.office`,
+а `app.agent` о ролях не знает (D1).
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent.models import (
     MAX_CHAIN_LENGTH,
     SCOPE_PROJECT,
+    SCOPE_ROLE,
     SCOPE_WORKSPACE,
     ModelAssignment,
     ModelAssignmentTarget,
@@ -44,24 +49,48 @@ class AssignmentChange:
 
 
 async def find_assignment(
-    session: AsyncSession, *, workspace_id: uuid.UUID, project_id: uuid.UUID | None
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID | None,
+    role_key: str | None = None,
 ) -> ModelAssignment | None:
-    """Назначение ровно этой области: проекта или workspace, без подстановки."""
+    """Назначение ровно этой области: роли, проекта или workspace, без подстановки."""
 
     stmt = select(ModelAssignment).where(ModelAssignment.workspace_id == workspace_id)
-    stmt = (
-        stmt.where(ModelAssignment.project_id == project_id)
-        if project_id is not None
-        else stmt.where(ModelAssignment.project_id.is_(None))
-    )
+    if role_key is not None:
+        # Назначение роли живёт только внутри проекта: без проекта область не определена.
+        if project_id is None:
+            raise ValidationError("Назначение роли требует проекта")
+        stmt = stmt.where(
+            ModelAssignment.project_id == project_id,
+            ModelAssignment.role_key == role_key,
+        )
+    elif project_id is not None:
+        # Назначение роли не должно выдаваться за назначение проекта.
+        stmt = stmt.where(
+            ModelAssignment.project_id == project_id, ModelAssignment.role_key.is_(None)
+        )
+    else:
+        stmt = stmt.where(ModelAssignment.project_id.is_(None), ModelAssignment.role_key.is_(None))
     return (await session.execute(stmt)).scalar_one_or_none()
 
 
 async def get_assignment(
-    session: AsyncSession, *, workspace_id: uuid.UUID, project_id: uuid.UUID | None
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID | None,
+    role_key: str | None = None,
 ) -> ModelAssignment | None:
-    """Эффективное назначение: проект, а при его отсутствии — workspace."""
+    """Эффективное назначение: роль, затем проект, затем workspace."""
 
+    if role_key is not None:
+        role_assignment = await find_assignment(
+            session, workspace_id=workspace_id, project_id=project_id, role_key=role_key
+        )
+        if role_assignment is not None:
+            return role_assignment
     if project_id is not None:
         project_assignment = await find_assignment(
             session, workspace_id=workspace_id, project_id=project_id
@@ -89,21 +118,27 @@ async def replace_chain(
     workspace_id: uuid.UUID,
     project_id: uuid.UUID | None,
     model_ids: Sequence[uuid.UUID],
+    role_key: str | None = None,
 ) -> AssignmentChange:
     """Задаёт цепочку моделей назначения и возвращает прежнюю и новую цепочки."""
 
+    scope = _scope_of(project_id=project_id, role_key=role_key)
     _validate_chain(model_ids)
     models = await _workspace_models(session, workspace_id=workspace_id, model_ids=model_ids)
     if len(models) != len(set(model_ids)):
         raise ValidationError("Не все модели цепочки принадлежат workspace")
 
-    # Строго своя область: назначение проекта не должно перезаписывать цепочку workspace.
-    assignment = await find_assignment(session, workspace_id=workspace_id, project_id=project_id)
+    # Строго своя область: назначение роли или проекта не должно перезаписывать цепочку
+    # проекта или workspace.
+    assignment = await find_assignment(
+        session, workspace_id=workspace_id, project_id=project_id, role_key=role_key
+    )
     if assignment is None:
         assignment = ModelAssignment(
             workspace_id=workspace_id,
             project_id=project_id,
-            scope=SCOPE_PROJECT if project_id is not None else SCOPE_WORKSPACE,
+            scope=scope,
+            role_key=role_key,
         )
         session.add(assignment)
         await session.flush()
@@ -132,11 +167,20 @@ async def replace_chain(
 
 
 async def resolve_chain(
-    session: AsyncSession, *, workspace_id: uuid.UUID, project_id: uuid.UUID | None
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID | None,
+    role_key: str | None = None,
 ) -> list[ResolvedModel]:
-    """Цепочка моделей для хода: назначение project, иначе workspace; только включённые."""
+    """Цепочка моделей для хода: назначение роли, иначе project, иначе workspace.
 
-    assignment = await get_assignment(session, workspace_id=workspace_id, project_id=project_id)
+    Используются только включённые модели включённых провайдеров.
+    """
+
+    assignment = await get_assignment(
+        session, workspace_id=workspace_id, project_id=project_id, role_key=role_key
+    )
     if assignment is None:
         return []
     result = await session.execute(
@@ -151,6 +195,16 @@ async def resolve_chain(
         .order_by(ModelAssignmentTarget.position)
     )
     return [ResolvedModel(model=model, provider=provider) for model, provider in result.all()]
+
+
+def _scope_of(*, project_id: uuid.UUID | None, role_key: str | None) -> str:
+    """Область назначения: роль, проект или workspace."""
+
+    if role_key is not None:
+        if project_id is None:
+            raise ValidationError("Назначение роли требует проекта")
+        return SCOPE_ROLE
+    return SCOPE_PROJECT if project_id is not None else SCOPE_WORKSPACE
 
 
 def _validate_chain(model_ids: Sequence[uuid.UUID]) -> None:

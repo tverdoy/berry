@@ -46,6 +46,7 @@ from app.agent.stream import append_event
 from app.agent.turns import mark_running, request_cancel
 from app.core.config import get_settings
 from app.core.db import session_scope
+from app.office.models import Approval
 from app.tools.contracts import (
     APPROVAL_CANCELLED,
     APPROVAL_EXPIRED,
@@ -53,7 +54,7 @@ from app.tools.contracts import (
     TOOL_CALL_FAILED,
     TOOL_CALL_SUCCEEDED,
 )
-from app.tools.models import AgentToolCall, ToolApproval
+from app.tools.models import AgentToolCall
 from app.worker import handlers as _handlers  # noqa: F401 - регистрация обработчиков
 from app.worker.models import STATUS_DONE, Job
 from app.worker.queue import process_next
@@ -660,11 +661,9 @@ async def _read_tool_calls(db_session: AsyncSession, session_id: uuid.UUID) -> l
     return list(result.scalars().all())
 
 
-async def _read_approvals(db_session: AsyncSession, session_id: uuid.UUID) -> list[ToolApproval]:
+async def _read_approvals(db_session: AsyncSession, session_id: uuid.UUID) -> list[Approval]:
     db_session.expire_all()
-    result = await db_session.execute(
-        select(ToolApproval).where(ToolApproval.session_id == session_id)
-    )
+    result = await db_session.execute(select(Approval).where(Approval.session_id == session_id))
     return list(result.scalars().all())
 
 

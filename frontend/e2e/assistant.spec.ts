@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { APIRequestContext, Page } from '@playwright/test';
+import type { APIRequestContext, Locator, Page } from '@playwright/test';
 
 import {
   createApiContext,
@@ -16,6 +16,11 @@ const BASE_URL = process.env.BERRY_E2E_BASE_URL ?? 'http://localhost:5173';
 /** Имя для общей dev-БД: сценарии идут последовательно, имена должны быть уникальными. */
 function uniqueName(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+/** Панель ассистента в оболочке проекта: переписка живёт слева (D14). */
+function assistantPanel(page: Page): Locator {
+  return page.locator('[data-testid="office-assistant"]');
 }
 
 interface WorkspaceFixture {
@@ -202,23 +207,26 @@ test('owner открывает сессию, отправляет сообщен
     });
 
     await signInOwner(page);
-    await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/assistant`);
+    await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/board`);
 
-    await expect(page.getByTestId('sessions-empty')).toBeVisible();
-    await page.getByTestId('create-session').click();
-    await expect(page.getByTestId('empty-thread')).toBeVisible();
+    // Основная сессия проекта создаётся оболочкой: пустая переписка видна сразу.
+    await expect(assistantPanel(page).getByTestId('empty-thread')).toBeVisible();
 
-    const input = page.getByTestId('composer-input');
+    const input = assistantPanel(page).getByTestId('composer-input');
     await input.fill('Привет, агент');
     await input.press('Shift+Enter');
     await expect(input).toHaveValue(/\n/);
     await input.press('Enter');
 
-    const userMessage = page.locator('[data-testid="chat-message"][data-role="user"]');
+    const userMessage = assistantPanel(page).locator(
+      '[data-testid="chat-message"][data-role="user"]',
+    );
     await expect(userMessage).toHaveCount(1);
     await expect(userMessage).toHaveAttribute('data-message-id', /[0-9a-fA-F-]{36}/);
 
-    const assistantMessage = page.locator('[data-testid="chat-message"][data-role="assistant"]');
+    const assistantMessage = assistantPanel(page).locator(
+      '[data-testid="chat-message"][data-role="assistant"]',
+    );
     await expect(assistantMessage).toHaveCount(1);
     await expect(assistantMessage.locator('[data-testid="message-text"]')).toContainText(
       'Ответ фиктивного провайдера',
@@ -230,7 +238,7 @@ test('owner открывает сессию, отправляет сообщен
     await expect(usage).toHaveAttribute('data-output-tokens', /\d+/);
     await expect(usage).toHaveAttribute('data-cost', /\d/);
 
-    const totals = page.getByTestId('session-totals');
+    const totals = assistantPanel(page).getByTestId('session-totals');
     await expect(totals).toBeVisible();
     await expect(totals).toHaveAttribute('data-cost', /\d/);
 
@@ -253,14 +261,14 @@ test('чат показывает модель, которая ответила,
     });
 
     await signInOwner(page);
-    await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/assistant`);
-    await page.getByTestId('create-session').click();
-
-    const input = page.getByTestId('composer-input');
+    await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/board`);
+    const input = assistantPanel(page).getByTestId('composer-input');
     await input.fill('Какая ты модель?');
     await input.press('Enter');
 
-    const assistantMessage = page.locator('[data-testid="chat-message"][data-role="assistant"]');
+    const assistantMessage = assistantPanel(page).locator(
+      '[data-testid="chat-message"][data-role="assistant"]',
+    );
     await expect(assistantMessage).toHaveCount(1);
     const usage = assistantMessage.locator('[data-testid="message-usage"]');
     await expect(usage).toHaveAttribute('data-model', 'fake-served-gpt');
@@ -298,17 +306,17 @@ test('viewer видит переписку, но не может отправи�
     }
     await waitForAssistantMessage(api, workspaceId, projectId, sessionId);
 
-    await viewer.page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/assistant`);
+    await viewer.page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/board`);
 
-    await expect(viewer.page.locator('[data-testid="chat-message"][data-role="user"]')).toHaveCount(
-      1,
-    );
     await expect(
-      viewer.page.locator('[data-testid="chat-message"][data-role="assistant"]'),
+      assistantPanel(viewer.page).locator('[data-testid="chat-message"][data-role="user"]'),
     ).toHaveCount(1);
-    await expect(viewer.page.getByTestId('composer-input')).toHaveCount(0);
-    await expect(viewer.page.getByTestId('composer-cancel')).toHaveCount(0);
-    await expect(viewer.page.getByTestId('read-only-notice')).toBeVisible();
+    await expect(
+      assistantPanel(viewer.page).locator('[data-testid="chat-message"][data-role="assistant"]'),
+    ).toHaveCount(1);
+    await expect(assistantPanel(viewer.page).getByTestId('composer-input')).toHaveCount(0);
+    await expect(assistantPanel(viewer.page).getByTestId('composer-cancel')).toHaveCount(0);
+    await expect(assistantPanel(viewer.page).getByTestId('read-only-notice')).toBeVisible();
   } finally {
     await viewer.context.close();
     await api.dispose();
@@ -328,18 +336,19 @@ test('обрыв соединения во время хода: клиент п�
 
     await installStreamBreak(page);
     await signInOwner(page);
-    await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/assistant`);
+    await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/board`);
     // Обрыв включаем до подписки на поток: иначе соединение успеет установиться.
     await enableStreamBreak(page);
-    await page.getByTestId('create-session').click();
-    await expect(page.getByTestId('empty-thread')).toBeVisible();
+    await expect(assistantPanel(page).getByTestId('empty-thread')).toBeVisible();
 
-    const input = page.getByTestId('composer-input');
+    const input = assistantPanel(page).getByTestId('composer-input');
     await input.fill('Привет после обрыва [chunks:20]');
     await input.press('Enter');
 
-    const assistantMessage = page.locator('[data-testid="chat-message"][data-role="assistant"]');
-    const status = page.getByTestId('connection-status');
+    const assistantMessage = assistantPanel(page).locator(
+      '[data-testid="chat-message"][data-role="assistant"]',
+    );
+    const status = assistantPanel(page).getByTestId('connection-status');
     const seen = new Set<string>();
     const deadline = Date.now() + 25_000;
     while (Date.now() < deadline) {
@@ -398,30 +407,32 @@ test('прокрутка в начало догружает более стар�
     }
 
     await signInOwner(page);
-    await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/assistant`);
-    await page.getByTestId('session-item').first().click();
-    await expect(page.getByTestId('history-hint')).toBeVisible();
+    await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/board`);
+    await assistantPanel(page).getByTestId('session-item').first().click();
+    await expect(assistantPanel(page).getByTestId('history-hint')).toBeVisible();
 
-    const messages = page.locator('[data-testid="chat-message"]');
+    const messages = assistantPanel(page).locator('[data-testid="chat-message"]');
     const pageSize = 20;
     await expect(messages).toHaveCount(pageSize);
 
     // Прокрутка к началу подгружает более старые сообщения.
-    const thread = page.locator('.assistant-thread');
+    const thread = assistantPanel(page).locator('.assistant-thread');
     await thread.evaluate((element) => {
       element.scrollTop = 0;
       element.dispatchEvent(new Event('scroll'));
     });
     // В ходе без вызовов тулзов на каждое сообщение пользователя приходится один ответ:
     // сообщения роли tool появляются только у вызовов тулзов.
-    await expect(page.locator('[data-testid="chat-message"][data-role="user"]')).toHaveCount(
-      turnCount,
-    );
-    await expect(page.locator('[data-testid="chat-message"][data-role="assistant"]')).toHaveCount(
-      turnCount,
-    );
+    await expect(
+      assistantPanel(page).locator('[data-testid="chat-message"][data-role="user"]'),
+    ).toHaveCount(turnCount);
+    await expect(
+      assistantPanel(page).locator('[data-testid="chat-message"][data-role="assistant"]'),
+    ).toHaveCount(turnCount);
 
-    const texts = await page.locator('[data-testid="message-text"]').allTextContents();
+    const texts = await assistantPanel(page)
+      .locator('[data-testid="message-text"]')
+      .allTextContents();
     expect(new Set(texts).size).toBe(texts.length);
     await expect(messages.first()).toContainText('Сообщение номер 1');
   } finally {
@@ -466,11 +477,13 @@ test('сжатие истории помечается в переписке', a
     }
 
     await signInOwner(page);
-    await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/assistant`);
-    await page.getByTestId('session-item').first().click();
+    await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/board`);
+    await assistantPanel(page).getByTestId('session-item').first().click();
 
-    await expect(page.getByTestId('compaction-marker')).toBeVisible();
-    await expect(page.getByTestId('compaction-marker')).toContainText('История сжата');
+    await expect(assistantPanel(page).getByTestId('compaction-marker')).toBeVisible();
+    await expect(assistantPanel(page).getByTestId('compaction-marker')).toContainText(
+      'История сжата',
+    );
   } finally {
     await api.dispose();
   }
@@ -486,23 +499,24 @@ test('отмена хода прекращает вывод и оставляе�
     });
 
     await signInOwner(page);
-    await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/assistant`);
-    await page.getByTestId('create-session').click();
-    await expect(page.getByTestId('empty-thread')).toBeVisible();
+    await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/board`);
+    await expect(assistantPanel(page).getByTestId('empty-thread')).toBeVisible();
 
-    const input = page.getByTestId('composer-input');
+    const input = assistantPanel(page).getByTestId('composer-input');
     // Длинный поток: ход должен длиться дольше, чем клик по отмене.
     await input.fill('Очень длинный запрос для проверки отмены хода агента [chunks:200]');
     await input.press('Enter');
 
     // Пока ход активен, поле ввода и отправка заблокированы.
-    await expect(page.getByTestId('stream-text')).toContainText('Ответ');
+    await expect(assistantPanel(page).getByTestId('stream-text')).toContainText('Ответ');
     await expect(input).toHaveAttribute('readonly', '');
-    await expect(page.getByTestId('composer-send')).toBeDisabled();
+    await expect(assistantPanel(page).getByTestId('composer-send')).toBeDisabled();
 
-    await page.getByTestId('composer-cancel').click();
+    await assistantPanel(page).getByTestId('composer-cancel').click();
 
-    const assistantMessage = page.locator('[data-testid="chat-message"][data-role="assistant"]');
+    const assistantMessage = assistantPanel(page).locator(
+      '[data-testid="chat-message"][data-role="assistant"]',
+    );
     await expect(assistantMessage).toHaveCount(1);
     await expect(assistantMessage.locator('[data-testid="message-status"]')).toContainText(
       'Отменён',
@@ -523,15 +537,16 @@ test('отказ хода показывает причину и сохраня�
     });
 
     await signInOwner(page);
-    await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/assistant`);
-    await page.getByTestId('create-session').click();
-    await expect(page.getByTestId('empty-thread')).toBeVisible();
+    await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/board`);
+    await expect(assistantPanel(page).getByTestId('empty-thread')).toBeVisible();
 
-    const input = page.getByTestId('composer-input');
+    const input = assistantPanel(page).getByTestId('composer-input');
     await input.fill('Проверка отказа');
     await input.press('Enter');
 
-    const assistantMessage = page.locator('[data-testid="chat-message"][data-role="assistant"]');
+    const assistantMessage = assistantPanel(page).locator(
+      '[data-testid="chat-message"][data-role="assistant"]',
+    );
     await expect(assistantMessage).toHaveCount(1);
     await expect(assistantMessage.locator('[data-testid="message-status"]')).toContainText(
       'Отказ хода',
@@ -556,15 +571,16 @@ test('отказ первой модели цепочки: ход переклю
     });
 
     await signInOwner(page);
-    await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/assistant`);
-    await page.getByTestId('create-session').click();
-    await expect(page.getByTestId('empty-thread')).toBeVisible();
+    await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/board`);
+    await expect(assistantPanel(page).getByTestId('empty-thread')).toBeVisible();
 
-    const input = page.getByTestId('composer-input');
+    const input = assistantPanel(page).getByTestId('composer-input');
     await input.fill('Проверка fallback');
     await input.press('Enter');
 
-    const assistantMessage = page.locator('[data-testid="chat-message"][data-role="assistant"]');
+    const assistantMessage = assistantPanel(page).locator(
+      '[data-testid="chat-message"][data-role="assistant"]',
+    );
     await expect(assistantMessage).toHaveCount(1);
     await expect(assistantMessage.locator('[data-testid="message-text"]')).toContainText(
       'Ответ фиктивного провайдера: Проверка fallback',

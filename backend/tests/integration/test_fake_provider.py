@@ -12,14 +12,25 @@ import socket
 import uuid
 from collections.abc import AsyncIterator
 from decimal import Decimal
+from typing import Any
 
 import pytest
 import pytest_asyncio
 import uvicorn
 from app.agent.connection import check_connection
-from app.agent.models import MESSAGE_ROLE_ASSISTANT, STREAM_DELTA, TURN_FAILED, TURN_SUCCEEDED
+from app.agent.models import (
+    MESSAGE_ROLE_ASSISTANT,
+    STREAM_DELTA,
+    STREAM_TOOL_CALL_STARTED,
+    TURN_FAILED,
+    TURN_SUCCEEDED,
+)
 from app.agent.runtime import execute_turn
 from app.core.config import get_settings
+from app.tools.catalog import TASK_CREATE_SPEC
+from app.tools.contracts import TOOL_MODE_ALLOWED, ToolBinding, ToolResult, ToolRunContext
+from app.tools.executor import TurnToolExecutor
+from app.tools.registry import TurnToolRegistry
 from scripts.fake_provider import ANSWER_PREFIX, DEFAULT_API_KEY, create_app
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -245,3 +256,48 @@ async def test_connection_check_against_fake_provider(fake_provider_url: str) ->
     assert ok.ok is True
     assert rejected.ok is False
     assert rejected.error == "provider_auth"
+
+
+class _StubTaskCreateTool:
+    """Заглушка тулза офиса: провайдер отдаёт вызов, исполнитель его записывает."""
+
+    name = "task_create"
+    spec = TASK_CREATE_SPEC
+
+    async def execute(self, arguments: dict[str, Any], ctx: ToolRunContext) -> ToolResult:
+        return ToolResult(content="Задача создана")
+
+
+async def test_fake_provider_office_scenario_runs_tool_call(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+    fake_provider_url: str,
+) -> None:
+    """Офисный сценарий отдаёт вызов тулза через настоящий адаптер: ход его исполняет."""
+
+    setup = await prepare_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        models=[ModelSpec(base_url=fake_provider_url, supports_tools=True)],
+        content="Создай задачу: [office:task_create]",
+        api_key=DEFAULT_API_KEY,
+    )
+    registry = TurnToolRegistry(
+        {"task_create": ToolBinding(spec=TASK_CREATE_SPEC, builtin=_StubTaskCreateTool())},
+        {"task_create": TOOL_MODE_ALLOWED},
+    )
+
+    result = await execute_turn(
+        turn_id=setup.turn_id,
+        job_id=setup.job_id,
+        registry=registry,
+        executor_factory=lambda scope: TurnToolExecutor(scope=scope),
+    )
+
+    assert result == TURN_SUCCEEDED
+    events = await read_stream_events(db_session, setup.session_id)
+    started = [event for event in events if event.type == STREAM_TOOL_CALL_STARTED]
+    assert [event.data["name"] for event in started] == ["task_create"]

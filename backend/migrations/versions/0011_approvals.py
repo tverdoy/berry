@@ -43,9 +43,7 @@ def upgrade() -> None:
     op.rename_table("tool_approvals", "approvals")
 
     # Ограничения и индексы переименовываются под новое имя таблицы.
-    op.drop_constraint(
-        op.f("ck_tool_approvals_tool_approvals_status"), "approvals", type_="check"
-    )
+    op.drop_constraint(op.f("ck_tool_approvals_tool_approvals_status"), "approvals", type_="check")
     op.create_check_constraint(
         op.f("ck_approvals_approvals_status"),
         "approvals",
@@ -73,7 +71,9 @@ def upgrade() -> None:
     # Вызов тулза — не более одного подтверждения: уникальность становится частичной,
     # потому что у приёмки задачи вызова нет.
     op.drop_constraint(op.f("uq_tool_approvals_tool_call_id"), "approvals", type_="unique")
-    op.alter_column("approvals", "tool_call_id", existing_type=postgresql.UUID(as_uuid=True), nullable=True)
+    op.alter_column(
+        "approvals", "tool_call_id", existing_type=postgresql.UUID(as_uuid=True), nullable=True
+    )
     op.create_index(
         "uq_approvals_tool_call_id",
         "approvals",
@@ -87,12 +87,8 @@ def upgrade() -> None:
         "approvals",
         sa.Column("kind", sa.String(length=16), nullable=False, server_default="tool_call"),
     )
-    op.add_column(
-        "approvals", sa.Column("task_id", postgresql.UUID(as_uuid=True), nullable=True)
-    )
-    op.add_column(
-        "approvals", sa.Column("step_id", postgresql.UUID(as_uuid=True), nullable=True)
-    )
+    op.add_column("approvals", sa.Column("task_id", postgresql.UUID(as_uuid=True), nullable=True))
+    op.add_column("approvals", sa.Column("step_id", postgresql.UUID(as_uuid=True), nullable=True))
     op.add_column("approvals", sa.Column("summary", sa.Text(), nullable=True))
     op.alter_column("approvals", "tool_name", existing_type=sa.String(length=128), nullable=True)
     op.alter_column(
@@ -148,7 +144,9 @@ def downgrade() -> None:
     # подтверждения вызовов и их статусы сохраняются.
     op.execute(sa.text("DELETE FROM approvals WHERE tool_call_id IS NULL"))
     op.drop_index("uq_approvals_tool_call_id", table_name="approvals")
-    op.alter_column("approvals", "tool_call_id", existing_type=postgresql.UUID(as_uuid=True), nullable=False)
+    op.alter_column(
+        "approvals", "tool_call_id", existing_type=postgresql.UUID(as_uuid=True), nullable=False
+    )
     op.create_unique_constraint("uq_tool_approvals_tool_call_id", "approvals", ["tool_call_id"])
     op.alter_column("approvals", "tool_name", existing_type=sa.String(length=128), nullable=False)
     op.alter_column(

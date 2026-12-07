@@ -8,8 +8,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from app.agent.models import AgentSession, AgentTurn
 from app.office.contracts import APPROVAL_KIND_PLAN_CHANGE, APPROVAL_KIND_TOOL_CALL
-from app.office.models import Task, TaskStep
-from app.tools.models import ToolApproval
+from app.office.models import Approval, Task, TaskStep
 from app.workflow.contracts import (
     ATTEMPT_QUEUED,
     ATTEMPT_RUNNING,
@@ -399,7 +398,7 @@ async def test_existing_approval_keeps_kind_and_status(
 
     agent_session, turn = await _session_with_turn(db_session, workspace_id, project_id)
 
-    approval = ToolApproval(
+    approval = Approval(
         session_id=agent_session.id,
         turn_id=turn.id,
         tool_name="git_push",
@@ -430,7 +429,7 @@ async def test_plan_change_approval_links_version(
     version = await _version(db_session, plan, version=2, status=VERSION_PENDING_APPROVAL)
     agent_session, turn = await _session_with_turn(db_session, workspace_id, project_id)
 
-    approval = ToolApproval(
+    approval = Approval(
         session_id=agent_session.id,
         turn_id=turn.id,
         kind=APPROVAL_KIND_PLAN_CHANGE,

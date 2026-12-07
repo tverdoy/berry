@@ -263,8 +263,7 @@ def _check_limits(plan: PlanDefinition, settings: Settings) -> list[PlanProblem]
             problems.append(
                 PlanProblem(
                     PROBLEM_LIMIT_ABOVE_DEFAULT,
-                    f"max_attempts ноды {node.key} выше настройки "
-                    f"{settings.workflow_max_attempts}",
+                    f"max_attempts ноды {node.key} выше настройки {settings.workflow_max_attempts}",
                     node.key,
                 )
             )
@@ -288,9 +287,7 @@ def validate_plan(
 
     nodes_raw = raw.get("nodes")
     if not isinstance(nodes_raw, list):
-        problems.append(
-            PlanProblem(PROBLEM_INVALID_STRUCTURE, "План должен содержать список нод")
-        )
+        problems.append(PlanProblem(PROBLEM_INVALID_STRUCTURE, "План должен содержать список нод"))
         return PlanValidation(None, tuple(problems))
 
     for item in nodes_raw:

@@ -38,7 +38,6 @@ from app.agent.sessions import (
     get_session,
     latest_sandbox_run,
     list_sessions,
-    list_tool_approvals,
     list_tool_calls,
     session_totals,
 )
@@ -57,7 +56,9 @@ from app.core.db import get_db_session, get_session_factory, session_scope
 from app.core.errors import NotFoundError
 from app.core.logging import get_logger
 from app.identity.policy import Action, ActorContext, authorize
-from app.tools.models import AgentToolCall, SandboxRun, ToolApproval
+from app.office.approvals import list_session_approvals
+from app.office.models import Approval
+from app.tools.models import AgentToolCall, SandboxRun
 
 log = get_logger(__name__)
 
@@ -294,7 +295,7 @@ def _usage_response(row: AgentUsage) -> UsageResponse:
     )
 
 
-def _tool_call_response(call: AgentToolCall, approval: ToolApproval | None) -> ToolCallResponse:
+def _tool_call_response(call: AgentToolCall, approval: Approval | None) -> ToolCallResponse:
     """Вызов тулза в ответе API: длина результата и запрос подтверждения (D14)."""
 
     result = call.result or ""
@@ -563,7 +564,7 @@ async def list_tool_calls_endpoint(
         session, workspace_id=workspace_id, session_id=session_id, project_id=project_id
     )
     calls = await list_tool_calls(session, agent_session=agent_session, limit=limit)
-    approvals = await list_tool_approvals(session, agent_session=agent_session)
+    approvals = await list_session_approvals(session, session_id=agent_session.id)
     by_call = {item.tool_call_id: item for item in approvals}
     return ToolCallListResponse(
         tool_calls=[_tool_call_response(call, by_call.get(call.id)) for call in calls]

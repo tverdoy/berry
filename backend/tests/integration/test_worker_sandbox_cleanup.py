@@ -15,6 +15,7 @@ import pytest
 from app.agent.models import TURN_FAILED, TURN_RUNNING, TURN_SUCCEEDED, AgentTurn
 from app.agent.sessions import create_session
 from app.events.models import Event
+from app.office.models import Approval
 from app.tools.contracts import (
     APPROVAL_PENDING,
     TOOL_CALL_PENDING_APPROVAL,
@@ -22,7 +23,7 @@ from app.tools.contracts import (
     TOOL_KIND_BUILTIN,
 )
 from app.tools.events import SANDBOX_RUN_STOPPED
-from app.tools.models import AgentToolCall, SandboxRun, ToolApproval
+from app.tools.models import AgentToolCall, SandboxRun
 from app.worker.handlers import sandbox_cleanup_handler
 from app.worker.models import Job
 from app.worker.queue import PERIODIC_JOBS, get_handler
@@ -133,7 +134,7 @@ async def test_sandbox_cleanup_cancels_open_calls_and_approvals(
     )
     db_session.add(call)
     await db_session.flush()
-    approval = ToolApproval(
+    approval = Approval(
         session_id=agent_session.id,
         turn_id=turn.id,
         tool_call_id=call.id,
@@ -169,7 +170,7 @@ async def test_sandbox_cleanup_cancels_open_calls_and_approvals(
         await db_session.execute(select(AgentToolCall).where(AgentToolCall.id == call_id))
     ).scalar_one()
     stored_approval = (
-        await db_session.execute(select(ToolApproval).where(ToolApproval.id == approval_id))
+        await db_session.execute(select(Approval).where(Approval.id == approval_id))
     ).scalar_one()
     assert stored_call.status == "cancelled"
     assert stored_approval.status == "cancelled"
@@ -203,7 +204,7 @@ async def test_cleanup_cancels_open_calls_and_approvals_without_sandbox(
     )
     db_session.add(call)
     await db_session.flush()
-    approval = ToolApproval(
+    approval = Approval(
         session_id=agent_session.id,
         turn_id=turn.id,
         tool_call_id=call.id,
@@ -227,7 +228,7 @@ async def test_cleanup_cancels_open_calls_and_approvals_without_sandbox(
         await db_session.execute(select(AgentToolCall).where(AgentToolCall.id == call_id))
     ).scalar_one()
     stored_approval = (
-        await db_session.execute(select(ToolApproval).where(ToolApproval.id == approval_id))
+        await db_session.execute(select(Approval).where(Approval.id == approval_id))
     ).scalar_one()
     assert stored_call.status == "cancelled"
     assert stored_approval.status == "cancelled"
@@ -261,7 +262,7 @@ async def test_cleanup_keeps_open_calls_of_running_turn(
     )
     db_session.add(call)
     await db_session.flush()
-    approval = ToolApproval(
+    approval = Approval(
         session_id=agent_session.id,
         turn_id=turn.id,
         tool_call_id=call.id,
@@ -285,7 +286,7 @@ async def test_cleanup_keeps_open_calls_of_running_turn(
         await db_session.execute(select(AgentToolCall).where(AgentToolCall.id == call_id))
     ).scalar_one()
     stored_approval = (
-        await db_session.execute(select(ToolApproval).where(ToolApproval.id == approval_id))
+        await db_session.execute(select(Approval).where(Approval.id == approval_id))
     ).scalar_one()
     assert stored_call.status == TOOL_CALL_PENDING_APPROVAL
     assert stored_approval.status == APPROVAL_PENDING

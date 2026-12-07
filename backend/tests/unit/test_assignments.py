@@ -1,4 +1,4 @@
-"""Назначение моделей: порядок цепочки, пропуск отключённых, переопределение проекта."""
+"""Назначение моделей: порядок цепочки, пропуск отключённых, переопределение проекта и роли."""
 
 from __future__ import annotations
 
@@ -228,3 +228,170 @@ async def test_resolution_without_assignment_is_empty(
         await assignments.resolve_chain(db_session, workspace_id=workspace_id, project_id=None)
         == []
     )
+
+
+async def test_role_assignment_overrides_project(
+    db_session: AsyncSession, workspace_id: uuid.UUID, project_id: uuid.UUID
+) -> None:
+    provider = await _provider(db_session, workspace_id)
+    workspace_model = await _model(db_session, provider, "model-a")
+    project_model = await _model(db_session, provider, "model-b")
+    role_model = await _model(db_session, provider, "model-c")
+    await assignments.replace_chain(
+        db_session, workspace_id=workspace_id, project_id=None, model_ids=[workspace_model.id]
+    )
+    await assignments.replace_chain(
+        db_session, workspace_id=workspace_id, project_id=project_id, model_ids=[project_model.id]
+    )
+
+    change = await assignments.replace_chain(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        model_ids=[role_model.id],
+        role_key="developer",
+    )
+
+    assert change.assignment.scope == "role"
+    assert change.assignment.role_key == "developer"
+    assert change.previous_model_ids == []
+
+    resolved = await assignments.resolve_chain(
+        db_session, workspace_id=workspace_id, project_id=project_id, role_key="developer"
+    )
+    assert [item.model.id for item in resolved] == [role_model.id]
+
+
+async def test_role_without_assignment_falls_back_to_project(
+    db_session: AsyncSession, workspace_id: uuid.UUID, project_id: uuid.UUID
+) -> None:
+    provider = await _provider(db_session, workspace_id)
+    workspace_model = await _model(db_session, provider, "model-a")
+    project_model = await _model(db_session, provider, "model-b")
+    await assignments.replace_chain(
+        db_session, workspace_id=workspace_id, project_id=None, model_ids=[workspace_model.id]
+    )
+    await assignments.replace_chain(
+        db_session, workspace_id=workspace_id, project_id=project_id, model_ids=[project_model.id]
+    )
+
+    resolved = await assignments.resolve_chain(
+        db_session, workspace_id=workspace_id, project_id=project_id, role_key="analyst"
+    )
+
+    assert [item.model.id for item in resolved] == [project_model.id]
+
+
+async def test_role_without_assignment_falls_back_to_workspace(
+    db_session: AsyncSession, workspace_id: uuid.UUID, project_id: uuid.UUID
+) -> None:
+    provider = await _provider(db_session, workspace_id)
+    workspace_model = await _model(db_session, provider, "model-a")
+    await assignments.replace_chain(
+        db_session, workspace_id=workspace_id, project_id=None, model_ids=[workspace_model.id]
+    )
+
+    resolved = await assignments.resolve_chain(
+        db_session, workspace_id=workspace_id, project_id=project_id, role_key="tester"
+    )
+
+    assert [item.model.id for item in resolved] == [workspace_model.id]
+
+
+async def test_role_assignment_keeps_project_and_workspace_chains(
+    db_session: AsyncSession, workspace_id: uuid.UUID, project_id: uuid.UUID
+) -> None:
+    provider = await _provider(db_session, workspace_id)
+    workspace_model = await _model(db_session, provider, "model-a")
+    project_model = await _model(db_session, provider, "model-b")
+    role_model = await _model(db_session, provider, "model-c")
+    await assignments.replace_chain(
+        db_session, workspace_id=workspace_id, project_id=None, model_ids=[workspace_model.id]
+    )
+    await assignments.replace_chain(
+        db_session, workspace_id=workspace_id, project_id=project_id, model_ids=[project_model.id]
+    )
+    await assignments.replace_chain(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        model_ids=[role_model.id],
+        role_key="ceo",
+    )
+
+    project_assignment = await assignments.find_assignment(
+        db_session, workspace_id=workspace_id, project_id=project_id
+    )
+    workspace_assignment = await assignments.find_assignment(
+        db_session, workspace_id=workspace_id, project_id=None
+    )
+    role_assignment = await assignments.find_assignment(
+        db_session, workspace_id=workspace_id, project_id=project_id, role_key="ceo"
+    )
+
+    assert project_assignment is not None
+    assert project_assignment.scope == "project"
+    assert workspace_assignment is not None
+    assert workspace_assignment.scope == "workspace"
+    assert role_assignment is not None
+    assert role_assignment.scope == "role"
+    project_chain = await assignments.list_chain(db_session, assignment=project_assignment)
+    workspace_chain = await assignments.list_chain(db_session, assignment=workspace_assignment)
+    assert [model.id for model in project_chain] == [project_model.id]
+    assert [model.id for model in workspace_chain] == [workspace_model.id]
+
+
+async def test_project_chain_does_not_see_role_assignment(
+    db_session: AsyncSession, workspace_id: uuid.UUID, project_id: uuid.UUID
+) -> None:
+    provider = await _provider(db_session, workspace_id)
+    workspace_model = await _model(db_session, provider, "model-a")
+    role_model = await _model(db_session, provider, "model-b")
+    await assignments.replace_chain(
+        db_session, workspace_id=workspace_id, project_id=None, model_ids=[workspace_model.id]
+    )
+    await assignments.replace_chain(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        model_ids=[role_model.id],
+        role_key="developer",
+    )
+
+    resolved = await assignments.resolve_chain(
+        db_session, workspace_id=workspace_id, project_id=project_id
+    )
+
+    assert [item.model.id for item in resolved] == [workspace_model.id]
+
+
+async def test_role_assignment_requires_project(
+    db_session: AsyncSession, workspace_id: uuid.UUID
+) -> None:
+    provider = await _provider(db_session, workspace_id)
+    model = await _model(db_session, provider, "model-a")
+
+    with pytest.raises(ValidationError, match="требует проекта"):
+        await assignments.replace_chain(
+            db_session,
+            workspace_id=workspace_id,
+            project_id=None,
+            model_ids=[model.id],
+            role_key="developer",
+        )
+
+
+async def test_role_chain_rejects_model_of_another_workspace(
+    db_session: AsyncSession, workspace_id: uuid.UUID, project_id: uuid.UUID
+) -> None:
+    provider = await _provider(db_session, workspace_id)
+    model = await _model(db_session, provider, "model-a")
+
+    with pytest.raises(ValidationError, match="принадлежат workspace"):
+        await assignments.replace_chain(
+            db_session,
+            workspace_id=uuid.uuid4(),
+            project_id=project_id,
+            model_ids=[model.id],
+            role_key="developer",
+        )

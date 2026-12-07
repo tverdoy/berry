@@ -19,7 +19,15 @@ down_revision: str | None = "0009_mcp"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-TASK_STATUSES = ("new", "in_progress", "blocked_on_human", "awaiting_acceptance", "blocked", "done", "cancelled")
+TASK_STATUSES = (
+    "new",
+    "in_progress",
+    "blocked_on_human",
+    "awaiting_acceptance",
+    "blocked",
+    "done",
+    "cancelled",
+)
 STEP_STATUSES = ("queued", "running", "waiting_human", "succeeded", "failed", "cancelled")
 STEP_ACTIVE_STATUSES = ("queued", "running", "waiting_human")
 STEP_SOURCES = ("agent", "human")
@@ -360,8 +368,12 @@ def upgrade() -> None:
     # Сессия роли офиса: роль, задача и шаг (D4). Ссылка на шаг остаётся без внешнего
     # ключа: вместе с task_steps.session_id она образовала бы цикл.
     op.add_column("agent_sessions", sa.Column("role_key", sa.String(length=32), nullable=True))
-    op.add_column("agent_sessions", sa.Column("task_id", postgresql.UUID(as_uuid=True), nullable=True))
-    op.add_column("agent_sessions", sa.Column("step_id", postgresql.UUID(as_uuid=True), nullable=True))
+    op.add_column(
+        "agent_sessions", sa.Column("task_id", postgresql.UUID(as_uuid=True), nullable=True)
+    )
+    op.add_column(
+        "agent_sessions", sa.Column("step_id", postgresql.UUID(as_uuid=True), nullable=True)
+    )
     op.create_foreign_key(
         op.f("fk_agent_sessions_task_id_tasks"),
         "agent_sessions",

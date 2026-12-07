@@ -3,16 +3,63 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
+import pytest
+from app.agent.models import (
+    SESSION_ACTIVE,
+    SESSION_KIND_ROLE,
+    TURN_QUEUED,
+    TURN_RUNNING,
+    TURN_SUCCEEDED,
+    AgentSession,
+    AgentTurn,
+)
+from app.agent.turns import RUN_TURN_JOB, complete_turn, mark_running
+from app.core.db import session_scope
 from app.events.models import Event
 from app.events.projections import catch_up, rebuild, workspace_activity_projection
 from app.events.publisher import publish
+from app.office.contracts import (
+    ERROR_NO_HANDOFF,
+    STEP_FAILED,
+    STEP_QUEUED,
+    STEP_RUNNING,
+    STEP_SUCCEEDED,
+    TASK_BLOCKED,
+    TASK_IN_PROGRESS,
+)
+from app.office.events import (
+    TASK_STEP_FINISHED as EVENT_TASK_STEP_FINISHED,
+)
+from app.office.events import (
+    TASK_STEP_STATUS_CHANGED as EVENT_TASK_STEP_STATUS_CHANGED,
+)
+from app.office.models import Task, TaskStep
+from app.office.recover import (
+    RECOVER_INTERVAL_SECONDS,
+    RECOVER_JOB,
+    TURN_EXECUTOR_LOST_CODE,
+    recover_steps,
+)
+from app.office.roles import ROLE_ANALYST
+from app.office.steps import STEP_REASON_TURN_STARTED
 from app.worker import handlers as _handlers  # noqa: F401 - регистрация обработчиков
-from app.worker.models import STATUS_DONE, Job
-from app.worker.queue import claim, enqueue, process_next
+from app.worker.models import STATUS_DONE, STATUS_FAILED, STATUS_RUNNING, Job
+from app.worker.queue import (
+    AGENT_QUEUE,
+    PERIODIC_JOBS,
+    claim,
+    enqueue,
+    get_handler,
+    process_next,
+)
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from tests.helpers import read_events
 
 PROJECTION = workspace_activity_projection
 
@@ -132,3 +179,261 @@ async def test_rebuild_after_state_loss_matches_original(
     assert applied == 4
     assert await PROJECTION.read_state(db_session) == state_before
     assert await _events_count(db_session) == events_before
+
+
+async def _step_graph(
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    step_status: str = STEP_RUNNING,
+    turn_status: str = TURN_RUNNING,
+    job_status: str = STATUS_FAILED,
+    with_turn: bool = True,
+) -> tuple[Task, TaskStep, AgentTurn | None, Job | None]:
+    """Задача со шагом аналитика, сессией роли, ходом и задачей хода в очереди."""
+
+    task = Task(
+        workspace_id=workspace_id,
+        project_id=project_id,
+        title="Задача офиса",
+        description="",
+        status=TASK_IN_PROGRESS,
+        current_role=ROLE_ANALYST,
+    )
+    session.add(task)
+    await session.flush()
+    step = TaskStep(task_id=task.id, seq=1, role_key=ROLE_ANALYST, status=step_status)
+    session.add(step)
+    await session.flush()
+    if not with_turn:
+        await session.commit()
+        return task, step, None, None
+
+    agent_session = AgentSession(
+        workspace_id=workspace_id,
+        project_id=project_id,
+        title="Шаг задачи",
+        status=SESSION_ACTIVE,
+        kind=SESSION_KIND_ROLE,
+        role_key=ROLE_ANALYST,
+        task_id=task.id,
+        step_id=step.id,
+    )
+    session.add(agent_session)
+    await session.flush()
+    turn = AgentTurn(session_id=agent_session.id, status=turn_status)
+    session.add(turn)
+    await session.flush()
+    job = await enqueue(
+        session,
+        type=RUN_TURN_JOB,
+        payload={"turn_id": str(turn.id)},
+        queue=AGENT_QUEUE,
+        max_attempts=1,
+    )
+    job.status = job_status
+    if job_status == STATUS_RUNNING:
+        job.attempts = 1
+        job.lease_expires_at = datetime.now(UTC) + timedelta(seconds=60)
+    turn.job_id = job.id
+    step.session_id = agent_session.id
+    step.turn_id = turn.id
+    await session.commit()
+    return task, step, turn, job
+
+
+async def test_recover_finishes_step_whose_turn_completed(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+) -> None:
+    """Ход шага завершён, шаг активен: восстановление закрывает шаг по итогу хода (D15)."""
+
+    task, step, _, _ = await _step_graph(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        turn_status=TURN_SUCCEEDED,
+    )
+    task_id, step_id = task.id, step.id
+
+    recovered = await recover_steps(db_session)
+    await db_session.commit()
+
+    assert recovered == 1
+    stored = await db_session.get(TaskStep, step_id, populate_existing=True)
+    assert stored is not None
+    assert stored.status == STEP_FAILED
+    assert stored.error_code == ERROR_NO_HANDOFF
+    task_row = await db_session.get(Task, task_id, populate_existing=True)
+    assert task_row is not None
+    assert task_row.status == TASK_BLOCKED
+    assert len(await read_events(db_session, event_type=EVENT_TASK_STEP_FINISHED)) == 1
+
+
+async def test_recover_finishes_step_with_lost_executor(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+) -> None:
+    """Исполнитель хода потерян: шаг отказывает с кодом причины хода, задача блокируется."""
+
+    task, step, turn, _ = await _step_graph(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        job_status=STATUS_FAILED,
+    )
+    assert turn is not None
+    task_id, step_id, turn_id = task.id, step.id, turn.id
+
+    recovered = await recover_steps(db_session)
+    await db_session.commit()
+
+    assert recovered == 1
+    stored = await db_session.get(TaskStep, step_id, populate_existing=True)
+    assert stored is not None
+    assert stored.status == STEP_FAILED
+    assert stored.error_code == TURN_EXECUTOR_LOST_CODE
+    task_row = await db_session.get(Task, task_id, populate_existing=True)
+    assert task_row is not None
+    assert task_row.status == TASK_BLOCKED
+    lost_turn = await db_session.get(AgentTurn, turn_id, populate_existing=True)
+    assert lost_turn is not None
+    assert lost_turn.error_code == TURN_EXECUTOR_LOST_CODE
+
+
+async def test_recover_keeps_step_in_final_state(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+) -> None:
+    """Шаг в итоговом состоянии восстановление не трогает (D15)."""
+
+    task, step, _, _ = await _step_graph(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        step_status=STEP_SUCCEEDED,
+        turn_status=TURN_SUCCEEDED,
+    )
+    task_id, step_id = task.id, step.id
+    events_before = len(await read_events(db_session))
+
+    recovered = await recover_steps(db_session)
+    await db_session.commit()
+
+    assert recovered == 0
+    stored = await db_session.get(TaskStep, step_id, populate_existing=True)
+    assert stored is not None
+    assert stored.status == STEP_SUCCEEDED
+    task_row = await db_session.get(Task, task_id, populate_existing=True)
+    assert task_row is not None
+    assert task_row.status == TASK_IN_PROGRESS
+    assert len(await read_events(db_session)) == events_before
+
+
+async def test_recover_keeps_step_with_live_executor(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+) -> None:
+    """Ход с живым исполнителем и шаг без хода восстановление не трогает (D15)."""
+
+    _, step, _, _ = await _step_graph(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        job_status=STATUS_RUNNING,
+    )
+    _, waiting, _, _ = await _step_graph(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        step_status=STEP_QUEUED,
+        with_turn=False,
+    )
+    step_id, waiting_id = step.id, waiting.id
+    events_before = len(await read_events(db_session))
+
+    recovered = await recover_steps(db_session)
+    await db_session.commit()
+
+    assert recovered == 0
+    stored = await db_session.get(TaskStep, step_id, populate_existing=True)
+    assert stored is not None
+    assert stored.status == STEP_RUNNING
+    without_turn = await db_session.get(TaskStep, waiting_id, populate_existing=True)
+    assert without_turn is not None
+    assert without_turn.status == STEP_QUEUED
+    assert len(await read_events(db_session)) == events_before
+
+
+async def test_worker_run_turn_marks_step_running_and_closes_it(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Воркер переводит шаг в running и закрывает его по итогу хода (D3, D15)."""
+
+    task, step, turn, _ = await _step_graph(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        step_status=STEP_QUEUED,
+        turn_status=TURN_QUEUED,
+        job_status="queued",
+    )
+    assert turn is not None
+    task_id, step_id = task.id, step.id
+
+    @asynccontextmanager
+    async def fake_wiring(**_: object) -> AsyncIterator[None]:
+        yield None
+
+    async def fake_execute_turn(*, turn_id: uuid.UUID, **_: object) -> str:
+        async with session_scope() as session:
+            stored = await session.get(AgentTurn, turn_id)
+            assert stored is not None
+            await mark_running(session, turn=stored)
+            await complete_turn(session, turn=stored)
+        return TURN_SUCCEEDED
+
+    monkeypatch.setattr("app.worker.handlers.turn_wiring", fake_wiring)
+    monkeypatch.setattr("app.worker.handlers.execute_turn", fake_execute_turn)
+
+    assert await process_next("worker-step", queues=(AGENT_QUEUE,)) is True
+
+    stored = await db_session.get(TaskStep, step_id, populate_existing=True)
+    assert stored is not None
+    assert stored.status == STEP_FAILED
+    assert stored.error_code == ERROR_NO_HANDOFF
+    task_row = await db_session.get(Task, task_id, populate_existing=True)
+    assert task_row is not None
+    assert task_row.status == TASK_BLOCKED
+
+    changed = await read_events(db_session, event_type=EVENT_TASK_STEP_STATUS_CHANGED)
+    assert [event.payload["reason"] for event in changed] == [STEP_REASON_TURN_STARTED]
+    assert len(await read_events(db_session, event_type=EVENT_TASK_STEP_FINISHED)) == 1
+
+
+def test_office_recover_is_periodic_and_registered() -> None:
+    """Задача `office.recover` ставится раз в минуту и имеет обработчик (D15)."""
+
+    assert PERIODIC_JOBS[RECOVER_JOB] == RECOVER_INTERVAL_SECONDS
+    assert get_handler(RECOVER_JOB) is not None
+
+
+def test_turn_executor_lost_code_matches_agent_runtime() -> None:
+    """Код потери исполнителя у шага и у хода один и тот же."""
+
+    from app.agent.runtime import WORKER_INTERRUPTED_CODE
+
+    assert TURN_EXECUTOR_LOST_CODE == WORKER_INTERRUPTED_CODE

@@ -1,16 +1,32 @@
-"""Каталог встроенных тулзов: состав, режимы, обязательный approval, схемы (D3).
+"""Каталог встроенных тулзов: состав, режимы, обязательный approval, схемы (D3, D7).
 
 Каталог — единственный источник описаний тулзов для модели и для политики
 проекта: проверяется, что он полон, непротиворечив и соответствует таблице
-аргументов design.md.
+аргументов design.md. Отдельно проверяются тулзы офиса: режим по умолчанию
+`allowed`, отсутствие потребности в песочнице и отключение тулза офиса политикой
+проекта (D7).
 """
 
 from __future__ import annotations
 
+import uuid
+from typing import Any, cast
+
+from app.office.contracts import ARTIFACT_KINDS
 from app.tools.builtin.subagent import SUBAGENT_SPEC
 from app.tools.catalog import BUILTIN_SPECS
-from app.tools.contracts import TOOL_KIND_SUBAGENT, ToolSpec
+from app.tools.contracts import (
+    TOOL_KIND_BUILTIN,
+    TOOL_KIND_SUBAGENT,
+    TOOL_MODE_ALLOWED,
+    TOOL_MODE_DISABLED,
+    ToolSpec,
+)
 from app.tools.executor import catalog_specs
+from app.tools.models import ProjectToolPolicy
+from app.tools.policy import effective_mode
+from app.tools.registry import build_registry
+from sqlalchemy.ext.asyncio import AsyncSession
 
 # Состав каталога по таблице тулзов design.md (D3).
 EXPECTED_TOOLS = (
@@ -26,6 +42,26 @@ EXPECTED_TOOLS = (
     "git_push",
     "git_open_pr",
     "subagent_spawn",
+    "task_create",
+    "task_comment",
+    "handoff",
+    "ask_human",
+    "request_acceptance",
+    "artifact_create",
+    "artifact_list",
+    "open_surface",
+)
+
+# Тулзы офиса: задачи, handoff, вопросы, приёмка, артефакты и поверхности (D7).
+OFFICE_TOOLS = (
+    "task_create",
+    "task_comment",
+    "handoff",
+    "ask_human",
+    "request_acceptance",
+    "artifact_create",
+    "artifact_list",
+    "open_surface",
 )
 
 # Тулзы, которые человек подтверждает всегда (D3).
@@ -45,6 +81,14 @@ REQUIRED_ARGUMENTS = {
     "git_push": (),
     "git_open_pr": ("title",),
     "subagent_spawn": ("task",),
+    "task_create": ("title",),
+    "task_comment": ("content",),
+    "handoff": ("to_role",),
+    "ask_human": ("question",),
+    "request_acceptance": ("summary",),
+    "artifact_create": ("kind", "title"),
+    "artifact_list": (),
+    "open_surface": ("surface",),
 }
 
 # Значения по умолчанию из таблицы аргументов design.md (D3).
@@ -56,12 +100,62 @@ ARGUMENT_DEFAULTS = {
     ("git_log", "limit"): 20,
 }
 
+PROJECT_ID = uuid.uuid4()
+
+
+class _PolicyScalars:
+    """Строки результата запроса политик."""
+
+    def __init__(self, policies: list[ProjectToolPolicy]) -> None:
+        self._policies = policies
+
+    def all(self) -> list[ProjectToolPolicy]:
+        return list(self._policies)
+
+
+class _PolicyResult:
+    """Результат запроса политики: одна строка или их список."""
+
+    def __init__(self, policies: list[ProjectToolPolicy]) -> None:
+        self._policies = policies
+
+    def scalar_one_or_none(self) -> ProjectToolPolicy | None:
+        return self._policies[0] if self._policies else None
+
+    def scalars(self) -> _PolicyScalars:
+        return _PolicyScalars(self._policies)
+
+
+class _PolicySession:
+    """Сессия под тест: политика проекта отключает указанный тулз."""
+
+    def __init__(self, tool_name: str, mode: str) -> None:
+        self._tool_name = tool_name
+        self._mode = mode
+
+    async def execute(self, statement: Any) -> _PolicyResult:
+        return _PolicyResult(
+            [
+                ProjectToolPolicy(
+                    project_id=PROJECT_ID,
+                    tool_name=self._tool_name,
+                    mode=self._mode,
+                )
+            ]
+        )
+
 
 def _spec(name: str) -> ToolSpec:
     for spec in BUILTIN_SPECS:
         if spec.name == name:
             return spec
     raise AssertionError(f"Тулз {name} отсутствует в каталоге")
+
+
+def _session(tool_name: str, mode: str) -> AsyncSession:
+    """Сессия под тест с переопределением режима одного тулза."""
+
+    return cast(AsyncSession, _PolicySession(tool_name, mode))
 
 
 def test_catalog_contains_all_builtin_tools() -> None:
@@ -151,3 +245,81 @@ def test_subagent_spec_is_reused_from_builtin() -> None:
 
     assert SUBAGENT_SPEC in BUILTIN_SPECS
     assert _spec("subagent_spawn").kind == TOOL_KIND_SUBAGENT
+
+
+def test_office_tools_are_in_catalog() -> None:
+    """Каталог содержит восемь тулзов офиса (D7)."""
+
+    names = {spec.name for spec in BUILTIN_SPECS}
+    for name in OFFICE_TOOLS:
+        assert name in names, name
+    assert len(OFFICE_TOOLS) == 8
+
+
+def test_office_tools_default_mode_is_allowed() -> None:
+    """Режим по умолчанию тулзов офиса — allowed: подтверждает человек офиса (D7)."""
+
+    for name in OFFICE_TOOLS:
+        assert _spec(name).default_mode == TOOL_MODE_ALLOWED, name
+
+
+def test_office_tools_do_not_require_sandbox() -> None:
+    """Тулзы офиса не работают с рабочей копией: песочница им не нужна (D7)."""
+
+    for name in OFFICE_TOOLS:
+        assert _spec(name).requires_sandbox is False, name
+
+
+def test_office_tools_are_builtin_without_mandatory_approval() -> None:
+    """Тулзы офиса — встроенные и без обязательного подтверждения (D7)."""
+
+    for name in OFFICE_TOOLS:
+        spec = _spec(name)
+        assert spec.kind == TOOL_KIND_BUILTIN, name
+        assert spec.approval_mandatory is False, name
+
+
+def test_office_tools_have_descriptions() -> None:
+    """У каждого тулза офиса есть описание для модели."""
+
+    for name in OFFICE_TOOLS:
+        assert _spec(name).description.strip(), name
+
+
+def test_office_tools_have_no_unexpected_arguments() -> None:
+    """Схемы тулзов офиса запрещают лишние аргументы (D3)."""
+
+    for name in OFFICE_TOOLS:
+        spec = _spec(name)
+        assert spec.parameters.get("additionalProperties") is False, name
+        required = set(spec.parameters.get("required", ()))
+        assert required <= set(spec.parameters.get("properties", {})), name
+
+
+def test_artifact_kind_enum_matches_office_contract() -> None:
+    """Вид артефакта в схеме совпадает с видами офисного контракта (D9)."""
+
+    properties = _spec("artifact_create").parameters.get("properties", {})
+    assert properties["kind"].get("enum") == list(ARTIFACT_KINDS)
+
+
+async def test_project_policy_disables_office_tool() -> None:
+    """Политика проекта отключает тулз офиса: режим `disabled` (D7)."""
+
+    spec = _spec("task_create")
+    session = _session("task_create", TOOL_MODE_DISABLED)
+
+    mode = await effective_mode(session, project_id=PROJECT_ID, spec=spec)
+
+    assert mode == TOOL_MODE_DISABLED
+
+
+async def test_disabled_office_tool_is_not_offered_to_model() -> None:
+    """Отключённый тулз офиса не попадает в описания модели, но остаётся известен."""
+
+    session = _session("task_create", TOOL_MODE_DISABLED)
+
+    registry = await build_registry(session, project_id=PROJECT_ID, builtins={})
+
+    assert "task_create" not in {definition.name for definition in registry.definitions()}
+    assert registry.get("task_create") is not None

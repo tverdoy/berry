@@ -215,6 +215,20 @@ async def _create_chain(
     return model_ids
 
 
+async def seed_model_chain(
+    db_session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    models: Sequence[ModelSpec],
+    api_key: str = TEST_API_KEY,
+) -> list[uuid.UUID]:
+    """Провайдеры, модели и назначение цепочки на workspace: без них ход не создаётся."""
+
+    return await _create_chain(
+        db_session, workspace_id=workspace_id, models=models, api_key=api_key
+    )
+
+
 async def _add_turn(
     db_session: AsyncSession,
     *,

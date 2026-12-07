@@ -95,6 +95,8 @@ class ModelAssignmentUpdatedPayload(BaseModel):
     entity_id: str
     scope: str
     project_id: str | None = None
+    # Ключ роли у назначения с областью `role`: идентификатор, а не секрет (D8).
+    role_key: str | None = None
     previous_model_ids: list[str] = Field(default_factory=list)
     new_model_ids: list[str] = Field(default_factory=list)
 

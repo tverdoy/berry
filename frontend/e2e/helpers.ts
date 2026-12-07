@@ -256,7 +256,6 @@ export interface PendingApproval {
 /** Запрос подтверждения сессии по имени тулза: ход ждёт решения человека (D4). */
 export async function waitForApproval(
   api: APIRequestContext,
-  workspaceId: string,
   projectId: string,
   sessionId: string,
   toolName: string,
@@ -264,17 +263,17 @@ export async function waitForApproval(
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
     const response = await api.get(
-      `/api/workspaces/${workspaceId}/projects/${projectId}/approvals?status=pending&limit=100`,
+      `/api/approvals?status=pending&kind=tool_call&project_id=${projectId}&limit=100`,
     );
     if (response.ok()) {
       const page = (await response.json()) as {
-        approvals: Array<{ id: string; session_id: string; tool_name: string }>;
+        approvals: Array<{ id: string; session_id: string; tool_name: string | null }>;
       };
       const found = page.approvals.find(
         (item) => item.session_id === sessionId && item.tool_name === toolName,
       );
       if (found) {
-        return { id: found.id, tool_name: found.tool_name };
+        return { id: found.id, tool_name: found.tool_name ?? toolName };
       }
     }
     await delay(250);
@@ -391,4 +390,231 @@ export async function seedModelChain(
     throw new Error(`Назначение не сохранено (${assignment.status()}): ${await assignment.text()}`);
   }
   return { providerId: providerBody.id, modelIds };
+}
+
+/** Модели офиса: идентификатор в БД по имени модели у провайдера. */
+export interface OfficeModels {
+  providerId: string;
+  /** Имя модели у провайдера → идентификатор модели в БД. */
+  idsByName: Record<string, string>;
+}
+
+/**
+ * Провайдер фиктивного сервера с моделями офиса и цепочкой workspace.
+ *
+ * Сообщение шага задачи собирает офис, поэтому меток `[office:...]` в нём нет: сценарий
+ * шага задаёт модель с именем `fake-office-*`, назначенная на роль проекта. Цепочку
+ * workspace получает только `workspaceModel` — основная сессия проекта идёт по ней.
+ */
+export async function seedOfficeModels(
+  api: APIRequestContext,
+  csrf: string,
+  workspaceId: string,
+  options: { providerName: string; workspaceModel: string; officeModels: string[] },
+): Promise<OfficeModels> {
+  const headers = { 'X-CSRF-Token': csrf };
+  const provider = await api.post(`/api/workspaces/${workspaceId}/providers`, {
+    headers,
+    data: {
+      name: options.providerName,
+      type: 'openai_compatible',
+      base_url: FAKE_PROVIDER_BASE_URL,
+      api_key: FAKE_PROVIDER_API_KEY,
+    },
+  });
+  if (!provider.ok()) {
+    throw new Error(`Провайдер не создан (${provider.status()}): ${await provider.text()}`);
+  }
+  const providerBody = (await provider.json()) as { id: string };
+
+  const idsByName: Record<string, string> = {};
+  for (const modelId of [options.workspaceModel, ...options.officeModels]) {
+    const model = await api.post(
+      `/api/workspaces/${workspaceId}/providers/${providerBody.id}/models`,
+      {
+        headers,
+        data: {
+          model_id: modelId,
+          display_name: modelId,
+          context_window: 128000,
+          max_output_tokens: 4096,
+          // Ход роли получает реестр тулзов только у модели с поддержкой тулзов (D1).
+          supports_tools: true,
+        },
+      },
+    );
+    if (!model.ok()) {
+      throw new Error(`Модель ${modelId} не создана (${model.status()}): ${await model.text()}`);
+    }
+    const modelBody = (await model.json()) as { id: string };
+    idsByName[modelId] = modelBody.id;
+  }
+
+  const workspaceModelId = idsByName[options.workspaceModel];
+  if (!workspaceModelId) {
+    throw new Error(`Модель ${options.workspaceModel} не зарегистрирована`);
+  }
+  const assignment = await api.put(`/api/workspaces/${workspaceId}/model-assignments`, {
+    headers,
+    data: { model_ids: [workspaceModelId] },
+  });
+  if (!assignment.ok()) {
+    throw new Error(`Назначение не сохранено (${assignment.status()}): ${await assignment.text()}`);
+  }
+  return { providerId: providerBody.id, idsByName };
+}
+
+/** Цепочка моделей роли проекта: шаг этой роли идёт по ней (D8). */
+export async function assignRoleModels(
+  api: APIRequestContext,
+  csrf: string,
+  projectId: string,
+  roleKey: string,
+  modelIds: string[],
+): Promise<void> {
+  const response = await api.put(`/api/projects/${projectId}/roles/${roleKey}/assignment`, {
+    headers: { 'X-CSRF-Token': csrf },
+    data: { model_ids: modelIds },
+  });
+  if (!response.ok()) {
+    throw new Error(
+      `Назначение роли ${roleKey} не сохранено (${response.status()}): ${await response.text()}`,
+    );
+  }
+}
+
+/** Ожидающий вопрос роли человеку. */
+export interface PendingQuestion {
+  id: string;
+  task_id: string;
+  step_id: string;
+  question: string;
+}
+
+/** Ожидающий вопрос проекта: ход роли ждёт ответа человека. */
+export async function waitForPendingQuestion(
+  api: APIRequestContext,
+  projectId: string,
+  timeoutMs = 90_000,
+): Promise<PendingQuestion> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const response = await api.get(`/api/projects/${projectId}/questions?status=pending&limit=50`);
+    if (response.ok()) {
+      const page = (await response.json()) as { questions: PendingQuestion[] };
+      const found = page.questions[0];
+      if (found) {
+        return found;
+      }
+    }
+    await delay(250);
+  }
+  throw new Error('Вопрос роли человеку не появился');
+}
+
+/** Ожидающая приёмка задачи. */
+export interface PendingAcceptance {
+  id: string;
+  task_id: string | null;
+  summary: string | null;
+}
+
+/** Ожидающая приёмка задачи проекта: ход роли ждёт решения человека. */
+export async function waitForPendingAcceptance(
+  api: APIRequestContext,
+  projectId: string,
+  timeoutMs = 90_000,
+): Promise<PendingAcceptance> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const response = await api.get(
+      `/api/approvals?status=pending&kind=task_acceptance&project_id=${projectId}&limit=100`,
+    );
+    if (response.ok()) {
+      const page = (await response.json()) as { approvals: PendingAcceptance[] };
+      const found = page.approvals[0];
+      if (found) {
+        return found;
+      }
+    }
+    await delay(250);
+  }
+  throw new Error('Запрос приёмки задачи не появился');
+}
+
+/** Статус задачи дошёл до одного из ожидаемых. */
+export async function waitForTaskStatus(
+  api: APIRequestContext,
+  taskId: string,
+  statuses: string[],
+  timeoutMs = 90_000,
+): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  let last = 'unknown';
+  while (Date.now() < deadline) {
+    const response = await api.get(`/api/tasks/${taskId}`);
+    if (response.ok()) {
+      const card = (await response.json()) as { task: { status: string } };
+      last = card.task.status;
+      if (statuses.includes(last)) {
+        return last;
+      }
+    }
+    await delay(250);
+  }
+  throw new Error(`Статус задачи не дошёл до ${statuses.join(' или ')}: ${last}`);
+}
+
+/** Задача проекта по названию: её создаёт ассистент, идентификатор заранее неизвестен. */
+export async function findProjectTaskByTitle(
+  api: APIRequestContext,
+  projectId: string,
+  title: string,
+  timeoutMs = 90_000,
+): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const response = await api.get(`/api/projects/${projectId}/tasks`);
+    if (response.ok()) {
+      const tasks = (await response.json()) as Array<{ id: string; title: string }>;
+      const found = tasks.find((task) => task.title === title);
+      if (found) {
+        return found.id;
+      }
+    }
+    await delay(250);
+  }
+  throw new Error(`Задача «${title}» не появилась в проекте`);
+}
+
+/** Основная сессия проекта: её идентификатор и отсутствие активного хода. */
+export async function waitForMainSessionIdle(
+  api: APIRequestContext,
+  workspaceId: string,
+  projectId: string,
+  timeoutMs = 120_000,
+): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const response = await api.get(
+      `/api/workspaces/${workspaceId}/projects/${projectId}/agent-sessions`,
+    );
+    if (response.ok()) {
+      const sessions = (await response.json()) as Array<{ id: string }>;
+      const sessionId = sessions[0]?.id;
+      if (sessionId) {
+        const detail = await api.get(
+          `/api/workspaces/${workspaceId}/projects/${projectId}/agent-sessions/${sessionId}`,
+        );
+        if (detail.ok()) {
+          const body = (await detail.json()) as { active_turn: unknown | null };
+          if (!body.active_turn) {
+            return sessionId;
+          }
+        }
+      }
+    }
+    await delay(250);
+  }
+  throw new Error('Ход основной сессии проекта не завершился');
 }

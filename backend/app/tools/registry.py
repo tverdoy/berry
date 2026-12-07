@@ -1,9 +1,10 @@
-"""Реестр тулзов хода: каталог, политика проекта и привязки MCP-серверов (D3, D8).
+"""Реестр тулзов хода: каталог, политика проекта, набор роли и привязки MCP (D3, D8).
 
 Реестр отвечает на два вопроса хода: какие тулзы показать модели и какой тулз
 исполнить по имени. Отключённый тулз модели не предлагается, но остаётся
 известным реестру: вызов отключённого тулза даёт `tool_disabled`, а не
-`tool_not_found` (D3).
+`tool_not_found` (D3). Тулз вне набора роли в реестр не попадает вовсе: его вызов
+даёт `tool_not_found` (D2).
 
 Реализации встроенных тулзов приходят снаружи: сборка хода знает объекты,
 исполняющие файловые тулзы, команды и git, и передаёт отображение имя →
@@ -19,6 +20,7 @@ from collections.abc import Mapping, Sequence
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.adapters import ToolDefinition
+from app.office.contracts import RoleContext
 from app.tools.contracts import (
     TOOL_MODE_DISABLED,
     BuiltinTool,
@@ -93,11 +95,16 @@ async def build_registry(
     builtins: Mapping[str, BuiltinTool] | None = None,
     mcp: McpService | None = None,
     specs: Sequence[ToolSpec] | None = None,
+    role: RoleContext | None = None,
 ) -> TurnToolRegistry:
     """Собирает реестр хода: каталог, режимы проекта и привязки MCP (D3, D8).
 
     Режимы тулзов берутся из политики проекта, привязки MCP — из обнаружения
     серверов: недоступный сервер пропускается, ход продолжается (D8).
+
+    Контекст роли сужает реестр до набора тулзов роли: тулз вне набора в реестр не
+    попадает, и вызов такого тулза получает `tool_not_found`. Тулзы MCP-серверов
+    попадают в реестр только при доступе роли к MCP (D2, D4).
     """
 
     # Каталог импортируется здесь: он описывает саб-агента, а тот тянет за собой
@@ -105,7 +112,11 @@ async def build_registry(
     from app.tools.catalog import BUILTIN_SPECS
 
     catalog = tuple(specs) if specs is not None else BUILTIN_SPECS
-    mcp_bindings = await mcp.discover(session) if mcp is not None else ()
+    if role is not None:
+        catalog = tuple(spec for spec in catalog if spec.name in role.tool_names)
+    mcp_bindings: tuple[ToolBinding, ...] = ()
+    if mcp is not None and (role is None or role.allow_mcp):
+        mcp_bindings = await mcp.discover(session)
     modes = await effective_modes(
         session,
         project_id=project_id,

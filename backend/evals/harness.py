@@ -12,6 +12,7 @@ from decimal import Decimal
 from app.agent.assignments import replace_chain
 from app.agent.messages import add_message
 from app.agent.models import (
+    MESSAGE_ROLE_USER,
     AgentMessage,
     AgentSession,
     AgentStreamEvent,
@@ -23,12 +24,18 @@ from app.agent.models import (
     ProviderModel,
 )
 from app.agent.providers import create_model, create_provider
-from app.agent.sessions import create_session
+from app.agent.sessions import create_role_session, create_session
 from app.agent.turns import send_message
 from app.core.db import session_scope
 from app.events.models import Event, WorkspaceActivity
 from app.identity.models import Project, User, Workspace
-from app.tools.approvals import decide_approval
+from app.office.approvals import decide_approval
+from app.office.contracts import QUESTION_PENDING
+from app.office.models import Approval, Question, Task, TaskStep
+from app.office.questions import answer_question
+from app.office.runner import start_step
+from app.office.steps import start_human_step
+from app.office.tasks import create_task
 from app.tools.contracts import (
     APPROVAL_PENDING,
     MCP_TRANSPORT_HTTP,
@@ -37,9 +44,10 @@ from app.tools.contracts import (
     SandboxSpec,
 )
 from app.tools.mcp.service import create_server
-from app.tools.models import AgentToolCall, SandboxRun, ToolApproval
+from app.tools.models import AgentToolCall, SandboxRun
 from app.worker.models import Job
 from sqlalchemy import delete, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 # Секрет фиктивного MCP-сервера прогона: проверяется, что он не попадает в события.
 EVAL_MCP_TOKEN = "eval-mcp-token"  # noqa: S105 - фиктивный секрет фикстуры, не настоящий
@@ -210,14 +218,12 @@ class Harness:
             )
             return list(result.scalars().all())
 
-    async def approvals(self, turn_id: uuid.UUID) -> list[ToolApproval]:
+    async def approvals(self, turn_id: uuid.UUID) -> list[Approval]:
         """Запросы подтверждения хода."""
 
         async with session_scope() as session:
             result = await session.execute(
-                select(ToolApproval)
-                .where(ToolApproval.turn_id == turn_id)
-                .order_by(ToolApproval.requested_at)
+                select(Approval).where(Approval.turn_id == turn_id).order_by(Approval.requested_at)
             )
             return list(result.scalars().all())
 
@@ -245,9 +251,9 @@ class Harness:
                 rows = list(
                     (
                         await session.execute(
-                            select(ToolApproval).where(
-                                ToolApproval.turn_id == turn_id,
-                                ToolApproval.status == APPROVAL_PENDING,
+                            select(Approval).where(
+                                Approval.turn_id == turn_id,
+                                Approval.status == APPROVAL_PENDING,
                             )
                         )
                     )
@@ -267,54 +273,83 @@ class Harness:
             await asyncio.sleep(0.05)
         raise AssertionError("Запрос подтверждения не появился")
 
+    async def _assign_models(self, session: AsyncSession, models: Sequence[EvalModel]) -> None:
+        """Создаёт провайдеров и модели прогона и назначает цепочку workspace (D8)."""
+
+        if self.workspace_id is None:
+            raise RuntimeError("Harness.setup() не вызван")
+        model_ids: list[uuid.UUID] = []
+        for spec in models:
+            provider = await create_provider(
+                session,
+                workspace_id=self.workspace_id,
+                name=f"Eval {uuid.uuid4().hex[:8]}",
+                provider_type=self.profile.provider_type,
+                base_url=self.profile.base_url,
+                api_key=self.profile.api_key,
+            )
+            model = await create_model(
+                session,
+                provider=provider,
+                model_id=spec.model_id,
+                display_name=spec.model_id,
+                context_window=spec.context_window,
+                max_output_tokens=spec.max_output_tokens,
+                supports_streaming=spec.supports_streaming,
+                supports_tools=spec.supports_tools,
+                input_price_per_million=spec.input_price,
+                output_price_per_million=spec.output_price,
+                cached_price_per_million=spec.cached_price,
+            )
+            model_ids.append(model.id)
+        await replace_chain(
+            session,
+            workspace_id=self.workspace_id,
+            project_id=None,
+            model_ids=model_ids,
+        )
+
     async def prepare_turn(
         self,
         *,
         models: Sequence[EvalModel],
         content: str,
         history: Sequence[tuple[str, str]] = (),
+        role_key: str | None = None,
     ) -> EvalTurn:
-        """Создаёт провайдеров, модели, назначение, сессию и ход в очереди `agent`."""
+        """Создаёт провайдеров, модели, назначение, сессию и ход в очереди `agent`.
+
+        `role_key` — роль офиса: ход идёт в сессии роли и получает набор тулзов роли.
+        Без роли ход идёт в основной сессии ассистента с набором `ceo` (D4).
+        """
 
         if self.workspace_id is None or self.project_id is None:
             raise RuntimeError("Harness.setup() не вызван")
         async with session_scope() as session:
-            model_ids: list[uuid.UUID] = []
-            for spec in models:
-                provider = await create_provider(
+            await self._assign_models(session, models)
+            if role_key is None:
+                agent_session = await create_session(
                     session,
                     workspace_id=self.workspace_id,
-                    name=f"Eval {uuid.uuid4().hex[:8]}",
-                    provider_type=self.profile.provider_type,
-                    base_url=self.profile.base_url,
-                    api_key=self.profile.api_key,
+                    project_id=self.project_id,
+                    created_by=None,
                 )
-                model = await create_model(
+            else:
+                task = Task(
+                    workspace_id=self.workspace_id,
+                    project_id=self.project_id,
+                    title="Задача прогона",
+                    description="Задача сценария eval-прогона.",
+                )
+                session.add(task)
+                await session.flush()
+                agent_session = await create_role_session(
                     session,
-                    provider=provider,
-                    model_id=spec.model_id,
-                    display_name=spec.model_id,
-                    context_window=spec.context_window,
-                    max_output_tokens=spec.max_output_tokens,
-                    supports_streaming=spec.supports_streaming,
-                    supports_tools=spec.supports_tools,
-                    input_price_per_million=spec.input_price,
-                    output_price_per_million=spec.output_price,
-                    cached_price_per_million=spec.cached_price,
+                    workspace_id=self.workspace_id,
+                    project_id=self.project_id,
+                    role_key=role_key,
+                    task_id=task.id,
                 )
-                model_ids.append(model.id)
-            await replace_chain(
-                session,
-                workspace_id=self.workspace_id,
-                project_id=None,
-                model_ids=model_ids,
-            )
-            agent_session = await create_session(
-                session,
-                workspace_id=self.workspace_id,
-                project_id=self.project_id,
-                created_by=None,
-            )
             for role, text in history:
                 await add_message(session, agent_session=agent_session, role=role, content=text)
             result = await send_message(session, agent_session=agent_session, content=content)
@@ -327,6 +362,135 @@ class Harness:
                 turn_id=turn.id,
                 job_id=turn.job_id,
             )
+
+    async def prepare_step_turn(
+        self,
+        *,
+        models: Sequence[EvalModel],
+        role_key: str,
+        content: str,
+        title: str = "Задача прогона",
+        description: str = "Задача сценария eval-прогона.",
+    ) -> EvalTurn:
+        """Готовит ход шага задачи в сессии роли: задача, шаг человека и запуск (D3, D4).
+
+        Шаг создаётся и запускается сервисами офиса (`start_human_step` и `start_step`),
+        поэтому у сессии роли есть задача и шаг, а сообщение-контекст собирает офис.
+        `content` добавляется вторым сообщением пользователя: фиктивный провайдер берёт
+        сценарий вызовов из последнего сообщения пользователя.
+        """
+
+        if self.workspace_id is None or self.project_id is None:
+            raise RuntimeError("Harness.setup() не вызван")
+        async with session_scope() as session:
+            await self._assign_models(session, models)
+            task = await create_task(
+                session,
+                workspace_id=self.workspace_id,
+                project_id=self.project_id,
+                title=title,
+                description=description,
+            )
+            step = await start_human_step(
+                session,
+                workspace_id=self.workspace_id,
+                task=task,
+                role_key=role_key,
+            )
+            run = await start_step(session, workspace_id=self.workspace_id, step=step)
+            await add_message(
+                session,
+                agent_session=run.agent_session,
+                role=MESSAGE_ROLE_USER,
+                content=content,
+                turn_id=run.turn.id,
+            )
+            if run.turn.job_id is None:
+                raise RuntimeError("Ход создан без задачи в очереди")
+            self.job_ids.append(run.turn.job_id)
+            return EvalTurn(
+                session_id=run.agent_session.id,
+                turn_id=run.turn.id,
+                job_id=run.turn.job_id,
+            )
+
+    async def send_turn(self, *, session_id: uuid.UUID, content: str) -> EvalTurn:
+        """Ещё один ход в той же сессии: сообщение пользователя и задача в очереди `agent`."""
+
+        async with session_scope() as session:
+            agent_session = await session.get(AgentSession, session_id)
+            if agent_session is None:
+                raise RuntimeError(f"Сессия {session_id} не найдена")
+            result = await send_message(session, agent_session=agent_session, content=content)
+            turn = result.turn
+            if turn.job_id is None:
+                raise RuntimeError("Ход создан без задачи в очереди")
+            self.job_ids.append(turn.job_id)
+            return EvalTurn(
+                session_id=agent_session.id,
+                turn_id=turn.id,
+                job_id=turn.job_id,
+            )
+
+    async def answer_pending(self, turn_id: uuid.UUID, answer: str) -> int:
+        """Ответ человека на ожидающий вопрос хода: ждёт появления вопроса (D5)."""
+
+        if self.workspace_id is None or self.owner_id is None:
+            raise RuntimeError("Harness.setup() не вызван")
+        for _ in range(DECISION_ATTEMPTS):
+            async with session_scope() as session:
+                rows = list(
+                    (
+                        await session.execute(
+                            select(Question).where(
+                                Question.turn_id == turn_id,
+                                Question.status == QUESTION_PENDING,
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                for question in rows:
+                    await answer_question(
+                        session,
+                        question=question,
+                        answer=answer,
+                        answered_by=self.owner_id,
+                    )
+            if rows:
+                return len(rows)
+            await asyncio.sleep(0.05)
+        raise AssertionError("Вопрос не появился")
+
+    async def tasks(self) -> list[Task]:
+        """Задачи проекта прогона по порядку создания."""
+
+        if self.project_id is None:
+            raise RuntimeError("Harness.setup() не вызван")
+        async with session_scope() as session:
+            result = await session.execute(
+                select(Task).where(Task.project_id == self.project_id).order_by(Task.created_at)
+            )
+            return list(result.scalars().all())
+
+    async def steps(self, task_id: uuid.UUID) -> list[TaskStep]:
+        """Шаги задачи по порядковому номеру."""
+
+        async with session_scope() as session:
+            result = await session.execute(
+                select(TaskStep).where(TaskStep.task_id == task_id).order_by(TaskStep.seq)
+            )
+            return list(result.scalars().all())
+
+    async def questions(self, turn_id: uuid.UUID) -> list[Question]:
+        """Вопросы хода по порядку появления."""
+
+        async with session_scope() as session:
+            result = await session.execute(
+                select(Question).where(Question.turn_id == turn_id).order_by(Question.asked_at)
+            )
+            return list(result.scalars().all())
 
     async def turn(self, turn_id: uuid.UUID) -> AgentTurn:
         async with session_scope() as session:

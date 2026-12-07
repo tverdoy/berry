@@ -115,17 +115,45 @@
   дополнены `agent-runtime`, `agent-chat`, `model-providers` и `identity-access`;
   `openspec validate --specs --strict` проходит (12 спек). Ветка `chore/archive-office-tools-sandbox`.
 
+## Phase 4 — office core (change `office-core`, ветка `feat/office-core`)
+
+- Change создан: proposal, дизайн с 15 решениями, дельта-спеки по 15 capability, 60 задач;
+  `openspec validate office-core --strict` проходит.
+- Слой офиса: задачи, шаги, handoff с контрактами, вопросы человеку, единые подтверждения,
+  артефакты, уведомления, роли и промпты, исполнитель шага, восстановление и отмена;
+  миграции `0010_office_core` и `0011_approvals`.
+- Тулзы офиса в каталоге и сборке хода, фильтр реестра по набору роли, сессия вида `role`,
+  назначение модели на роль проекта.
+- Маршруты задач, шагов, вопросов, единой очереди подтверждений, артефактов, ролей и
+  уведомлений с правами policy-слоя; события, метрики, настройки и документация.
+- Frontend: split-screen оболочка, поверхности доски и задачи, карточки вопроса и приёмки в
+  чате, ссылки на поверхности, уведомления в шапке.
+- Eval-набор пополнен тремя офисными сценариями; e2e — карточки в чате, живое обновление
+  поверхности задачи и сквозной сценарий Phase 4; сценарий из `docs/OFFICE.md` воспроизведён
+  на чистой установке.
+- Чеклист `docs/SECURITY.md` пополнен пунктами 61–85; ревью безопасности Phase 4 закрыто.
+- Проверки: ruff, mypy (`app tests` с `--platform linux`), eslint, prettier и tsc чистые;
+  `alembic check` без новых операций; `openspec validate office-core --strict` и
+  `openspec validate --specs --strict` проходят; офисные e2e проходят на чистой
+  установке. Полный прогон: unit — 655 passed и 33 skipped, integration — 608 passed,
+  5 failed и 4 skipped, eval — 16 из 17. Все падения — POSIX-only проверки Phase 3 на
+  Windows, расхождений Phase 4 в проверках нет (см. «Известные ограничения»).
+- Change заархивирован как `2026-12-07-office-core`: 15 дельта-спек слиты в основные
+  (63 добавленных и 10 изменённых требований, 9 новых capability);
+  `openspec validate --specs --strict` проходит (21 спека).
+
 ## В работе
 
-- Phase 4 (office core): change по `docs/ROADMAP.md` — board и задачи, роли, handoff, вопросы,
-  апрувы, артефакты, уведомления, split-screen оболочка и surface-протокол.
+- Phase 5 (workflow engine): change `office-workflow-engine`, ветка
+  `feat/office-workflow-engine` — сведение с `feat/office-core` и закрытие разделов 2–10.
 - Мердж ветки `chore/archive-office-tools-sandbox` в `trunk`.
 
 ## Дальше
 
 1. Смержить ветку `chore/archive-office-tools-sandbox` в `trunk`.
-2. Создать change для Phase 4 (office core) по `docs/ROADMAP.md`.
-3. Держать `AGENTS.md` и `memory-bank/` в синхроте с реальным состоянием репо.
+2. Открыть PR по ветке `feat/office-core` и смержить его после ревью человека.
+3. Закрыть Phase 5 (workflow engine).
+4. Держать `AGENTS.md` и `memory-bank/` в синхроте с реальным состоянием репо.
 
 ## Известные ограничения
 
@@ -138,3 +166,23 @@
 - Локально нет `psql`: Postgres поднимается в Docker (порт 5433).
 - Гонка в `useResource` исправлена без автоматического теста: на фронтенде только e2e-инфраструктура, добавление тест-раннера означало бы новую зависимость.
 - Открытые вопросы ревью (сессии при исключении участника, маркер eventual, субъект `login_failed`, «сессии» у роли member) вынесены в `activeContext.md`.
+- Шаг задачи запускается только при назначенной модели: сценарии, которые запускают шаг,
+  подсевают цепочку моделей. Для проверки состояния активного шага используется модель
+  фиктивного провайдера `fake-slow` (пауза 30 секунд): быстрая модель завершает ход раньше
+  проверки.
+- На Windows файловые тулзы песочницы не работают (`os.open` не поддерживает `dir_fd`): сценарий
+  eval `tool_call_runs_in_sandbox_and_is_recorded`, интеграционный тест сборки хода и часть
+  `frontend/e2e/tools.spec.ts` падают независимо от Phase 4.
+- На Windows полный `make test` даёт 5 падений в интеграционных тестах Phase 3, не связанных
+  с Phase 4; CI идёт на `ubuntu-latest` и выполняет их там:
+  - `test_mcp_service.py` — три stdio-сценария: подменённая песочница выполняет команды
+    (`umask 077; cat > …`, `chmod 600`, `stat -c %u`) через `asyncio.create_subprocess_shell`,
+    то есть на Windows через `cmd.exe`; команда падает, `discover()` глушит `mcp_unavailable`
+    и возвращает пустой кортеж привязок;
+  - `test_sandbox_git.py::test_tampered_git_metadata_is_restored` — запись подменённого
+    содержимого в файл `.git` рабочей копии отклоняется `PermissionError`;
+  - `test_tools_wiring.py::test_turn_runs_tools_and_subagent_and_stops_sandbox` — `fs_read`
+    падает из-за `dir_fd`.
+- `make lint` на Windows: `mypy app tests` без `--platform linux` падает на `os.mkfifo` в
+  `tests/unit/test_sandbox_paths.py`; с `--platform linux` — без ошибок.
+- `gh` на машине разработки не установлен: PR открывается вручную.

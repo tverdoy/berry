@@ -17,7 +17,8 @@ from app.agent.models import (
     AgentTurn,
     AgentUsage,
 )
-from app.tools.models import AgentToolCall, ToolApproval
+from app.office.models import Approval
+from app.tools.models import AgentToolCall
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -247,7 +248,7 @@ async def test_tool_call_and_approval_are_linked(
     db_session.add(call)
     await db_session.flush()
 
-    approval = ToolApproval(
+    approval = Approval(
         session_id=session.id,
         turn_id=turn.id,
         tool_call_id=call.id,
@@ -264,7 +265,7 @@ async def test_tool_call_and_approval_are_linked(
 
     assert call.approval_id == approval.id
 
-    duplicate = ToolApproval(
+    duplicate = Approval(
         session_id=session.id,
         turn_id=turn.id,
         tool_call_id=call.id,

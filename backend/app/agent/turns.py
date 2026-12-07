@@ -124,8 +124,12 @@ async def send_message(
         raise SessionArchivedError("Сессия архивирована: новые сообщения не принимаются")
     if await find_active_turn(session, session_id=agent_session.id) is not None:
         raise TurnActiveError("В сессии уже выполняется ход")
+    # Сессия роли офиса разрешает цепочку по роли, остальные — по проекту (D8).
     chain = await resolve_chain(
-        session, workspace_id=agent_session.workspace_id, project_id=agent_session.project_id
+        session,
+        workspace_id=agent_session.workspace_id,
+        project_id=agent_session.project_id,
+        role_key=agent_session.role_key,
     )
     if not chain:
         raise ModelNotConfiguredError("Для проекта не назначена ни одна включённая модель")

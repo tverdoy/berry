@@ -18,6 +18,8 @@ TASK_COMMENT_ADDED = "task.comment_added"
 TASK_CANCELLED = "task.cancelled"
 TASK_STEP_STARTED = "task.step_started"
 TASK_STEP_FINISHED = "task.step_finished"
+TASK_STEP_RESUMED = "task.step_resumed"
+TASK_STEP_STATUS_CHANGED = "task.step_status_changed"
 HANDOFF_CREATED = "handoff.created"
 QUESTION_ASKED = "question.asked"
 QUESTION_ANSWERED = "question.answered"
@@ -103,6 +105,36 @@ class TaskStepFinishedPayload(OfficePayload):
     status: str
     error_code: str | None = None
     duration_ms: int | None = Field(default=None, ge=0)
+
+
+class TaskStepResumedPayload(OfficePayload):
+    """Возврат шага в работу после ожидания человека: `waiting_human` -> `running` (D5)."""
+
+    entity_type: str = "task_step"
+    entity_id: str
+    workspace_id: str
+    project_id: str
+    task_id: str
+    seq: int = Field(ge=1)
+    role_key: str
+    previous_status: str
+    status: str
+
+
+class TaskStepStatusChangedPayload(OfficePayload):
+    """Смена статуса активного шага: старт хода и ожидание человека (D3, D5)."""
+
+    entity_type: str = "task_step"
+    entity_id: str
+    workspace_id: str
+    project_id: str
+    task_id: str
+    seq: int = Field(ge=1)
+    role_key: str
+    previous_status: str
+    status: str
+    # Причина перехода: старт хода, вопрос человеку или приёмка задачи.
+    reason: str | None = None
 
 
 class HandoffCreatedPayload(OfficePayload):
@@ -243,6 +275,16 @@ DEFINITIONS: tuple[EventDefinition, ...] = (
         type=TASK_STEP_FINISHED,
         payload_model=TaskStepFinishedPayload,
         description="Завершение шага задачи",
+    ),
+    EventDefinition(
+        type=TASK_STEP_RESUMED,
+        payload_model=TaskStepResumedPayload,
+        description="Возврат шага в работу после ожидания человека",
+    ),
+    EventDefinition(
+        type=TASK_STEP_STATUS_CHANGED,
+        payload_model=TaskStepStatusChangedPayload,
+        description="Смена статуса активного шага",
     ),
     EventDefinition(
         type=HANDOFF_CREATED,

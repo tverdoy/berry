@@ -1,0 +1,249 @@
+/*
+ * Поверхность задачи: карточка, шаги, вопросы, приёмка, артефакты, комментарии.
+ * Значения берутся из токенов дизайн-системы (design/tokens.css).
+ */
+
+.task-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.task-empty {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.task-readonly {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+/* Шаги и передачи между ролями. */
+
+.task-steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.task-step {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+}
+
+.task-step__handoff {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.task-step__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.task-step__seq {
+  color: var(--color-text-muted);
+}
+
+.task-step__role {
+  font-weight: var(--font-weight-medium);
+}
+
+.task-step__facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+}
+
+.task-step__facts dt {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.task-step__facts dd {
+  margin: 0;
+  font-size: var(--font-size-sm);
+}
+
+.task-step__payload summary {
+  cursor: pointer;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.task-payload {
+  max-height: 16rem;
+  overflow: auto;
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  font-size: var(--font-size-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Вопросы ролей человеку. */
+
+.task-questions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.task-question {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.task-question__head,
+.task-acceptance__head,
+.task-artifact__head,
+.task-comment__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.task-question__date,
+.task-acceptance__date,
+.task-artifact__date,
+.task-comment__date {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.task-question__text {
+  font-weight: var(--font-weight-medium);
+}
+
+.task-question__context {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.task-question__answer {
+  padding: var(--space-2) var(--space-3);
+  border-left: var(--border-width-accent) solid var(--color-success);
+  background: var(--color-success-soft);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm);
+}
+
+.task-question__deadline,
+.task-acceptance__deadline {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.task-question__form,
+.task-acceptance__actions,
+.task-comment-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* Приёмка задачи. */
+
+.task-acceptances {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.task-acceptance {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.task-acceptance__summary {
+  font-size: var(--font-size-sm);
+}
+
+.task-acceptance__decided {
+  font-size: var(--font-size-sm);
+}
+
+/* Артефакты задачи. */
+
+.task-artifacts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.task-artifact {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.task-artifact__title {
+  font-weight: var(--font-weight-medium);
+}
+
+.task-artifact__url {
+  font-size: var(--font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.task-artifact__content {
+  max-height: 20rem;
+  overflow: auto;
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+  font-size: var(--font-size-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Комментарии задачи. */
+
+.task-comments {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.task-comment {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.task-comment__author {
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+}
+
+.task-comment__text {
+  font-size: var(--font-size-sm);
+  overflow-wrap: anywhere;
+}

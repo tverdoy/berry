@@ -15,6 +15,7 @@
 |---|---|
 | `fake-gpt` | потоковый ответ из нескольких фрагментов |
 | `fake-served-gpt` | ответ от другой модели: в ответе провайдера `served-gpt-1` |
+| `fake-slow` | пауза 30 секунд перед ответом: ход остаётся активным |
 | `fake-fail-auth`, `[fail:auth]` | 401: неверный ключ |
 | `fake-fail-rate-limited`, `[fail:rate_limited]` | 429 |
 | `fake-fail-unavailable`, `[fail:unavailable]` | 503 |
@@ -26,12 +27,31 @@
 | `[delay:<секунды>]` | пауза перед ответом |
 | `[chunks:<n>]` | число фрагментов потока |
 | `[cached:<n>]` | кэшированные токены в usage |
+| `[office:<имя>]` | готовый сценарий офисного тулза |
+| `[office:<имя> {json}]` | тот же сценарий с переопределением аргументов |
+| `fake-office-<сценарий>` | сценарий офисных тулзов по имени модели: для шага задачи |
 
 Сценарий вызовов тулзов задаётся блоками `<tool>имя {json}</tool>` в последнем
 сообщении пользователя: провайдер отдаёт вызовы по порядку блоков, а следующий вызов
 выбирается по числу уже полученных результатов тулзов (сообщения роли `tool` в запросе).
 Когда блоки кончились, провайдер отвечает текстом. Сценарий приоритетнее модели
 `fake-tool-call` и метки `[tool-call]`.
+
+Готовые сценарии офисных тулзов задаются метками `[office:<имя>]` в последнем сообщении
+пользователя: `task_create`, `handoff`, `handoff_analyst`, `handoff_developer`,
+`handoff_tester`, `ask_human`, `request_acceptance`, `artifact_create`, `open_surface`.
+Аргументы сценария соответствуют схемам каталога тулзов; JSON-объект в метке переопределяет их
+поля. Сценарий `handoff` рассчитан на отправителя `ceo` и на вызов внутри шага задачи: для
+handoff из основной сессии проекта в метке нужно передать `task_id`. Сценарии
+`handoff_analyst`, `handoff_developer` и `handoff_tester` рассчитаны на отправителя
+`team_lead`: payload соответствует контракту получателя.
+
+Сообщение шага задачи собирает офис, поэтому меток в нём нет. Ход без меток берёт сценарий по
+имени модели: `fake-office-handoff-analyst`, `fake-office-handoff-developer`,
+`fake-office-handoff-tester`, `fake-office-ask-human`, `fake-office-request-acceptance` и
+`fake-office-ask-then-accept` (вопрос человеку, затем приёмка задачи в одном ходе). Следующий
+вызов выбирается по числу уже полученных результатов тулзов, а когда сценарий кончился — модель
+отвечает текстом.
 
 Ключ авторизации задаётся `--api-key` (по умолчанию `fake-key`): без него сервер отвечает 401.
 """
@@ -115,6 +135,13 @@ _SCENARIO_CALL_PREFIX = "call_fake_tool_"
 # Блок сценария вместе с соседним пробелом: текст вокруг блока не слипается.
 _TOOL_BLOCK_WITH_SPACE = re.compile(r"[ \t]*<tool>.*?</tool>[ \t]*", re.DOTALL)
 
+# Метка готового офисного сценария: [office:имя] или [office:имя {json}].
+_OFFICE_MARKER = re.compile(r"\[office:(?P<name>[a-z_]+)[ \t]*")
+# Метка офисного сценария вместе с соседним пробелом: текст вокруг неё не слипается.
+_OFFICE_MARKER_WITH_SPACE = re.compile(
+    r"[ \t]*\[office:[a-z_]+[ \t]*(?:\{.*?\})?[ \t]*\][ \t]*", re.DOTALL
+)
+
 
 @dataclass(frozen=True, slots=True)
 class ToolSpec:
@@ -122,6 +149,124 @@ class ToolSpec:
 
     name: str
     arguments: dict[str, Any]
+
+
+# Готовые сценарии офисных тулзов: имя сценария -> вызовы по порядку (D7).
+# Аргументы соответствуют схемам каталога тулзов. Сценарий `handoff` рассчитан на
+# отправителя `ceo` и на вызов внутри шага задачи: для handoff из основной сессии
+# проекта в метке нужно передать `task_id`, для другого отправителя — `to_role` и
+# `payload` его контракта.
+OFFICE_SCENARIOS: dict[str, tuple[ToolSpec, ...]] = {
+    "task_create": (
+        ToolSpec(
+            name="task_create",
+            arguments={
+                "title": "Проверить сценарий офиса",
+                "description": "Задача создана фиктивным провайдером.",
+            },
+        ),
+    ),
+    "handoff": (
+        ToolSpec(
+            name="handoff",
+            arguments={
+                "to_role": "team_lead",
+                "summary": "Передача задачи руководителю команды.",
+                "payload": {
+                    "goal": "Проверить сценарий офиса",
+                    "context": "Задача создана фиктивным провайдером.",
+                    "constraints": [],
+                    "acceptance_criteria": ["Сценарий отработал без ошибок."],
+                },
+            },
+        ),
+    ),
+    "handoff_analyst": (
+        ToolSpec(
+            name="handoff",
+            arguments={
+                "to_role": "analyst",
+                "summary": "Передача задачи аналитику.",
+                "payload": {
+                    "goal": "Проверить сценарий офиса",
+                    "questions": ["Какой срок сдачи задачи?"],
+                    "constraints": [],
+                    "references": [],
+                },
+            },
+        ),
+    ),
+    "handoff_developer": (
+        ToolSpec(
+            name="handoff",
+            arguments={
+                "to_role": "developer",
+                "summary": "Передача задачи разработчику.",
+                "payload": {
+                    "goal": "Проверить сценарий офиса",
+                    "scope": "Внести изменение в рабочую копию.",
+                    "constraints": [],
+                    "acceptance_criteria": ["Сценарий отработал без ошибок."],
+                },
+            },
+        ),
+    ),
+    "handoff_tester": (
+        ToolSpec(
+            name="handoff",
+            arguments={
+                "to_role": "tester",
+                "summary": "Передача задачи тестировщику.",
+                "payload": {
+                    "goal": "Проверить сценарий офиса",
+                    "scope": "Проверить результат задачи.",
+                    "check_points": ["Сценарий отработал без ошибок."],
+                    "acceptance_criteria": ["Сценарий отработал без ошибок."],
+                },
+            },
+        ),
+    ),
+    "ask_human": (
+        ToolSpec(
+            name="ask_human",
+            arguments={
+                "question": "Какой срок сдачи задачи?",
+                "context": "Сценарий фиктивного провайдера.",
+            },
+        ),
+    ),
+    "request_acceptance": (
+        ToolSpec(
+            name="request_acceptance",
+            arguments={"summary": "Работа по задаче выполнена, прошу принять."},
+        ),
+    ),
+    "artifact_create": (
+        ToolSpec(
+            name="artifact_create",
+            arguments={
+                "kind": "report",
+                "title": "Отчёт по задаче",
+                "content": "Сценарий фиктивного провайдера: отчёт создан.",
+            },
+        ),
+    ),
+    "open_surface": (ToolSpec(name="open_surface", arguments={"surface": "board"}),),
+}
+
+
+# Сценарии офисных тулзов по имени модели: шаг задачи получает сообщение от офиса,
+# меток в нём нет, поэтому сценарий задаёт модель, назначенная на роль (D8).
+# Значение — имена готовых сценариев по порядку вызовов.
+MODEL_OFFICE_SCENARIOS: dict[str, tuple[str, ...]] = {
+    "fake-office-handoff-analyst": ("handoff_analyst",),
+    "fake-office-handoff-developer": ("handoff_developer",),
+    "fake-office-handoff-tester": ("handoff_tester",),
+    "fake-office-ask-human": ("ask_human",),
+    "fake-office-request-acceptance": ("request_acceptance",),
+    # Вопрос человеку, затем приёмка задачи в одном ходе шага.
+    "fake-office-ask-then-accept": ("ask_human", "request_acceptance"),
+}
 
 
 @dataclass(slots=True)
@@ -138,6 +283,8 @@ class Behavior:
 
 
 MODEL_BEHAVIORS: dict[str, Behavior] = {
+    # Медленный ответ: ход остаётся активным, пока сценарий проверяет состояние шага.
+    "fake-slow": Behavior(delay=30.0),
     "fake-fail-auth": Behavior(failure="auth"),
     "fake-fail-rate-limited": Behavior(failure="rate_limited"),
     "fake-fail-unavailable": Behavior(failure="unavailable"),
@@ -199,15 +346,21 @@ def served_model(model: str) -> str:
 
 
 def clean_text(text: str) -> str:
-    """Текст сообщения без управляющих меток и блоков сценария тулзов."""
+    """Текст сообщения без управляющих меток, блоков сценария и меток офисных сценариев."""
 
-    return _MARKER.sub("", _strip_tool_blocks(text)).strip()
+    return _MARKER.sub("", _strip_office_markers(_strip_tool_blocks(text))).strip()
 
 
 def _strip_tool_blocks(text: str) -> str:
     """Убирает блоки `<tool>...</tool>` вместе с прилегающим пробелом."""
 
     return _TOOL_BLOCK_WITH_SPACE.sub("", text)
+
+
+def _strip_office_markers(text: str) -> str:
+    """Убирает метки `[office:...]` вместе с прилегающим пробелом."""
+
+    return _OFFICE_MARKER_WITH_SPACE.sub("", text)
 
 
 def parse_tool_scenario(text: str) -> tuple[ToolSpec, ...]:
@@ -230,6 +383,69 @@ def parse_tool_scenario(text: str) -> tuple[ToolSpec, ...]:
             continue
         calls.append(ToolSpec(name=body.group("name"), arguments=arguments))
     return tuple(calls)
+
+
+def _marker_overrides(text: str, index: int) -> tuple[dict[str, Any] | None, int | None]:
+    """JSON-переопределение аргументов сразу после имени офисного сценария.
+
+    `None` — переопределения нет или JSON не разобрался: тогда берутся аргументы сценария.
+    Второе значение — индекс конца JSON, по нему проверяется, что метка закрыта.
+    """
+
+    if not text.startswith("{", index):
+        return None, None
+    try:
+        value, end = json.JSONDecoder().raw_decode(text, index)
+    except ValueError:
+        return None, None
+    if not isinstance(value, dict):
+        return None, None
+    return value, end
+
+
+def parse_office_scenario(text: str) -> tuple[ToolSpec, ...]:
+    """Готовые сценарии офисных тулзов по меткам `[office:<имя>]` в порядке следования.
+
+    Метка может нести JSON-объект: его поля переопределяют аргументы сценария. Неизвестное
+    имя сценария пропускается, как и метка с неверным JSON: сценарий остаётся
+    детерминированным, а не падает на мусорном тексте.
+    """
+
+    calls: list[ToolSpec] = []
+    for match in _OFFICE_MARKER.finditer(text):
+        preset = OFFICE_SCENARIOS.get(match.group("name").strip().lower())
+        if preset is None:
+            continue
+        overrides, end = _marker_overrides(text, match.end())
+        if end is not None and text[end : end + 1] != "]":
+            # После JSON в метке мусор: переопределение не применяется.
+            overrides = None
+        for spec in preset:
+            arguments = dict(spec.arguments)
+            if overrides:
+                arguments.update(overrides)
+            calls.append(ToolSpec(name=spec.name, arguments=arguments))
+    return tuple(calls)
+
+
+def resolve_scenario(text: str) -> tuple[ToolSpec, ...]:
+    """Сценарий вызовов сообщения: явные блоки `<tool>`, затем офисные сценарии."""
+
+    return parse_tool_scenario(text) + parse_office_scenario(text)
+
+
+def resolve_model_scenario(model: str) -> tuple[ToolSpec, ...]:
+    """Сценарий вызовов по имени модели: для хода без меток в сообщении пользователя.
+
+    Сообщение шага задачи собирает офис, поэтому метки `[office:...]` в него не попадают:
+    сценарий шага задаётся моделью, назначенной на роль (D8). Неизвестное имя модели
+    сценария не даёт — модель отвечает текстом.
+    """
+
+    names = MODEL_OFFICE_SCENARIOS.get(model.strip().lower())
+    if not names:
+        return ()
+    return tuple(spec for name in names for spec in OFFICE_SCENARIOS.get(name, ()))
 
 
 def select_tool_call(scenario: tuple[ToolSpec, ...], received: int) -> ToolSpec | None:
@@ -305,7 +521,7 @@ def _last_user_text(messages: list[Any]) -> str:
 def _scenario_source(messages: list[Any]) -> tuple[int, str]:
     """Сообщение пользователя со сценарием вызовов тулзов и его индекс.
 
-    Берётся последнее сообщение роли `user` с блоками `<tool>...</tool>`: сценарий
+    Берётся последнее сообщение роли `user` с блоками `<tool>...</tool>` или метками
     задаётся исходным сообщением, а результаты тулзов приходят отдельными
     сообщениями роли `tool` (D2). Если блоков нет — пустой сценарий.
     """
@@ -315,7 +531,7 @@ def _scenario_source(messages: list[Any]) -> tuple[int, str]:
         if not isinstance(item, dict) or item.get("role") != "user":
             continue
         text = str(item.get("content") or "")
-        if _TOOL_BLOCK.search(text):
+        if _TOOL_BLOCK.search(text) or _OFFICE_MARKER.search(text):
             return index, text
     return -1, ""
 
@@ -472,9 +688,12 @@ def create_app(
             status, code = FAILURES[behavior.failure]
             return _error(status, code, FAILURE_MESSAGES[behavior.failure])
 
-        # Сценарий вызовов тулзов: блоки в сообщении пользователя.
+        # Сценарий вызовов тулзов: блоки и метки офисных сценариев в сообщении пользователя.
         scenario_index, scenario_text = _scenario_source(items)
-        scenario = parse_tool_scenario(scenario_text)
+        scenario = resolve_scenario(scenario_text)
+        if not scenario:
+            # Меток в сообщении нет: сценарий может задавать модель хода (шаг задачи).
+            scenario = resolve_model_scenario(model)
         call: dict[str, Any] | None = None
         if scenario:
             received = count_tool_results(items, after=scenario_index)

@@ -12,14 +12,23 @@ import json
 from typing import Any
 
 import httpx
+from app.office.roles import handoff_contract
+from app.tools.catalog import BUILTIN_SPECS
+from app.tools.executor import validate_arguments
 from scripts.fake_provider import (
     ANSWER_PREFIX,
     DEFAULT_API_KEY,
+    OFFICE_SCENARIOS,
     ToolSpec,
     build_tool_call,
+    clean_text,
     count_tool_results,
     create_app,
+    parse_office_scenario,
     parse_tool_scenario,
+    resolve_behavior,
+    resolve_model_scenario,
+    resolve_scenario,
     select_tool_call,
 )
 
@@ -229,3 +238,204 @@ async def test_stream_returns_tool_call_of_scenario() -> None:
     ]
     assert len(deltas) == 1
     assert deltas[0]["function"]["name"] == "fs_write"
+
+
+OFFICE_TEXT = "Сделай работу: [office:task_create] [office:open_surface]"
+
+
+def test_office_markers_are_parsed_in_order() -> None:
+    calls = parse_office_scenario(OFFICE_TEXT)
+
+    assert [call.name for call in calls] == ["task_create", "open_surface"]
+    assert calls[0].arguments == OFFICE_SCENARIOS["task_create"][0].arguments
+
+
+def test_unknown_office_marker_is_skipped() -> None:
+    calls = parse_office_scenario("[office:unknown] [office:ask_human]")
+
+    assert [call.name for call in calls] == ["ask_human"]
+
+
+def test_office_marker_arguments_can_be_overridden() -> None:
+    text = '[office:open_surface {"surface": "task", "params": {"task_id": "abc"}}]'
+
+    calls = parse_office_scenario(text)
+
+    assert calls[0].arguments == {"surface": "task", "params": {"task_id": "abc"}}
+
+
+def test_malformed_office_override_keeps_preset_arguments() -> None:
+    calls = parse_office_scenario("[office:task_create {не json}]")
+
+    assert calls[0].arguments == OFFICE_SCENARIOS["task_create"][0].arguments
+
+
+def test_office_marker_is_stripped_from_text() -> None:
+    assert clean_text("Сделай работу: [office:task_create]") == "Сделай работу:"
+
+
+def test_resolve_scenario_appends_office_markers_to_blocks() -> None:
+    text = '<tool>fs_write {"path": "a.txt"}</tool> [office:task_create]'
+
+    calls = resolve_scenario(text)
+
+    assert [call.name for call in calls] == ["fs_write", "task_create"]
+
+
+def test_every_office_preset_matches_catalog_schema() -> None:
+    specs = {spec.name: spec for spec in BUILTIN_SPECS}
+
+    for calls in OFFICE_SCENARIOS.values():
+        for call in calls:
+            assert call.name in specs
+            assert validate_arguments(call.arguments, specs[call.name].parameters) is None
+
+
+def test_handoff_preset_payload_matches_contract() -> None:
+    contract = handoff_contract("ceo", "team_lead")
+    assert contract is not None
+    payload = OFFICE_SCENARIOS["handoff"][0].arguments["payload"]
+
+    validated = contract.payload_model.model_validate(payload)
+
+    assert validated.model_dump() == payload
+
+
+async def test_provider_returns_office_tool_call() -> None:
+    messages: list[dict[str, Any]] = [{"role": "user", "content": "Создай: [office:task_create]"}]
+
+    async with _client() as client:
+        response = await _complete(client, messages)
+
+    message = response.json()["choices"][0]["message"]
+    assert message["tool_calls"][0]["function"]["name"] == "task_create"
+
+
+async def test_provider_returns_next_office_call_after_result() -> None:
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "Сделай: [office:task_create] [office:open_surface]"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "call_fake_tool_1"}]},
+        {"role": "tool", "tool_call_id": "call_fake_tool_1", "content": "ok"},
+    ]
+
+    async with _client() as client:
+        response = await _complete(client, messages)
+
+    calls = response.json()["choices"][0]["message"]["tool_calls"]
+    assert calls[0]["function"]["name"] == "open_surface"
+
+
+# Сценарии шага задачи: сообщение собирает офис, поэтому сценарий задаёт модель роли.
+ROLE_HANDOFF_PRESETS = (
+    ("handoff_analyst", "team_lead", "analyst"),
+    ("handoff_developer", "team_lead", "developer"),
+    ("handoff_tester", "team_lead", "tester"),
+)
+
+
+def test_role_handoff_presets_match_contracts() -> None:
+    for name, from_role, to_role in ROLE_HANDOFF_PRESETS:
+        contract = handoff_contract(from_role, to_role)
+        assert contract is not None, f"Контракт {from_role} → {to_role} не найден"
+        arguments = OFFICE_SCENARIOS[name][0].arguments
+        assert arguments["to_role"] == to_role
+
+        validated = contract.payload_model.model_validate(arguments["payload"])
+
+        assert validated.model_dump() == arguments["payload"]
+
+
+def test_model_scenario_returns_office_calls_in_order() -> None:
+    calls = resolve_model_scenario("fake-office-ask-then-accept")
+
+    assert [call.name for call in calls] == ["ask_human", "request_acceptance"]
+
+
+def test_model_scenario_of_handoff_uses_role_preset() -> None:
+    calls = resolve_model_scenario("fake-office-handoff-tester")
+
+    assert [call.name for call in calls] == ["handoff"]
+    assert calls[0].arguments["to_role"] == "tester"
+
+
+def test_unknown_model_has_no_scenario() -> None:
+    assert resolve_model_scenario("fake-gpt") == ()
+
+
+def test_slow_model_delays_answer() -> None:
+    """Модель `fake-slow` держит ход активным: сценарий проверяет состояние шага."""
+
+    behavior = resolve_behavior("fake-slow", "Шаг 1 задачи.")
+
+    assert behavior.delay == 30.0
+    assert behavior.failure is None
+
+
+async def _complete_model(
+    client: httpx.AsyncClient, model: str, messages: list[dict[str, Any]]
+) -> httpx.Response:
+    return await client.post(
+        "/v1/chat/completions",
+        json={"model": model, "messages": messages, "stream": False},
+    )
+
+
+STEP_MESSAGE = "Шаг 1 задачи.\nРоль шага: Тестировщик."
+
+
+async def test_provider_uses_model_scenario_without_markers() -> None:
+    """Сообщение шага собирает офис: сценарий берётся из имени модели."""
+
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": "Роль: Тестировщик."},
+        {"role": "user", "content": STEP_MESSAGE},
+    ]
+
+    async with _client() as client:
+        response = await _complete_model(client, "fake-office-ask-then-accept", messages)
+
+    calls = response.json()["choices"][0]["message"]["tool_calls"]
+    assert calls[0]["function"]["name"] == "ask_human"
+
+
+async def test_provider_follows_model_scenario_by_received_results() -> None:
+    """После ответа человека модель запрашивает приёмку, а затем отвечает текстом."""
+
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": "Роль: Тестировщик."},
+        {"role": "user", "content": STEP_MESSAGE},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "call_fake_tool_1"}]},
+        {"role": "tool", "tool_call_id": "call_fake_tool_1", "content": "Срок сдачи — пятница."},
+    ]
+
+    async with _client() as client:
+        response = await _complete_model(client, "fake-office-ask-then-accept", messages)
+        exhausted = await _complete_model(
+            client,
+            "fake-office-ask-then-accept",
+            [
+                *messages,
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "call_fake_tool_2"}]},
+                {"role": "tool", "tool_call_id": "call_fake_tool_2", "content": "Принято."},
+            ],
+        )
+
+    calls = response.json()["choices"][0]["message"]["tool_calls"]
+    assert calls[0]["function"]["name"] == "request_acceptance"
+    choice = exhausted.json()["choices"][0]
+    assert choice["finish_reason"] == "stop"
+    assert "tool_calls" not in choice["message"]
+
+
+async def test_marker_scenario_wins_over_model_scenario() -> None:
+    """Метка в сообщении пользователя приоритетнее сценария по имени модели."""
+
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "Создай задачу: [office:task_create]"},
+    ]
+
+    async with _client() as client:
+        response = await _complete_model(client, "fake-office-ask-human", messages)
+
+    calls = response.json()["choices"][0]["message"]["tool_calls"]
+    assert calls[0]["function"]["name"] == "task_create"

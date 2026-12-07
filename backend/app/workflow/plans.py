@@ -133,13 +133,17 @@ async def _supersede_active(session: AsyncSession, *, plan_id: uuid.UUID) -> Non
     """Прежняя активная версия уходит в историю: активной остаётся одна (D7)."""
 
     previous = (
-        await session.execute(
-            select(WorkflowVersion).where(
-                WorkflowVersion.plan_id == plan_id,
-                WorkflowVersion.status == VERSION_ACTIVE,
+        (
+            await session.execute(
+                select(WorkflowVersion).where(
+                    WorkflowVersion.plan_id == plan_id,
+                    WorkflowVersion.status == VERSION_ACTIVE,
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     for version in previous:
         version.status = VERSION_SUPERSEDED
     if previous:

@@ -27,6 +27,14 @@ from app.agent.turns import FINAL_STATUSES
 from app.core.config import Settings, get_settings
 from app.core.db import get_session_factory
 from app.core.logging import get_logger
+from app.office.contracts import RoleContext
+from app.office.roles import ROLE_CEO, get_role
+from app.office.runner import turn_system_prompt
+from app.office.tools.artifacts import ArtifactCreateTool, ArtifactListTool
+from app.office.tools.ask_human import AskHumanTool
+from app.office.tools.open_surface import OpenSurfaceTool
+from app.office.tools.request_acceptance import RequestAcceptanceTool
+from app.office.tools.tasks import HandoffTool, TaskCommentTool, TaskCreateTool
 from app.tools.builtin.fs import FsListTool, FsReadTool, FsSearchTool, FsWriteTool
 from app.tools.builtin.git import (
     GitCommitTool,
@@ -94,8 +102,38 @@ def builtin_tools() -> dict[str, BuiltinTool]:
         GitPushTool(),
         GitOpenPrTool(),
         SubagentSpawnTool(),
+        # Тулзы офиса: реестр сужает их по набору роли (D2, D7).
+        TaskCreateTool(),
+        TaskCommentTool(),
+        HandoffTool(),
+        AskHumanTool(),
+        RequestAcceptanceTool(),
+        ArtifactCreateTool(),
+        ArtifactListTool(),
+        OpenSurfaceTool(),
     )
     return {tool.name: tool for tool in tools}
+
+
+def _turn_role(agent_session: AgentSession) -> RoleContext | None:
+    """Контекст роли сессии хода: None — у сессии нет роли (D1, D4).
+
+    Каталог ролей живёт в слое офиса, а слой тулзов берёт его по ключу сессии:
+    неизвестный ключ означает обычную сессию без набора тулзов (D2).
+
+    Основная сессия проекта — сессия ассистента: она исполняется в роли `ceo` с набором
+    тулзов CEO (D4, «Роль ассистента»). Системный промпт хода собирает офис
+    (`app.office.runner.turn_system_prompt`): он же решает, входит ли в промпт блок задачи.
+    """
+
+    if agent_session.role_key is None:
+        assistant = get_role(ROLE_CEO)
+        return assistant.to_context() if assistant is not None else None
+    definition = get_role(agent_session.role_key)
+    if definition is None:
+        log.warning("wiring.role_unknown", role_key=agent_session.role_key)
+        return None
+    return definition.to_context()
 
 
 class _TurnSandbox:
@@ -242,10 +280,12 @@ class TurnWiring:
         "_closed",
         "_mcp",
         "_registry",
+        "_role",
         "_sandbox",
         "_services",
         "_session_id",
         "_settings",
+        "_system_prompt",
         "_turn_id",
     )
 
@@ -259,6 +299,8 @@ class TurnWiring:
         sandbox: SandboxManager | None,
         mcp: McpService | None,
         settings: Settings | None = None,
+        role: RoleContext | None = None,
+        system_prompt: str | None = None,
     ) -> None:
         self._session_id = session_id
         self._turn_id = turn_id
@@ -267,6 +309,8 @@ class TurnWiring:
         self._sandbox = sandbox
         self._mcp = mcp
         self._settings = settings if settings is not None else get_settings()
+        self._role = role
+        self._system_prompt = system_prompt
         self._closed = False
 
     @property
@@ -280,6 +324,18 @@ class TurnWiring:
         """Сервисы хода: песочница, git и MCP; саб-агент берётся из зависимостей хода (D9)."""
 
         return self._services
+
+    @property
+    def role(self) -> RoleContext | None:
+        """Контекст роли сессии хода: у основной сессии — `ceo`, None — роль неизвестна (D1, D4)."""
+
+        return self._role
+
+    @property
+    def system_prompt(self) -> str | None:
+        """Системный промпт хода: промпт роли или None у сессии с неизвестной ролью (D4)."""
+
+        return self._system_prompt
 
     def executor_factory(self, scope: TurnToolScope) -> ToolExecutor:
         """Исполнитель хода или саб-агента на общих сервисах (D1, D9).
@@ -332,6 +388,10 @@ async def build_turn_wiring(
 
     None — ход не исполняется: его нет, он завершён или отменён до начала. Обнаружение
     тулзов MCP происходит в начале хода; недоступный сервер пропускается (D8).
+
+    Сессия роли офиса задаёт набор тулзов реестра и системный промпт роли. Основная
+    сессия проекта — сессия ассистента: она исполняется в роли `ceo` (D2, D4). Ход с
+    неизвестной ролью получает весь каталог и встроенный промпт ассистента.
     """
 
     config = settings if settings is not None else get_settings()
@@ -348,6 +408,9 @@ async def build_turn_wiring(
         workspace_id = agent_session.workspace_id
         project_id = agent_session.project_id
         session_id = agent_session.id
+        # Роль сессии задаёт реестр хода, а промпт с контекстом шага собирает офис (D2, D4).
+        role = _turn_role(agent_session)
+        system_prompt = await turn_system_prompt(session, agent_session=agent_session)
 
     host_git = (
         git
@@ -407,6 +470,7 @@ async def build_turn_wiring(
             project_id=project_id,
             builtins=builtin_tools(),
             mcp=turn_mcp,
+            role=role,
         )
     return TurnWiring(
         session_id=session_id,
@@ -416,6 +480,8 @@ async def build_turn_wiring(
         sandbox=sandbox,
         mcp=mcp,
         settings=config,
+        role=role,
+        system_prompt=system_prompt,
     )
 
 

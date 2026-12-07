@@ -1,7 +1,8 @@
 # Tools
 
 Phase 3: тулзы агента, политика проекта, подтверждение человека, песочница, git-доставка,
-MCP-серверы и саб-агенты. Требования — в `openspec/changes/archive/2026-12-06-office-tools-sandbox/specs/`,
+MCP-серверы и саб-агенты. Phase 4 добавляет тулзы офиса — они описаны в разделе
+«Тулзы офиса». Требования — в `openspec/changes/archive/2026-12-06-office-tools-sandbox/specs/`,
 решения — в `design.md` этого change. Ход агента — в `docs/AGENT_RUNTIME.md`, слои —
 в `docs/ARCHITECTURE.md`, права — в `docs/ACCESS.md`, события — в `docs/EVENT_LOG.md`,
 метрики — в `docs/OPERATIONS.md`, настройки — в `docs/DEVELOPMENT.md`.
@@ -16,13 +17,13 @@ MCP-серверы и саб-агенты. Требования — в `openspec
       |                                        |
       v                                        v
   catalog.py  ->  policy.py  ->  registry.py  ->  executor.py
-  (12 встроенных      (режим        (что модель      (режим, аргументы,
+  (20 встроенных      (режим        (что модель      (режим, аргументы,
    тулзов и схемы      проекта)      видит и что      запись, подтверждение,
    параметров)                       исполняется)    результат, события)
                                                         |
                         +-------------------------------+----------------+
                         |                               |                |
-                   approvals.py                    sandbox/           git/
+                   office/approvals.py              sandbox/           git/
                 (запрос, решение,              (контейнер,       (рабочая
                  ожидание)                    worktree)          копия, PR)
                                                         |
@@ -54,6 +55,7 @@ MCP-серверы и саб-агенты. Требования — в `openspec
 Каталог задан кодом (`app/tools/catalog.py`) и в рантайме не меняется: проект может
 переопределить режим, но не состав каталога, не описания и не схемы параметров.
 Во всех схемах `additionalProperties: false` — лишний аргумент не проходит схему.
+Тулзы офиса Phase 4 описаны в разделе «Тулзы офиса».
 
 | Тулз | Вид | Режим по умолчанию | Approval обязателен | Песочница | Аргументы | Назначение |
 |---|---|---|---|---|---|---|
@@ -77,6 +79,50 @@ MCP-серверы и саб-агенты. Требования — в `openspec
 Изменения остаются в ветке песочницы и не влияют на внешние системы, поэтому `fs_write`
 и `git_commit` по умолчанию идут без подтверждения. Человек подтверждает то, что выходит
 наружу: команду, публикацию ветки, pull request и любой вызов MCP-сервера.
+
+## Тулзы офиса
+
+Phase 4 добавляет восемь тулзов офиса: задачи, комментарий, handoff, вопрос человеку,
+приёмку, артефакты и открытие поверхности (D7). Они описаны в том же каталоге
+(`app/tools/catalog.py`), поэтому видны в каталоге тулзов проекта и в реестре хода.
+
+| Тулз | Вид | Режим по умолчанию | Approval обязателен | Песочница | Аргументы | Назначение |
+|---|---|---|---|---|---|---|
+| `task_create` | builtin | `allowed` | нет | нет | `title` (обязательный), `description` | создать задачу проекта |
+| `task_comment` | builtin | `allowed` | нет | нет | `content` (обязательный), `task_id` | комментарий к задаче |
+| `handoff` | builtin | `allowed` | нет | нет | `to_role` (обязательный), `payload`, `summary`, `task_id` | передать задачу другой роли |
+| `ask_human` | builtin | `allowed` | нет | нет | `question` (обязательный), `context` | задать вопрос человеку и дождаться ответа |
+| `request_acceptance` | builtin | `allowed` | нет | нет | `summary` (обязательный) | запросить приёмку результата задачи |
+| `artifact_create` | builtin | `allowed` | нет | нет | `kind`, `title` (оба обязательные), `content`, `url`, `metadata`, `task_id` | создать артефакт задачи |
+| `artifact_list` | builtin | `allowed` | нет | нет | `task_id` | перечислить артефакты задачи |
+| `open_surface` | builtin | `allowed` | нет | нет | `surface` (обязательный), `params` | открыть поверхность в правой панели |
+
+Тулзы офиса не работают с рабочей копией, поэтому песочница им не нужна
+(`requires_sandbox` всегда `false`), а режим по умолчанию — `allowed`: человека
+подтверждает не вызов тулза, а результат работы — приёмка задачи и решения офиса.
+Политика проекта действует и на них: участник с правом `tool.manage` может отключить
+тулз офиса (`disabled`), и тогда вызов вернёт модели `tool_disabled`.
+
+Особенности контракта:
+
+- `task_id` — необязательный аргумент: в ходе шага задача берётся из шага, вне шага
+  (например, в основной сессии проекта) аргумент обязателен.
+- `handoff` — один handoff на шаг; `payload` проверяется по JSON Schema контракта
+  роли-получателя, иначе модель получает `invalid_handoff_payload`. Роль-получатель
+  должна быть в наборе целей handoff отправляющей роли, иначе `handoff_not_allowed`.
+- `ask_human` и `request_acceptance` ждут человека внутри хода: ход не продолжается
+  до ответа, по истечении срока вопрос отказывается кодом `question_timeout`, приёмка —
+  `approval_timeout`.
+- `artifact_create` требует содержимое или адрес: артефакт без них даёт
+  `invalid_arguments`. Вид артефакта — один из `spec`, `report`, `diff`,
+  `pull_request`, `link`, `file`.
+- `open_surface` не ограничивает вид поверхности перечислением в схеме: неизвестная
+  поверхность и задача чужого проекта дают `invalid_surface`.
+
+Реализации тулзов офиса живут в `app/office/tools/` и подключаются к сборке хода
+вместе с сервисами офиса: задачами и handoff, вопросами, приёмкой, артефактами и
+протоколом поверхностей. Пока реализация не подключена, вызов такого тулза
+завершается `tool_failed`: способа исполнения у него ещё нет.
 
 ## Режимы тулзов
 
@@ -137,9 +183,8 @@ PUT /api/workspaces/{workspace_id}/projects/{project_id}/tools/{tool_name}
 Решение принимают owner и admin (`approval.decide`):
 
 ```
-GET  /api/workspaces/{workspace_id}/projects/{project_id}/approvals?status=pending&limit=50
-POST /api/workspaces/{workspace_id}/projects/{project_id}/approvals/{id}/approve   { "comment": "..." }
-POST /api/workspaces/{workspace_id}/projects/{project_id}/approvals/{id}/deny      { "comment": "..." }
+GET  /api/approvals?status=pending&kind=tool_call&limit=50
+POST /api/approvals/{id}/decide   { "decision": "approve", "comment": "..." }
 ```
 
 - Подтверждение запускает тулз.
@@ -355,6 +400,19 @@ POST   /api/workspaces/{workspace_id}/projects/{project_id}/mcp-servers/{id}/che
 | `mcp_stdio_requires_turn` | stdio-сервер проверяется вне хода |
 | `subagent_unavailable` | сервис саб-агентов не собран в этом ходе |
 | `subagent_failed` | ход саб-агента завершился отказом |
+| `handoff_not_allowed` | роль не может передать задачу этой роли |
+| `invalid_handoff_payload` | payload не проходит контракт роли-получателя |
+| `handoff_already_done` | шаг уже передал задачу другой роли |
+| `task_busy` | у задачи есть активный шаг другой роли |
+| `step_limit_reached` | исчерпан лимит шагов задачи |
+| `no_handoff` | ход завершился без handoff и без принятой приёмки |
+| `question_already_pending` | в шаге уже есть ожидающий вопрос |
+| `question_timeout` | истёк срок ожидания ответа на вопрос |
+| `acceptance_denied` | человек отклонил приёмку задачи |
+| `invalid_surface` | неизвестная поверхность или задача чужого проекта |
+
+Коды офиса заданы в `app/office/contracts.py` (`OFFICE_ERROR_CODES`): модель получает
+их в результате тулза офиса, а запись вызова их хранит.
 
 Результат тулза перед записью и попаданием в контекст проходит редакцию секретов
 (токен репозитория, значения MCP, ключи провайдеров) и обрезается до
@@ -452,10 +510,11 @@ curl -s -b cookies.txt -X PUT \
 (кнопки видны только ролям с `approval.decide`; member получает 403). Через API:
 
 ```bash
-curl -s -b cookies.txt localhost:8000/api/workspaces/$WS/projects/$PROJECT/approvals?status=pending
+curl -s -b cookies.txt "localhost:8000/api/approvals?status=pending&kind=tool_call"
 curl -s -b cookies.txt -X POST \
-  localhost:8000/api/workspaces/$WS/projects/$PROJECT/approvals/$APPROVAL/approve \
-  -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' -d '{"comment": "Ок"}'
+  localhost:8000/api/approvals/$APPROVAL/decide \
+  -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \
+  -d '{"decision": "approve", "comment": "Ок"}'
 ```
 
 Повторное решение по тому же запросу даёт 409. Отклонение возвращает модели результат

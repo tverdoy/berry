@@ -19,6 +19,7 @@ from app.agent.models import (
     SESSION_ACTIVE,
     SESSION_ARCHIVED,
     SESSION_KIND_MAIN,
+    SESSION_KIND_ROLE,
     SESSION_KIND_SUBAGENT,
     AgentSession,
     AgentUsage,
@@ -26,9 +27,11 @@ from app.agent.models import (
 from app.agent.turns import find_active_turn
 from app.core.errors import NotFoundError, ValidationError
 from app.events.publisher import publish
-from app.tools.models import AgentToolCall, SandboxRun, ToolApproval
+from app.tools.models import AgentToolCall, SandboxRun
 
 DEFAULT_TITLE = "Новая сессия"
+# Название сессии роли по умолчанию: шаг задачи, а не диалог участника (D4).
+DEFAULT_ROLE_TITLE = "Шаг задачи"
 MAX_TITLE_LENGTH = 200
 DEFAULT_SESSION_PAGE_SIZE = 50
 MAX_SESSION_PAGE_SIZE = 200
@@ -79,6 +82,50 @@ async def create_session(
     return agent_session
 
 
+async def create_role_session(
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    role_key: str,
+    task_id: uuid.UUID,
+    step_id: uuid.UUID | None = None,
+    title: str | None = None,
+) -> AgentSession:
+    """Сессия роли офиса: вид `role`, роль, задача и шаг (D4).
+
+    В сессии роли исполняется шаг задачи: ход получает системный промпт роли и реестр
+    по набору тулзов роли. Сессия роли не показывается в списке сессий проекта.
+
+    Ключ роли проверяет слой офиса: агент знает только имя роли и не знает каталога.
+    """
+
+    agent_session = AgentSession(
+        workspace_id=workspace_id,
+        project_id=project_id,
+        title=_validate_title(title) if title is not None else DEFAULT_ROLE_TITLE,
+        status=SESSION_ACTIVE,
+        kind=SESSION_KIND_ROLE,
+        role_key=role_key,
+        task_id=task_id,
+        step_id=step_id,
+    )
+    session.add(agent_session)
+    await session.flush()
+    await publish(
+        session,
+        event_type=AGENT_SESSION_CREATED,
+        payload={
+            "entity_id": str(agent_session.id),
+            "project_id": str(project_id),
+            "title_length": len(agent_session.title),
+        },
+        idempotency_key=f"agent_session:{agent_session.id}:created",
+        workspace_id=workspace_id,
+    )
+    return agent_session
+
+
 async def get_session(
     session: AsyncSession,
     *,
@@ -106,8 +153,9 @@ async def list_sessions(
 ) -> list[AgentSession]:
     """Сессии проекта: сначала недавно изменённые.
 
-    Дочерние сессии саб-агентов в список не попадают: пользователь видит только свои
-    диалоги (D9).
+    В список попадают только сессии вида `main`: дочерние сессии саб-агентов и
+    сессии ролей офиса пользователю не показываются — он видит только свои диалоги
+    (D9, D4).
     """
 
     if limit < 1 or limit > MAX_SESSION_PAGE_SIZE:
@@ -169,17 +217,6 @@ async def list_tool_calls(
         .where(AgentToolCall.session_id == agent_session.id)
         .order_by(AgentToolCall.seq.desc())
         .limit(limit)
-    )
-    return list(result.scalars().all())
-
-
-async def list_tool_approvals(
-    session: AsyncSession, *, agent_session: AgentSession
-) -> list[ToolApproval]:
-    """Запросы подтверждения сессии: по ним дополняются вызовы тулзов (D14)."""
-
-    result = await session.execute(
-        select(ToolApproval).where(ToolApproval.session_id == agent_session.id)
     )
     return list(result.scalars().all())
 

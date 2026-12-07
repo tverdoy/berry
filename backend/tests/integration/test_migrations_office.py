@@ -18,6 +18,7 @@ from app.office.contracts import (
     STEP_SUCCEEDED,
 )
 from app.office.models import (
+    Approval,
     Artifact,
     Notification,
     Question,
@@ -25,7 +26,6 @@ from app.office.models import (
     TaskComment,
     TaskStep,
 )
-from app.tools.models import ToolApproval
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -269,7 +269,7 @@ async def test_tool_call_approval_keeps_its_kind(
     db_session.add(turn)
     await db_session.flush()
 
-    approval = ToolApproval(
+    approval = Approval(
         session_id=agent_session.id,
         turn_id=turn.id,
         tool_name="git_push",
@@ -294,7 +294,7 @@ async def test_task_acceptance_approvals_have_no_tool_call(
 
     for _ in range(2):
         db_session.add(
-            ToolApproval(
+            Approval(
                 session_id=agent_session.id,
                 turn_id=turn.id,
                 kind=APPROVAL_KIND_TASK_ACCEPTANCE,

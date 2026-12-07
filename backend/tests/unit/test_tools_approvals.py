@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 from app.core.redaction import MASK
-from app.tools.approvals import approval_expiry
+from app.office.approvals import approval_expiry
 from app.tools.executor import mask_secrets, truncate_result, validate_arguments
 
 

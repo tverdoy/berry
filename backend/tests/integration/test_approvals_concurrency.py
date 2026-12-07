@@ -24,25 +24,26 @@ from app.agent.models import (
 from app.core.errors import ConflictError
 from app.events.models import Event
 from app.identity.models import Workspace
+from app.office.approvals import (
+    DECISION_APPROVE,
+    DECISION_DENY,
+    create_approval,
+    decide_approval,
+)
 from app.office.events import (
     APPROVAL_APPROVED as EVENT_APPROVAL_APPROVED,
 )
 from app.office.events import (
     APPROVAL_DENIED as EVENT_APPROVAL_DENIED,
 )
-from app.tools.approvals import (
-    DECISION_APPROVE,
-    DECISION_DENY,
-    create_approval,
-    decide_approval,
-)
+from app.office.models import Approval
 from app.tools.contracts import (
     APPROVAL_APPROVED,
     APPROVAL_DENIED,
     TOOL_CALL_PENDING_APPROVAL,
     TOOL_KIND_BUILTIN,
 )
-from app.tools.models import AgentToolCall, ToolApproval
+from app.tools.models import AgentToolCall
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -102,7 +103,7 @@ async def decider_id(db_session: AsyncSession, workspace_id: uuid.UUID) -> uuid.
 
 async def _seed_approval(
     db_session: AsyncSession, *, workspace_id: uuid.UUID, project_id: uuid.UUID
-) -> ToolApproval:
+) -> Approval:
     """Сессия, ход, вызов тулза и запрос подтверждения (D4)."""
 
     agent_session = AgentSession(
@@ -143,13 +144,11 @@ async def _seed_approval(
     return approval
 
 
-async def _reload(db_session: AsyncSession, approval_id: uuid.UUID) -> ToolApproval:
+async def _reload(db_session: AsyncSession, approval_id: uuid.UUID) -> Approval:
     """Читает запрос заново: решение могли принять в другой транзакции."""
 
     result = await db_session.execute(
-        select(ToolApproval)
-        .where(ToolApproval.id == approval_id)
-        .execution_options(populate_existing=True)
+        select(Approval).where(Approval.id == approval_id).execution_options(populate_existing=True)
     )
     return result.scalar_one()
 
@@ -188,19 +187,19 @@ async def test_parallel_approve_and_deny_resolve_approval_once(
     workspace_id = owner.workspace_id
     project_id = owner.project_id
     approval = await _seed_approval(db_session, workspace_id=workspace_id, project_id=project_id)
-    base = f"/api/workspaces/{workspace_id}/projects/{project_id}/approvals/{approval.id}"
+    base = f"/api/approvals/{approval.id}/decide"
 
     responses = await asyncio.wait_for(
         asyncio.gather(
             owner.client.post(
-                f"{base}/approve",
+                base,
                 headers=csrf_headers(owner.csrf),
-                json={"comment": "можно"},
+                json={"decision": "approve", "comment": "можно"},
             ),
             owner.client.post(
-                f"{base}/deny",
+                base,
                 headers=csrf_headers(owner.csrf),
-                json={"comment": "не нужно"},
+                json={"decision": "deny", "comment": "не нужно"},
             ),
         ),
         timeout=RACE_TIMEOUT_SECONDS,
@@ -240,15 +239,15 @@ async def test_parallel_approvals_resolve_approval_once(
     workspace_id = owner.workspace_id
     project_id = owner.project_id
     approval = await _seed_approval(db_session, workspace_id=workspace_id, project_id=project_id)
-    base = f"/api/workspaces/{workspace_id}/projects/{project_id}/approvals/{approval.id}"
+    base = f"/api/approvals/{approval.id}/decide"
 
     responses = await asyncio.wait_for(
         asyncio.gather(
             *[
                 owner.client.post(
-                    f"{base}/approve",
+                    base,
                     headers=csrf_headers(owner.csrf),
-                    json={"comment": f"можно-{index}"},
+                    json={"decision": "approve", "comment": f"можно-{index}"},
                 )
                 for index in range(2)
             ]
@@ -285,7 +284,7 @@ async def test_parallel_service_decisions_conflict(
 
     async def decide(decision: str) -> str:
         async with session_factory() as session:
-            stored = await session.get(ToolApproval, approval.id)
+            stored = await session.get(Approval, approval.id)
             assert stored is not None
             # Оба решения читают `pending` до того, как кто-то обновит строку.
             await barrier.wait()

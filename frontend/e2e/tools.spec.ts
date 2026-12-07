@@ -1,5 +1,5 @@
 import { expect, request, test } from '@playwright/test';
-import type { APIRequestContext, BrowserContext, Page } from '@playwright/test';
+import type { APIRequestContext, BrowserContext, Locator, Page } from '@playwright/test';
 
 import {
   API_BASE_URL,
@@ -39,6 +39,11 @@ function projectPath(workspaceId: string, projectId: string): string {
 /** Адрес поверхности проекта во фронтенде. */
 function projectUrl(workspaceId: string, projectId: string, page: string): string {
   return BASE_URL + '/workspaces/' + workspaceId + '/projects/' + projectId + '/' + page;
+}
+
+/** Панель ассистента в оболочке проекта: переписка живёт слева (D14). */
+function assistantPanel(page: Page): Locator {
+  return page.locator('[data-testid="office-assistant"]');
 }
 
 interface WorkspaceFixture {
@@ -179,12 +184,16 @@ async function waitForStoppedSandbox(
 
 /** Карточка подтверждения вызова по имени тулза. */
 function approvalCard(page: Page, toolName: string) {
-  return page.locator('[data-testid="approval-card"][data-tool-name="' + toolName + '"]');
+  return assistantPanel(page).locator(
+    '[data-testid="approval-card"][data-tool-name="' + toolName + '"]',
+  );
 }
 
 /** Блок вызова тулза по имени. */
 function toolCallBlock(page: Page, toolName: string) {
-  return page.locator('[data-testid="tool-call"][data-tool-name="' + toolName + '"]');
+  return assistantPanel(page).locator(
+    '[data-testid="tool-call"][data-tool-name="' + toolName + '"]',
+  );
 }
 
 /** Строка политики тулза по имени. */
@@ -294,11 +303,11 @@ test('владелец настраивает репозиторий и MCP, п�
     expect(server?.requires_approval).toBe(true);
 
     // Ход: запись файла, команда, коммит, PR и тулз MCP-сервера.
-    await page.goto(projectUrl(workspaceId, projectId, 'assistant'));
-    await expect(page.getByTestId('session-item')).toHaveCount(1);
-    await expect(page.getByTestId('empty-thread')).toBeVisible();
+    await page.goto(projectUrl(workspaceId, projectId, 'board'));
+    await expect(assistantPanel(page).getByTestId('session-item')).toHaveCount(1);
+    await expect(assistantPanel(page).getByTestId('empty-thread')).toBeVisible();
 
-    const input = page.getByTestId('composer-input');
+    const input = assistantPanel(page).getByTestId('composer-input');
     await input.fill(
       toolScenario([
         { name: 'fs_write', arguments: { path: NOTE_PATH, content: NOTE_CONTENT } },
@@ -316,14 +325,16 @@ test('владелец настраивает репозиторий и MCP, п�
 
     await waitForIdleTurn(api, workspaceId, projectId, sessionId);
 
-    const assistantMessage = page.locator('[data-testid="chat-message"][data-role="assistant"]');
+    const assistantMessage = assistantPanel(page).locator(
+      '[data-testid="chat-message"][data-role="assistant"]',
+    );
     await expect(assistantMessage).toHaveCount(1);
     await expect(assistantMessage.locator('[data-testid="message-text"]')).toContainText(
       'Ответ фиктивного провайдера',
     );
 
     // Блоки вызовов: все пять вызовов успешны, у опасных — решённые карточки.
-    await expect(page.locator('[data-testid="tool-call"]')).toHaveCount(5);
+    await expect(assistantPanel(page).locator('[data-testid="tool-call"]')).toHaveCount(5);
     for (const name of ['fs_write', 'shell_exec', 'git_commit', 'git_open_pr', mcpTool]) {
       await expect(toolCallBlock(page, name)).toHaveAttribute('data-status', 'succeeded');
     }
@@ -345,7 +356,9 @@ test('владелец настраивает репозиторий и MCP, п�
     expect(sandbox.branch).toMatch(/^agent\/[0-9a-f]{8}\/[0-9a-f]{8}$/);
     expect(sandbox.base_commit).toMatch(/^[0-9a-f]{40}$/);
     expect(sandbox.workspace_path).toContain(sandbox.id);
-    await expect(page.getByTestId('sandbox-summary')).toContainText(sandbox.branch ?? '');
+    await expect(assistantPanel(page).getByTestId('sandbox-summary')).toContainText(
+      sandbox.branch ?? '',
+    );
 
     // Вызовы: порядок, статусы, связи с песочницей и MCP-сервером, решения человека.
     const calls = await fetchToolCalls(api, workspaceId, projectId, sessionId);
@@ -444,7 +457,9 @@ test('участник видит настройки только для чте�
 
     // Поверхность тулзов: каталог, политика и репозиторий видны, изменений нет.
     await member.page.goto(projectUrl(workspaceId, projectId, 'tools'));
-    await expect(member.page.getByRole('alert')).toContainText('Только чтение');
+    await expect(member.page.getByTestId('office-surface').getByRole('alert')).toContainText(
+      'Только чтение',
+    );
     await expect(member.page.getByRole('button', { name: 'Настроить репозиторий' })).toHaveCount(0);
     await expect(member.page.getByRole('button', { name: 'Добавить сервер' })).toHaveCount(0);
     await expect(member.page.locator('[data-testid="tool-policy-row"]').first()).toBeVisible();
@@ -477,9 +492,9 @@ test('участник видит настройки только для чте�
     expect(serverResponse.status()).toBe(403);
 
     // Ход участника: опасный вызов ждёт решения, кнопок у участника нет.
-    await member.page.goto(projectUrl(workspaceId, projectId, 'assistant'));
-    await expect(member.page.getByTestId('session-item')).toHaveCount(1);
-    const input = member.page.getByTestId('composer-input');
+    await member.page.goto(projectUrl(workspaceId, projectId, 'board'));
+    await expect(assistantPanel(member.page).getByTestId('session-item')).toHaveCount(1);
+    const input = assistantPanel(member.page).getByTestId('composer-input');
     await input.fill(toolScenario([{ name: 'shell_exec', arguments: { command: 'uname -a' } }]));
     await input.press('Enter');
 
@@ -489,18 +504,18 @@ test('участник видит настройки только для чте�
     await expect(card.getByTestId('approval-approve')).toHaveCount(0);
     await expect(card.getByTestId('approval-deny')).toHaveCount(0);
 
-    const approval = await waitForApproval(api, workspaceId, projectId, sessionId, 'shell_exec');
-    const forced = await memberApi.post(base + '/approvals/' + approval.id + '/approve', {
+    const approval = await waitForApproval(api, projectId, sessionId, 'shell_exec');
+    const forced = await memberApi.post(API_BASE_URL + '/approvals/' + approval.id + '/decide', {
       headers,
-      data: { comment: 'принудительно' },
+      data: { decision: 'approve', comment: 'принудительно' },
     });
     expect(forced.status()).toBe(403);
 
     // Владелец отклоняет вызов: модель получает результат с ошибкой, ход продолжается.
-    const denied = await api.post(
-      projectPath(workspaceId, projectId) + '/approvals/' + approval.id + '/deny',
-      { headers: { 'X-CSRF-Token': csrf }, data: { comment: 'e2e: отклонено' } },
-    );
+    const denied = await api.post('/api/approvals/' + approval.id + '/decide', {
+      headers: { 'X-CSRF-Token': csrf },
+      data: { decision: 'deny', comment: 'e2e: отклонено' },
+    });
     if (!denied.ok()) {
       throw new Error('Отклонение не принято (' + denied.status() + '): ' + (await denied.text()));
     }
@@ -514,7 +529,7 @@ test('участник видит настройки только для чте�
     await expect(shellBlock).toHaveAttribute('data-error-code', 'approval_denied');
     await expect(shellBlock.getByTestId('tool-call-error')).toContainText('approval_denied');
 
-    const assistantMessage = member.page.locator(
+    const assistantMessage = assistantPanel(member.page).locator(
       '[data-testid="chat-message"][data-role="assistant"]',
     );
     await expect(assistantMessage).toHaveCount(1);
@@ -524,7 +539,7 @@ test('участник видит настройки только для чте�
 
     // Отклонённый вызов не исполнялся: песочница не создавалась.
     expect(await fetchSandbox(api, workspaceId, projectId, sessionId)).toBeNull();
-    await expect(member.page.getByTestId('sandbox-summary')).toHaveCount(0);
+    await expect(assistantPanel(member.page).getByTestId('sandbox-summary')).toHaveCount(0);
 
     const calls = await fetchToolCalls(api, workspaceId, projectId, sessionId);
     expect(calls).toHaveLength(1);

@@ -31,7 +31,8 @@ from app.core.crypto import encrypt_secret, mask_secret
 from app.core.db import session_scope
 from app.events.models import Event
 from app.identity.models import Workspace
-from app.tools.approvals import DECISION_APPROVE, DECISION_DENY, decide_approval
+from app.office.approvals import DECISION_APPROVE, DECISION_DENY, decide_approval
+from app.office.models import Approval
 from app.tools.contracts import (
     MCP_TRANSPORT_HTTP,
     TOOL_CALL_CANCELLED,
@@ -56,7 +57,7 @@ from app.tools.contracts import (
 )
 from app.tools.events import TOOL_CALL_COMPLETED, TOOL_CALL_STARTED
 from app.tools.executor import TurnToolExecutor
-from app.tools.models import AgentToolCall, McpServer, ProjectToolPolicy, ToolApproval
+from app.tools.models import AgentToolCall, McpServer, ProjectToolPolicy
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -516,14 +517,12 @@ async def test_approval_is_required_before_execution(
     assert len(calls) == 1
     assert calls[0].status == TOOL_CALL_PENDING_APPROVAL
     approval = (
-        await db_session.execute(
-            select(ToolApproval).where(ToolApproval.tool_call_id == calls[0].id)
-        )
+        await db_session.execute(select(Approval).where(Approval.tool_call_id == calls[0].id))
     ).scalar_one()
     assert approval.status == "pending"
 
     async with session_scope() as scope:
-        stored = await scope.get(ToolApproval, approval.id)
+        stored = await scope.get(Approval, approval.id)
         assert stored is not None
         await decide_approval(
             scope,
@@ -563,12 +562,10 @@ async def test_denied_approval_stops_execution(
 
     calls = await _calls(db_session, agent_session.id)
     approval = (
-        await db_session.execute(
-            select(ToolApproval).where(ToolApproval.tool_call_id == calls[0].id)
-        )
+        await db_session.execute(select(Approval).where(Approval.tool_call_id == calls[0].id))
     ).scalar_one()
     async with session_scope() as scope:
-        stored = await scope.get(ToolApproval, approval.id)
+        stored = await scope.get(Approval, approval.id)
         assert stored is not None
         await decide_approval(
             scope,
@@ -742,7 +739,7 @@ async def test_open_call_is_cancelled_with_turn(
     )
     db_session.add(call)
     await db_session.flush()
-    approval = ToolApproval(
+    approval = Approval(
         session_id=agent_session.id,
         turn_id=turn.id,
         tool_call_id=call.id,
@@ -769,8 +766,8 @@ async def test_open_call_is_cancelled_with_turn(
     assert stored.status == TOOL_CALL_CANCELLED
     stored_approval = (
         await db_session.execute(
-            select(ToolApproval)
-            .where(ToolApproval.id == approval.id)
+            select(Approval)
+            .where(Approval.id == approval.id)
             .execution_options(populate_existing=True)
         )
     ).scalar_one()

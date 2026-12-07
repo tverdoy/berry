@@ -2,6 +2,8 @@
 
 Проверяется, что ход получает настоящий реестр и сервисы, песочница одна на ход и
 останавливается в любом исходе, а саб-агент работает в песочнице родителя (D1, D3, D5, D9).
+Отдельно проверяется сборка хода сессии роли: реестр сужается до набора роли, а тулз
+вне набора получает `tool_not_found` (D2, D4).
 """
 
 from __future__ import annotations
@@ -14,20 +16,24 @@ from pathlib import Path
 from app.agent.adapters import Done, TextDelta, ToolCall, Usage
 from app.agent.models import TURN_FAILED, TURN_SUCCEEDED, AgentSession, AgentTurn
 from app.agent.runtime import execute_turn
-from app.agent.turns import request_cancel
+from app.agent.sessions import create_role_session
+from app.agent.turns import request_cancel, send_message
 from app.core.config import Settings
 from app.core.db import session_scope
 from app.identity.models import Workspace
+from app.office.approvals import DECISION_APPROVE, decide_approval
 from app.office.events import (
     APPROVAL_APPROVED as EVENT_APPROVAL_APPROVED,
 )
 from app.office.events import (
     APPROVAL_REQUESTED as EVENT_APPROVAL_REQUESTED,
 )
-from app.tools.approvals import DECISION_APPROVE, decide_approval
-from app.tools.catalog import BUILTIN_SPECS
+from app.office.models import Approval, Task
+from app.office.prompts import TASK_HEADING
+from app.office.roles import ROLE_CEO, ROLE_DEVELOPER, get_role
 from app.tools.contracts import (
     SANDBOX_STOPPED,
+    TOOL_CALL_FAILED,
     TOOL_CALL_SUCCEEDED,
     TOOL_MODE_ALLOWED,
     TOOL_MODE_APPROVAL_REQUIRED,
@@ -48,7 +54,6 @@ from app.tools.models import (
     ProjectRepository,
     ProjectToolPolicy,
     SandboxRun,
-    ToolApproval,
 )
 from app.tools.sandbox.git import HostGitService
 from app.tools.wiring import REASON_TURN_FINISHED, build_turn_wiring, turn_wiring
@@ -168,9 +173,9 @@ async def _approve_pending(
             rows = list(
                 (
                     await session.execute(
-                        select(ToolApproval).where(
-                            ToolApproval.turn_id == turn_id,
-                            ToolApproval.status == APPROVAL_PENDING,
+                        select(Approval).where(
+                            Approval.turn_id == turn_id,
+                            Approval.status == APPROVAL_PENDING,
                         )
                     )
                 )
@@ -226,6 +231,15 @@ async def test_turn_runs_tools_and_subagent_and_stops_sandbox(
         project_id=project_id,
         models=[ModelSpec(base_url=FIRST_URL, supports_tools=True)],
     )
+    assert setup.turn_id
+    # Файлы, команды, git и саб-агент — ход роли `developer`: у основной сессии
+    # ассистента таких тулзов нет (D4).
+    role_session, turn = await _prepare_role_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        role_key=ROLE_DEVELOPER,
+    )
     root = tmp_path / "sandbox"
     git = HostGitService(
         sandbox_root=root,
@@ -266,13 +280,13 @@ async def test_turn_runs_tools_and_subagent_and_stops_sandbox(
     approver = asyncio.create_task(
         _approve_pending(
             workspace_id=workspace_id,
-            turn_id=setup.turn_id,
+            turn_id=turn.id,
             decided_by=await _owner_id(db_session, workspace_id),
         )
     )
 
     async with turn_wiring(
-        turn_id=setup.turn_id,
+        turn_id=turn.id,
         session_factory=session_factory,
         driver=driver,
         git=git,
@@ -280,8 +294,8 @@ async def test_turn_runs_tools_and_subagent_and_stops_sandbox(
     ) as wiring:
         assert wiring is not None
         result = await execute_turn(
-            turn_id=setup.turn_id,
-            job_id=setup.job_id,
+            turn_id=turn.id,
+            job_id=turn.job_id,
             factory=RecordingFactory({FIRST_URL: adapter}),
             registry=wiring.registry,
             executor_factory=wiring.executor_factory,
@@ -290,7 +304,7 @@ async def test_turn_runs_tools_and_subagent_and_stops_sandbox(
 
     assert result == TURN_SUCCEEDED
     assert approved == 1
-    calls = await _tool_calls(db_session, setup.session_id)
+    calls = await _tool_calls(db_session, role_session.id)
     assert [(call.name, call.status) for call in calls] == [
         ("subagent_spawn", TOOL_CALL_SUCCEEDED),
         ("fs_read", TOOL_CALL_SUCCEEDED),
@@ -305,7 +319,7 @@ async def test_turn_runs_tools_and_subagent_and_stops_sandbox(
     # Саб-агент: дочерняя сессия, свой вызов тулза в песочнице родителя.
     child = (
         await db_session.execute(
-            select(AgentSession).where(AgentSession.parent_session_id == setup.session_id)
+            select(AgentSession).where(AgentSession.parent_session_id == role_session.id)
         )
     ).scalar_one()
     assert calls[0].subagent_session_id == child.id
@@ -319,8 +333,8 @@ async def test_turn_runs_tools_and_subagent_and_stops_sandbox(
     assert len(runs) == 1
     assert runs[0].status == SANDBOX_STOPPED
     assert runs[0].reason == REASON_TURN_FINISHED
-    assert runs[0].session_id == setup.session_id
-    assert runs[0].turn_id == setup.turn_id
+    assert runs[0].session_id == role_session.id
+    assert runs[0].turn_id == turn.id
     assert runs[0].finished_at is not None
     assert driver.stopped == [runs[0].container_name]
     assert driver.containers == []
@@ -429,7 +443,7 @@ async def test_wiring_is_not_built_for_cancelled_or_unknown_turn(
     assert driver.started == []
 
 
-async def test_wiring_registry_follows_catalog_and_project_policy(
+async def test_wiring_registry_follows_role_tool_set_and_project_policy(
     db_session: AsyncSession,
     session_factory: async_sessionmaker[AsyncSession],
     workspace_id: uuid.UUID,
@@ -437,7 +451,11 @@ async def test_wiring_registry_follows_catalog_and_project_policy(
     tmp_path: Path,
     request_context: None,
 ) -> None:
-    """Реестр хода: весь каталог с реализациями и режимы по политике проекта (D3)."""
+    """Реестр хода роли: набор роли с реализациями и режимы по политике проекта (D2, D3).
+
+    Весь каталог доступен только роли с файловыми и командными тулзами: у основной
+    сессии ассистента набор `ceo` (D4).
+    """
 
     setup = await prepare_turn(
         db_session,
@@ -445,19 +463,28 @@ async def test_wiring_registry_follows_catalog_and_project_policy(
         project_id=project_id,
         models=[ModelSpec(base_url=FIRST_URL)],
     )
+    assert setup.turn_id
+    _role_session, turn = await _prepare_role_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        role_key=ROLE_DEVELOPER,
+    )
     db_session.add(
         ProjectToolPolicy(project_id=project_id, tool_name="fs_read", mode=TOOL_MODE_DISABLED)
     )
     await db_session.commit()
     wiring = await build_turn_wiring(
-        turn_id=setup.turn_id,
+        turn_id=turn.id,
         session_factory=session_factory,
         driver=FakeDriver(),
         settings=Settings(sandbox_root=str(tmp_path / "sandbox")),
     )
     assert wiring is not None
+    role = get_role(ROLE_DEVELOPER)
+    assert role is not None
 
-    assert set(wiring.registry.names()) == {spec.name for spec in BUILTIN_SPECS}
+    assert set(wiring.registry.names()) == set(role.tool_names)
     assert wiring.registry.mode("fs_read") == TOOL_MODE_DISABLED
     assert wiring.registry.mode("shell_exec") == TOOL_MODE_APPROVAL_REQUIRED
     assert wiring.registry.mode("fs_list") == TOOL_MODE_ALLOWED
@@ -467,3 +494,223 @@ async def test_wiring_registry_follows_catalog_and_project_policy(
     assert "fs_read" not in {item.name for item in wiring.registry.definitions()}
 
     await wiring.aclose()
+
+
+async def _prepare_role_turn(
+    db_session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    role_key: str = ROLE_CEO,
+    title: str = "Задача офиса",
+) -> tuple[AgentSession, AgentTurn]:
+    """Сессия роли с задачей и ходом: цепочка моделей к этому моменту назначена (D4)."""
+
+    task = Task(
+        workspace_id=workspace_id,
+        project_id=project_id,
+        title=title,
+        description="Описание задачи",
+    )
+    db_session.add(task)
+    await db_session.flush()
+    role_session = await create_role_session(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        role_key=role_key,
+        task_id=task.id,
+    )
+    sent = await send_message(db_session, agent_session=role_session, content="Начни задачу")
+    await db_session.commit()
+    return role_session, sent.turn
+
+
+async def test_wiring_registry_follows_role_tool_set(
+    db_session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    tmp_path: Path,
+    request_context: None,
+) -> None:
+    """Сборка хода роли: реестр по набору роли и промпт роли (D2, D4)."""
+
+    setup = await prepare_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        models=[ModelSpec(base_url=FIRST_URL, supports_tools=True)],
+    )
+    assert setup.turn_id
+    role_session, turn = await _prepare_role_turn(
+        db_session, workspace_id=workspace_id, project_id=project_id
+    )
+
+    wiring = await build_turn_wiring(
+        turn_id=turn.id,
+        session_factory=session_factory,
+        driver=FakeDriver(),
+        settings=Settings(sandbox_root=str(tmp_path / "sandbox")),
+    )
+    assert wiring is not None
+    role = get_role(ROLE_CEO)
+    assert role is not None
+
+    assert set(wiring.registry.names()) == set(role.tool_names)
+    assert wiring.registry.get("shell_exec") is None
+    assert wiring.role is not None
+    assert wiring.role.allow_mcp is False
+    assert wiring.system_prompt is not None
+    assert "Ты — CEO команды" in wiring.system_prompt
+    assert "Задача офиса" in wiring.system_prompt
+    assert role_session.role_key == ROLE_CEO
+
+    await wiring.aclose()
+
+
+async def test_role_turn_reports_tool_not_found_outside_role_set(
+    db_session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    tmp_path: Path,
+    request_context: None,
+) -> None:
+    """Тулз вне набора роли не исполняется: модель получает отказ с кодом (D2)."""
+
+    setup = await prepare_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        models=[ModelSpec(base_url=FIRST_URL, supports_tools=True)],
+    )
+    assert setup.turn_id
+    role_session, turn = await _prepare_role_turn(
+        db_session, workspace_id=workspace_id, project_id=project_id
+    )
+    adapter = ScriptedAdapter(
+        [
+            ToolCall(id="call_1", name="shell_exec", arguments={"command": "ls"}),
+            Usage(5, 3, 0),
+            Done("tool_calls"),
+        ],
+        [TextDelta("Готово"), Done("stop")],
+    )
+
+    async with turn_wiring(
+        turn_id=turn.id,
+        session_factory=session_factory,
+        driver=FakeDriver(),
+        settings=Settings(sandbox_root=str(tmp_path / "sandbox")),
+    ) as wiring:
+        assert wiring is not None
+        result = await execute_turn(
+            turn_id=turn.id,
+            job_id=turn.job_id,
+            factory=RecordingFactory({FIRST_URL: adapter}),
+            registry=wiring.registry,
+            executor_factory=wiring.executor_factory,
+            system_prompt=wiring.system_prompt,
+        )
+
+    assert result == TURN_SUCCEEDED
+    calls = await _tool_calls(db_session, role_session.id)
+    assert [(call.name, call.status, call.error_code) for call in calls] == [
+        ("shell_exec", TOOL_CALL_FAILED, "tool_not_found")
+    ]
+
+
+async def test_main_session_turn_uses_assistant_role(
+    db_session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    tmp_path: Path,
+    request_context: None,
+) -> None:
+    """Основная сессия проекта исполняется в роли ceo (D4, «Роль ассистента»).
+
+    Реестр хода содержит только тулзы набора ceo, а системный промпт — инструкцию ceo
+    без блока задачи: у основной сессии задачи нет.
+    """
+
+    setup = await prepare_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        models=[ModelSpec(base_url=FIRST_URL, supports_tools=True)],
+    )
+    assert setup.turn_id
+
+    wiring = await build_turn_wiring(
+        turn_id=setup.turn_id,
+        session_factory=session_factory,
+        driver=FakeDriver(),
+        settings=Settings(sandbox_root=str(tmp_path / "sandbox")),
+    )
+    assert wiring is not None
+    role = get_role(ROLE_CEO)
+    assert role is not None
+
+    assert set(wiring.registry.names()) == set(role.tool_names)
+    assert wiring.registry.get("shell_exec") is None
+    assert wiring.registry.get("fs_read") is None
+    assert wiring.registry.get("subagent_spawn") is None
+    assert wiring.role is not None
+    assert wiring.role.role_key == ROLE_CEO
+    assert wiring.role.allow_mcp is False
+    assert wiring.system_prompt is not None
+    assert "Ты — CEO команды" in wiring.system_prompt
+    assert TASK_HEADING not in wiring.system_prompt
+
+    await wiring.aclose()
+
+
+async def test_main_session_reports_tool_not_found_outside_assistant_set(
+    db_session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    tmp_path: Path,
+    request_context: None,
+) -> None:
+    """Тулз вне набора ceo не исполняется: модель получает отказ с кодом (D2, D4)."""
+
+    setup = await prepare_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        models=[ModelSpec(base_url=FIRST_URL, supports_tools=True)],
+    )
+    assert setup.turn_id
+    adapter = ScriptedAdapter(
+        [
+            ToolCall(id="call_1", name="shell_exec", arguments={"command": "ls"}),
+            Usage(5, 3, 0),
+            Done("tool_calls"),
+        ],
+        [TextDelta("Готово"), Done("stop")],
+    )
+
+    async with turn_wiring(
+        turn_id=setup.turn_id,
+        session_factory=session_factory,
+        driver=FakeDriver(),
+        settings=Settings(sandbox_root=str(tmp_path / "sandbox")),
+    ) as wiring:
+        assert wiring is not None
+        result = await execute_turn(
+            turn_id=setup.turn_id,
+            job_id=setup.job_id,
+            factory=RecordingFactory({FIRST_URL: adapter}),
+            registry=wiring.registry,
+            executor_factory=wiring.executor_factory,
+            system_prompt=wiring.system_prompt,
+        )
+
+    assert result == TURN_SUCCEEDED
+    calls = await _tool_calls(db_session, setup.session_id)
+    assert [(call.name, call.status, call.error_code) for call in calls] == [
+        ("shell_exec", TOOL_CALL_FAILED, "tool_not_found")
+    ]

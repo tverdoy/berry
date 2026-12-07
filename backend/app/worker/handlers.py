@@ -22,14 +22,17 @@ from app.events.projections import (
     workspace_activity_projection,
 )
 from app.events.retention import apply_retention
-from app.tools.approvals import cancel_pending_approvals
+from app.office.approvals import cancel_pending_approvals
+from app.office.models import Approval
+from app.office.recover import RECOVER_JOB, recover_steps
+from app.office.runner import close_step_turn, start_step_turn, step_turn_span
 from app.tools.contracts import (
     APPROVAL_PENDING,
     TOOL_CALL_PENDING_APPROVAL,
     TOOL_CALL_RUNNING,
 )
 from app.tools.executor import cancel_open_tool_calls
-from app.tools.models import AgentToolCall, SandboxRun, ToolApproval
+from app.tools.models import AgentToolCall, SandboxRun
 from app.tools.sandbox.cleanup import REASON_ORPHANED, cleanup_orphaned_sandboxes
 from app.tools.sandbox.driver import DockerSandboxDriver
 from app.tools.wiring import turn_wiring
@@ -91,17 +94,24 @@ async def run_turn_handler(session: AsyncSession, job: Job) -> None:
     job_id = job.id
     attempt = job.attempts
     await session.commit()
-    async with turn_wiring(turn_id=turn_id) as wiring:
-        if wiring is None:
-            await execute_turn(turn_id=turn_id, job_id=job_id, attempt=attempt)
-            return
-        await execute_turn(
-            turn_id=turn_id,
-            job_id=job_id,
-            attempt=attempt,
-            registry=wiring.registry,
-            executor_factory=wiring.executor_factory,
-        )
+    # Ход шага задачи: шаг переходит в running, исполняется в спане office.step и
+    # закрывается по итогу хода. Сбой исполнителя шаг не закрывает: это делает
+    # периодическая задача office.recover (D3, D11, D15).
+    async with step_turn_span(turn_id=turn_id):
+        await start_step_turn(turn_id=turn_id)
+        async with turn_wiring(turn_id=turn_id) as wiring:
+            if wiring is None:
+                await execute_turn(turn_id=turn_id, job_id=job_id, attempt=attempt)
+            else:
+                await execute_turn(
+                    turn_id=turn_id,
+                    job_id=job_id,
+                    attempt=attempt,
+                    registry=wiring.registry,
+                    executor_factory=wiring.executor_factory,
+                    system_prompt=wiring.system_prompt,
+                )
+        await close_step_turn(turn_id=turn_id)
 
 
 async def cleanup_stream_handler(session: AsyncSession, _: Job) -> None:
@@ -178,9 +188,9 @@ async def _lost_turn_ids(session: AsyncSession, *, now: datetime) -> list[uuid.U
         )
     )
     pending_approvals = (
-        select(ToolApproval.turn_id)
-        .join(AgentTurn, AgentTurn.id == ToolApproval.turn_id)
-        .where(ToolApproval.status == APPROVAL_PENDING, AgentTurn.status != TURN_RUNNING)
+        select(Approval.turn_id)
+        .join(AgentTurn, AgentTurn.id == Approval.turn_id)
+        .where(Approval.status == APPROVAL_PENDING, AgentTurn.status != TURN_RUNNING)
     )
     orphaned_runs = select(SandboxRun.turn_id).where(
         SandboxRun.reason == REASON_ORPHANED,
@@ -190,6 +200,19 @@ async def _lost_turn_ids(session: AsyncSession, *, now: datetime) -> list[uuid.U
     return [row[0] for row in result.all()]
 
 
+async def office_recover_handler(session: AsyncSession, _: Job) -> None:
+    """Закрывает шаги, чей ход завершён или потерял исполнителя (D15).
+
+    Задача периодическая (раз в минуту): шаг, оставшийся активным после падения воркера,
+    не должен держать задачу без движения. Транзакцию коммитит обработчик: состояние
+    шага, события и уведомление о блокировке публикуются вместе.
+    """
+
+    recovered = await recover_steps(session)
+    await session.commit()
+    log.info("office.recover_job", recovered=recovered)
+
+
 register_handler("noop", noop_handler)
 register_handler(RUN_TURN_JOB, run_turn_handler)
 register_handler(CLEANUP_STREAM_JOB, cleanup_stream_handler)
@@ -197,3 +220,4 @@ register_handler("projection.catch_up", projection_catch_up_handler)
 register_handler("projection.rebuild", projection_rebuild_handler)
 register_handler("event_log.apply_retention", retention_handler)
 register_handler("sandbox.cleanup", sandbox_cleanup_handler)
+register_handler(RECOVER_JOB, office_recover_handler)

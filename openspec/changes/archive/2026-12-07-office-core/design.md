@@ -83,6 +83,10 @@
 
 `ask_human` и `request_acceptance` создают запись и ждут ответа так же, как подтверждение тулза: опрос раз в настроенный интервал, проверка отмены хода, срок как минимум из настройки и дедлайна хода. Пока ждём, шаг в `waiting_human`, задача в `blocked_on_human` или `awaiting_acceptance`. Истечение срока вопроса завершает ход отказом `question_timeout`, шаг — отказом, задачу — `blocked`.
 
+Деталь реализации: истёкший срок ожидания — не ошибка тулза, а отказ хода. Контракт слоя тулзов получает `TurnFatalToolError` с подклассами `ApprovalExpired` (код причины хода `approval_expired`, код записи вызова `approval_timeout`) и `QuestionExpired` (код причины и записи `question_timeout`); исполнитель записывает вызов как неуспешный с `call_error_code` и поднимает ошибку дальше, рантайм переводит ход в `failed` с её кодом. Отмена хода при ожидании — `ToolCancelled`.
+
+Общая основа тулзов офиса — `app/office/tools/base.py`: своя транзакция на вызов, контекст шага по сессии хода (роль, задача, шаг; сессия без `role_key` исполняется в роли `ceo`), выбор задачи из шага или аргумента `task_id`, доменный код офиса в результате вызова.
+
 Ограничение: ожидание занимает слот воркера, как и подтверждение тулза; выделенный пул — Phase 8.
 
 Альтернативы: пауза хода с освобождением слота и возобновлением по сигналу — требует сериализации состояния хода, это Phase 5 и 8; приёмка отдельным шагом без ожидания в ходе — роль не видит решение в том же ходе.
@@ -131,7 +135,7 @@
 
 ### D11. События и наблюдаемость
 
-Типы событий: `task.created`, `task.status_changed`, `task.comment_added`, `task.cancelled`, `task.step_started`, `task.step_finished`, `handoff.created`, `question.asked`, `question.answered`, `question.expired`, `question.cancelled`, `approval.*`, `artifact.created`, `notification.created`. Тексты задач, вопросов, ответов, payload handoff и содержимое артефактов в события не попадают. Префиксы `task.` и `approval.` не пересекаются с тестовыми типами `board.task_created` и `office.project_created` из `backend/tests/conftest.py`.
+Типы событий: `task.created`, `task.status_changed`, `task.comment_added`, `task.cancelled`, `task.step_started`, `task.step_finished`, `task.step_resumed`, `task.step_status_changed`, `handoff.created`, `question.asked`, `question.answered`, `question.expired`, `question.cancelled`, `approval.*`, `artifact.created`, `notification.created`. Тексты задач, вопросов, ответов, payload handoff и содержимое артефактов в события не попадают. Префиксы `task.` и `approval.` не пересекаются с тестовыми типами `board.task_created` и `office.project_created` из `backend/tests/conftest.py`.
 
 Метрики: `office_tasks_total{result}`, `office_task_steps_total{role,result}`, `office_step_duration_seconds{role}`, `office_questions_total{result}`, `office_question_wait_seconds`, `office_approvals_total{kind,result}`, `office_approval_wait_seconds{kind}`, `office_artifacts_total{kind}`; span `office.step`.
 

@@ -1,4 +1,11 @@
-import type { ApprovalStatus, ToolCallStatus, ToolKind } from '../api/types';
+import type {
+  ApprovalKind,
+  ApprovalStatus,
+  QuestionStatus,
+  SurfaceKind,
+  ToolCallStatus,
+  ToolKind,
+} from '../api/types';
 
 /**
  * Разбор payload событий потока сессии (D11).
@@ -24,14 +31,39 @@ export interface ToolCallEvent {
 /** Состояние запроса подтверждения из события потока. */
 export interface ApprovalEvent {
   id: string;
+  kind: ApprovalKind | null;
   tool_call_id: string | null;
   turn_id: string | null;
   tool_name: string | null;
+  summary: string | null;
+  task_id: string | null;
+  step_id: string | null;
   status: ApprovalStatus | null;
   expires_at: string | null;
   decided_at: string | null;
   decided_by: string | null;
   comment: string | null;
+}
+
+/** Состояние вопроса человеку из события потока (D5). */
+export interface QuestionEvent {
+  id: string;
+  task_id: string | null;
+  step_id: string | null;
+  question: string | null;
+  context: string | null;
+  status: QuestionStatus | null;
+  answer: string | null;
+  answered_by: string | null;
+  expires_at: string | null;
+  answered_at: string | null;
+}
+
+/** Открытие поверхности из события потока: deep-link правой панели (D14). */
+export interface SurfaceOpenEvent {
+  surface: SurfaceKind | null;
+  path: string;
+  task_id: string | null;
 }
 
 /** Состояние саб-агента из события потока. */
@@ -68,6 +100,17 @@ const APPROVAL_STATUSES: readonly ApprovalStatus[] = [
 
 const TOOL_KINDS: readonly ToolKind[] = ['builtin', 'mcp', 'subagent'];
 
+const APPROVAL_KINDS: readonly ApprovalKind[] = ['tool_call', 'task_acceptance'];
+
+const QUESTION_STATUSES: readonly QuestionStatus[] = [
+  'pending',
+  'answered',
+  'expired',
+  'cancelled',
+];
+
+const SURFACE_KINDS: readonly SurfaceKind[] = ['board', 'task', 'tools'];
+
 const SUBAGENT_STATUSES: readonly SubagentStatus[] = [
   'started',
   'completed',
@@ -101,14 +144,55 @@ export function parseApprovalEvent(data: Record<string, unknown>): ApprovalEvent
   }
   return {
     id,
+    kind: readEnum(data, ['kind'], APPROVAL_KINDS),
     tool_call_id: readString(data, ['tool_call_id']),
     turn_id: readString(data, ['turn_id']),
     tool_name: readString(data, ['tool_name', 'name']),
+    summary: readString(data, ['summary']),
+    task_id: readString(data, ['task_id']),
+    step_id: readString(data, ['step_id']),
     status: readEnum(data, ['status'], APPROVAL_STATUSES),
     expires_at: readString(data, ['expires_at']),
     decided_at: readString(data, ['decided_at']),
     decided_by: readString(data, ['decided_by']),
     comment: readString(data, ['comment']),
+  };
+}
+
+/** Событие вопроса человеку: null, если в payload нет идентификатора вопроса. */
+export function parseQuestionEvent(data: Record<string, unknown>): QuestionEvent | null {
+  const id = readString(data, ['question_id', 'id']);
+  if (!id) {
+    return null;
+  }
+  return {
+    id,
+    task_id: readString(data, ['task_id']),
+    step_id: readString(data, ['step_id']),
+    question: readString(data, ['question']),
+    context: readString(data, ['context']),
+    status: readEnum(data, ['status'], QUESTION_STATUSES),
+    answer: readString(data, ['answer']),
+    answered_by: readString(data, ['answered_by']),
+    expires_at: readString(data, ['expires_at']),
+    answered_at: readString(data, ['answered_at']),
+  };
+}
+
+/** Событие открытия поверхности: null, если в payload нет адреса. */
+export function parseSurfaceOpenEvent(data: Record<string, unknown>): SurfaceOpenEvent | null {
+  const path = readString(data, ['path']);
+  if (!path) {
+    return null;
+  }
+  const params =
+    typeof data['params'] === 'object' && data['params'] !== null
+      ? (data['params'] as Record<string, unknown>)
+      : null;
+  return {
+    surface: readEnum(data, ['surface'], SURFACE_KINDS),
+    path,
+    task_id: params ? readString(params, ['task_id']) : readString(data, ['task_id']),
   };
 }
 
