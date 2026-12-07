@@ -165,25 +165,44 @@
   `0d0ee51`); прогоны, попытки, бюджет, лимиты и circuit breaker (3.1–3.4, 3.6, 4.1, 4.3–4.6,
   7.1–7.5, `dc548b9`); фронтенд планов и прогона (8.1–8.5, `5f952b7`); маршруты прогона и
   разделы `docs/WORKFLOW.md` (3.7, `15a79c2`).
-- Известное расхождение контракта: `null` в теле `PUT /tasks/{task_id}/workflow/budget` означает
-  «лимит не менять», а фронтенд отправляет `null`, чтобы снять лимит; правится в `budgets.py`
-  и маршруте.
+- Бюджет прогона: ключ в теле `PUT /tasks/{task_id}/workflow/budget` означает «применить»,
+  отсутствующий ключ — «не менять», явный `null` — «снять лимит»; снятый лимит хранится в
+  `run.limits` как `None` и настройкой не подставляется.
+- Волна 2 и 3 закрыты и запушены: движок в воркере и handoff по плану (4.2, 5.2–5.4, 6.1, 6.2,
+  6.4), сигналы офиса и отмена прогона (3.5, 5.5), `workflow.recover` и снятие лимита (5.6),
+  e2e блоков плана и прогона (8.1–8.5), автозапуск прогона при активации первой версии плана,
+  handoff в ноду без модели.
+- Раздел 9 закрыт: фиктивный провайдер получил сценарий плана и handoff с исходом, eval-набор —
+  три сценария workflow, e2e-спека `frontend/e2e/office-workflow-run.spec.ts` прогнана на чистой
+  установке (задача от CEO до приёмки с доработкой, потеря исполнителя, исчерпание бюджета).
+- Ревью безопасности (10.2) дало FAIL без утечек; все находки устранены: `tokens` и
+  `spent_tokens` в `TOKEN_COUNTER_KEYS` (счётчики бюджета в событиях), вызов
+  `start_workflow_node_span` в задаче `workflow.node`, чеклист `docs/SECURITY.md` (пункты 86–93),
+  404 для подтверждения смены версии чужого workspace, тест отсутствия содержимого плана и
+  payload в событиях, метриках, логах и спанах
+  (`tests/integration/test_workflow_observability.py`).
+- Сквозные проверки (10.1): `ruff check`, `ruff format --check`, `mypy app tests --platform linux`,
+  `alembic check`, `openspec validate office-workflow-engine --strict`,
+  `openspec validate --specs --strict`, `pnpm typecheck`, `pnpm lint` и prettier — чисто. Полный прогон
+  `pytest tests/unit tests/integration`: 1531 passed, 40 failed, 5 skipped; eval — 19 из 20. Все падения —
+  POSIX-only проверки Phase 3 (песочница, файловые тулзы, MCP stdio) и дефолты песочницы, перекрытые
+  локальным `.env`; падений Phase 5 нет. Сценарий из `docs/WORKFLOW.md` воспроизведён на чистой
+  установке (10.3).
 
 ## В работе
 
-- Phase 5 (workflow engine), волна 2: движок в воркере и handoff по плану (4.2, 5.2–5.4, 6.1,
-  6.2, 6.4).
-- Phase 5, далее: сигналы из офиса и связка отмены (3.5, 5.5), `workflow.recover` (5.6), снятие
-  лимита через `null` в бюджете, e2e фронтенда (8.1–8.5), фиктивный провайдер, eval и e2e
-  (9.1–9.3), сквозные проверки (10.1–10.3).
+- Phase 5 (workflow engine): задачи 1.1–10.3 закрыты, ветка `feat/office-workflow-engine` запушена;
+  PR и мердж в `trunk` — за человеком, архивация change — после ревью и зелёного CI.
 - Мердж ветки `chore/archive-office-tools-sandbox` в `trunk`.
 
 ## Дальше
 
 1. Смержить ветку `chore/archive-office-tools-sandbox` в `trunk`.
 2. Открыть PR по ветке `feat/office-core` и смержить его после ревью человека.
-3. Закрыть Phase 5 (workflow engine).
-4. Держать `AGENTS.md` и `memory-bank/` в синхроте с реальным состоянием репо.
+3. Открыть PR по ветке `feat/office-workflow-engine`, смержить после ревью человека и
+   заархивировать change `office-workflow-engine`.
+4. Создать change для Phase 6 (surfaces) на основе `docs/ROADMAP.md`.
+5. Держать `AGENTS.md` и `memory-bank/` в синхроте с реальным состоянием репо.
 
 ## Известные ограничения
 
@@ -213,6 +232,9 @@
     содержимого в файл `.git` рабочей копии отклоняется `PermissionError`;
   - `test_tools_wiring.py::test_turn_runs_tools_and_subagent_and_stops_sandbox` — `fs_read`
     падает из-за `dir_fd`.
+- Локальный `.env` в worktree задаёт `BERRY_SANDBOX_ROOT` и `BERRY_SANDBOX_HOST_ROOT`, поэтому
+  `tests/unit/test_config_validation.py::test_phase_three_defaults_match_design` падает на дефолтах
+  песочницы: `Settings()` читает `.env` и `../.env`. В CI файла нет, и тест проходит.
 - `make lint` на Windows: `mypy app tests` без `--platform linux` падает на `os.mkfifo` в
   `tests/unit/test_sandbox_paths.py`; с `--platform linux` — без ошибок.
 - `gh` на машине разработки не установлен: PR открывается вручную.

@@ -43,6 +43,7 @@ from app.core.config import get_settings
 from app.core.db import get_session_factory
 from app.core.errors import AppError, ConflictError, ValidationError
 from app.core.logging import get_logger
+from app.observability.tracing import start_workflow_node_span
 from app.office.approvals import create_approval
 from app.office.artifacts import list_task_artifacts
 from app.office.contracts import (
@@ -202,18 +203,24 @@ async def workflow_node_handler(session: AsyncSession, job: Job) -> None:
 
     heartbeat = asyncio.create_task(_heartbeat_loop(attempt_id=attempt.id, owner=owner))
     try:
-        async with turn_wiring(turn_id=turn_id) as wiring:
-            if wiring is None:
-                await execute_turn(turn_id=turn_id, job_id=job.id, attempt=job.attempts)
-            else:
-                await execute_turn(
-                    turn_id=turn_id,
-                    job_id=job.id,
-                    attempt=job.attempts,
-                    registry=wiring.registry,
-                    executor_factory=wiring.executor_factory,
-                    system_prompt=wiring.system_prompt,
-                )
+        # Спан попытки ноды: тип ноды, её ключ и номер попытки, без содержимого (D14).
+        with start_workflow_node_span(
+            node_type=attempt.node_type,
+            node_key=attempt.node_key,
+            attempt=attempt.attempt,
+        ):
+            async with turn_wiring(turn_id=turn_id) as wiring:
+                if wiring is None:
+                    await execute_turn(turn_id=turn_id, job_id=job.id, attempt=job.attempts)
+                else:
+                    await execute_turn(
+                        turn_id=turn_id,
+                        job_id=job.id,
+                        attempt=job.attempts,
+                        registry=wiring.registry,
+                        executor_factory=wiring.executor_factory,
+                        system_prompt=wiring.system_prompt,
+                    )
     finally:
         heartbeat.cancel()
         with suppress(asyncio.CancelledError):

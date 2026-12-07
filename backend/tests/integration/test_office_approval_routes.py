@@ -4,7 +4,8 @@
 запрос требует CSRF, очередь отдаёт оба вида подтверждений с полями вида, фильтры по
 статусу, виду и проекту ограничивают выборку, повторное решение и истёкший срок
 отвечают 409, недопустимый статус, вид и решение — 400, а подтверждение и проект
-чужого workspace не раскрываются (404).
+чужого workspace не раскрываются (404), в том числе подтверждение смены версии плана,
+у которого нет сессии.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from app.identity.models import Membership, Project, User, Workspace
 from app.office.contracts import (
     APPROVAL_APPROVED,
     APPROVAL_DENIED,
+    APPROVAL_KIND_PLAN_CHANGE,
     APPROVAL_KIND_TASK_ACCEPTANCE,
     APPROVAL_KIND_TOOL_CALL,
     APPROVAL_PENDING,
@@ -43,6 +45,7 @@ from app.tools.models import AgentToolCall
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.helpers import ClientFactory, Member, Team, create_team, csrf_headers, read_events
+from tests.workflow_helpers import save_plan, start_run
 
 # Тип события отказа в доступе: публикуется policy-слоем.
 ACCESS_DENIED = "identity.access_denied"
@@ -202,8 +205,8 @@ async def _acceptance_approval(
     return approval
 
 
-async def _foreign_approval(db_session: AsyncSession) -> Approval:
-    """Подтверждение в чужом workspace: участник нашей команды его не видит."""
+async def _foreign_workspace(db_session: AsyncSession) -> tuple[Workspace, Project]:
+    """Чужой workspace с проектом: участник нашей команды их не видит."""
 
     user = User(username=f"other-{uuid.uuid4().hex[:8]}", password_hash="hash")
     db_session.add(user)
@@ -219,6 +222,13 @@ async def _foreign_approval(db_session: AsyncSession) -> Approval:
     project = Project(workspace_id=workspace.id, name="Product", visibility="workspace")
     db_session.add(project)
     await db_session.flush()
+    return workspace, project
+
+
+async def _foreign_approval(db_session: AsyncSession) -> Approval:
+    """Подтверждение в чужом workspace: участник нашей команды его не видит."""
+
+    workspace, project = await _foreign_workspace(db_session)
     agent_session = AgentSession(
         workspace_id=workspace.id,
         project_id=project.id,
@@ -258,6 +268,35 @@ async def _foreign_approval(db_session: AsyncSession) -> Approval:
     db_session.add(approval)
     await db_session.commit()
     return approval
+
+
+async def _foreign_plan_change_approval(db_session: AsyncSession) -> tuple[Approval, Project]:
+    """Подтверждение смены версии плана в чужом workspace: у него нет сессии (D7)."""
+
+    workspace, project = await _foreign_workspace(db_session)
+    task = Task(
+        workspace_id=workspace.id,
+        project_id=project.id,
+        title="Чужая задача с планом",
+        description="",
+    )
+    db_session.add(task)
+    await db_session.flush()
+    version = await save_plan(db_session, workspace_id=workspace.id, task_id=task.id)
+    run = await start_run(db_session, workspace_id=workspace.id, task_id=task.id)
+    approval = Approval(
+        task_id=task.id,
+        plan_version_id=version.id,
+        run_id=run.id,
+        summary=SUMMARY,
+        kind=APPROVAL_KIND_PLAN_CHANGE,
+        status=APPROVAL_PENDING,
+        requested_at=FIRST_REQUEST,
+        expires_at=datetime.now(UTC) + DEFAULT_EXPIRY,
+    )
+    db_session.add(approval)
+    await db_session.commit()
+    return approval, project
 
 
 async def _issue_token(team: Team, *, scopes: list[str]) -> str:
@@ -643,6 +682,37 @@ async def test_foreign_approval_is_not_found(
 
     assert response.status_code == 404, response.text
     assert response.json()["error"]["code"] == "not_found"
+
+
+async def test_plan_change_approval_of_foreign_task_is_not_found(
+    client_factory: ClientFactory, db_session: AsyncSession
+) -> None:
+    """Подтверждение смены версии плана чужой задачи не раскрывается: 404 (D7, D13).
+
+    У подтверждения вида `plan_change` нет сессии: его workspace и проект берутся из
+    задачи, поэтому граница workspace проверяется по задаче (D7).
+    """
+
+    team = await create_team(client_factory, roles=())
+    foreign, project = await _foreign_plan_change_approval(db_session)
+    assert foreign.session_id is None
+    assert foreign.turn_id is None
+
+    queue = await team.owner.client.get("/api/approvals")
+    assert queue.status_code == 200, queue.text
+    assert str(foreign.id) not in {item["id"] for item in queue.json()["approvals"]}
+
+    read = await team.owner.client.get("/api/approvals", params={"project_id": str(project.id)})
+    assert read.status_code == 404, read.text
+    assert read.json()["error"]["code"] == "not_found"
+
+    decision = await team.owner.client.post(
+        f"/api/approvals/{foreign.id}/decide",
+        json={"decision": "approve"},
+        headers=csrf_headers(team.owner.csrf),
+    )
+    assert decision.status_code == 404, decision.text
+    assert decision.json()["error"]["code"] == "not_found"
 
 
 async def test_unknown_approval_is_not_found(

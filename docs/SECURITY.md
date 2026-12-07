@@ -1,7 +1,8 @@
 # Security
 
 Ревью безопасности Phase 1 (change `office-foundation`), Phase 2 (change
-`office-agent-runtime`), Phase 3 (change `office-tools-sandbox`) и Phase 4 (change `office-core`).
+`office-agent-runtime`), Phase 3 (change `office-tools-sandbox`), Phase 4 (change `office-core`)
+и Phase 5 (change `office-workflow-engine`).
 Каждый пункт чеклиста закрыт и подкреплён автоматической проверкой: расхождение чеклиста с
 тестами ловит `tests/unit/test_security_doc.py`.
 
@@ -21,6 +22,7 @@
 - Git-доставка: токен репозитория, публикация только ветки песочницы, PR через API git-хоста.
 - Офис: тексты задач, комментариев, вопросов, ответов, сводок приёмки, значения payload handoff и содержимое артефактов вне событий, логов, метрик и спанов.
 - Офис: наборы тулзов ролей, право на приёмку, контракты handoff и границы workspace в маршрутах задач, вопросов, подтверждений, артефактов и уведомлений.
+- Движок workflow: содержимое плана, payload попыток (вход и выход handoff), описания изменений плана — вне событий, логов, метрик и спанов; лимиты и накопленный расход; границы workspace для планов, прогонов и попыток; отмена прогона и идемпотентность задач движка.
 
 ## Чеклист
 
@@ -111,6 +113,14 @@
 | 83 | Чтение артефактов и уведомлений не публикует событий и не раскрывает чужой workspace | закрыт | `tests/integration/test_office_artifact_routes.py::test_reading_artifacts_publishes_no_events`, `tests/integration/test_office_artifacts.py::test_list_task_artifacts_hides_other_workspace`, `tests/integration/test_office_artifacts.py::test_get_artifact_hides_other_workspace`, `tests/integration/test_office_notification_routes.py::test_mark_read_of_foreign_notification_is_not_found` |
 | 84 | Тулзы вопроса, приёмки и артефакта вне шага задачи отклоняются: у хода основной сессии шага нет | закрыт | `tests/integration/test_office_questions.py::test_ask_human_tool_outside_step_is_invalid_arguments`, `tests/integration/test_office_artifacts.py::test_artifact_create_tool_outside_step_requires_task_id` |
 | 85 | Отмена задачи запрашивает отмену хода шага и закрывает его ожидающие вопросы и подтверждения; песочницу отменённого хода останавливает воркер | закрыт | `tests/integration/test_office_step_cancel.py::test_cancel_task_requests_turn_cancel_and_cancels_step`, `tests/integration/test_office_step_cancel.py::test_cancel_task_cancels_queued_turn_before_it_starts`, `tests/integration/test_office_step_cancel.py::test_cancelled_turn_stops_sandbox` |
+| 86 | Содержимое плана, payload попыток и описание изменений плана не попадают в события: в журнал идут размеры и счётчики | закрыт | `tests/unit/test_workflow_events.py::test_plan_contents_are_rejected`, `tests/unit/test_workflow_events.py::test_attempt_payload_values_are_rejected`, `tests/unit/test_workflow_events.py::test_plan_change_description_is_rejected`, `tests/unit/test_workflow_events.py::test_version_created_keeps_plan_size_only`, `tests/unit/test_workflow_events.py::test_attempt_started_keeps_payload_size_only`, `tests/integration/test_workflow_observability.py::test_plan_contents_and_attempt_payload_stay_out_of_observability` |
+| 87 | Права на планы, прогоны и бюджет: чтение открыто всем ролям, запись — owner, admin и member; отказ публикуется событием аудита | закрыт | `tests/unit/test_policy.py::test_workflow_read_is_open_to_every_role`, `tests/unit/test_policy.py::test_workflow_write_belongs_to_owner_admin_and_member`, `tests/integration/test_workflow_plan_routes.py::test_read_is_allowed_for_every_role`, `tests/integration/test_workflow_plan_routes.py::test_write_is_denied_for_viewer`, `tests/integration/test_workflow_plan_routes.py::test_write_is_allowed_for_member`, `tests/integration/test_workflow_run_routes.py::test_read_is_allowed_for_every_role`, `tests/integration/test_workflow_run_routes.py::test_write_is_denied_for_viewer`, `tests/integration/test_workflow_run_routes.py::test_write_is_allowed_for_member` |
+| 88 | Области personal access token `workflows:read` и `workflows:write` разделяют чтение и запись плана и прогона | закрыт | `tests/unit/test_policy.py::test_workflow_token_scopes`, `tests/integration/test_workflow_plan_routes.py::test_token_without_workflow_scope_is_denied`, `tests/integration/test_workflow_run_routes.py::test_token_without_workflow_scope_is_denied`, `tests/integration/test_workflow_run_routes.py::test_token_with_workflow_scope_is_allowed` |
+| 89 | План, прогон и попытки чужого workspace не раскрываются: 404, в том числе подтверждение смены версии плана без сессии | закрыт | `tests/integration/test_workflow_plan_routes.py::test_foreign_task_is_not_found`, `tests/integration/test_workflow_run_routes.py::test_get_run_of_foreign_task_is_not_found`, `tests/integration/test_workflow_run_routes.py::test_restart_of_foreign_task_is_not_found`, `tests/integration/test_workflow_run_routes.py::test_change_budget_of_foreign_task_is_not_found`, `tests/integration/test_office_approval_routes.py::test_plan_change_approval_of_foreign_task_is_not_found` |
+| 90 | Отмена прогона отменяет попытку и ход, а отменённый ход останавливает песочницу | закрыт | `tests/integration/test_workflow_runs.py::test_cancel_run_cancels_attempt_and_turn`, `tests/integration/test_workflow_cancel.py::test_cancel_task_with_active_attempt_cancels_run`, `tests/integration/test_office_step_cancel.py::test_cancelled_turn_stops_sandbox` |
+| 91 | Идемпотентность задач движка: повтор `workflow.node`, `workflow.advance` и `workflow.cancel_run` не меняет прогон | закрыт | `tests/integration/test_workflow_engine.py::test_node_job_is_idempotent`, `tests/integration/test_workflow_engine.py::test_repeated_advance_signal_changes_nothing`, `tests/integration/test_workflow_engine.py::test_two_advance_signals_create_one_attempt`, `tests/integration/test_workflow_cancel.py::test_cancel_handler_repeat_does_not_change_run` |
+| 92 | Спан `workflow.node` содержит только тип ноды, её ключ и номер попытки: содержимое плана и payload в спаны не попадают | закрыт | `tests/integration/test_workflow_observability.py::test_node_span_carries_node_identifiers_without_content` |
+| 93 | Лимит и накопленный расход токенов остаются в событиях бюджета после редакции секретов | закрыт | `tests/unit/test_redaction.py::test_workflow_budget_counters_are_not_treated_as_secrets`, `tests/integration/test_workflow_observability.py::test_budget_events_keep_token_counters_after_redaction` |
 
 ## Требования к эксплуатации
 
@@ -161,11 +171,21 @@
 - Ожидание человека ограничено сроком вопроса и подтверждения: истёкший срок закрывает ход отказом,
   а не оставляет задачу в подвешенном состоянии (пункт 75).
 
+## Остаточные риски Phase 5
+
+- Содержимое плана и payload попыток хранятся в БД открытым текстом: их читают участники с правом
+  чтения плана, а чужой workspace не раскрывается (пункт 89).
+- Воркер управляет песочницами прогонов через Docker: компрометация воркера даёт доступ к
+  Docker-хосту. Запуск песочниц без такого доступа — Phase 8.
+- Счётчики расхода и токенов прогона попадают в журнал событий (`workflow.run_finished`,
+  `workflow.budget_changed`, `workflow.budget_exhausted`): их видит участник workspace с правом
+  чтения событий. Содержимое плана, payload попыток и описания изменений в журнал не попадают
+  (пункт 86).
+
 ## Что не входит в Phase 3
 
 - SSO и внешние IdP: вне scope, auth-слой остаётся расширяемым.
 - Ротация мастер-ключа и внешний secrets-менеджер (design D8).
-- Бюджеты, лимиты расхода и circuit breaker (Phase 5).
 - Почтовая отправка приглашений: администратор копирует ссылку.
 - Выделенный пул ходов для ожидания approval (Phase 6).
 
