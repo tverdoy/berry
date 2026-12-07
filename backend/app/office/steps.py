@@ -278,13 +278,15 @@ async def finish_step_by_turn(
     turn_succeeded: bool,
     handoff_created: bool = False,
     acceptance_approved: bool = False,
+    run_started: bool = False,
     error_code: str | None = None,
     now: datetime | None = None,
 ) -> TaskStep:
     """Завершает шаг по итогу хода роли (D3).
 
-    Ход с handoff или принятой приёмкой — `succeeded`; успешный ход без них —
-    `failed` с кодом `no_handoff`; отказ хода — `failed` с кодом причины хода.
+    Ход с handoff, принятой приёмкой или запуском прогона workflow — `succeeded`;
+    успешный ход без них — `failed` с кодом `no_handoff`; отказ хода — `failed`
+    с кодом причины хода.
     Отказ шага переводит задачу в `blocked` (уведомление о блокировке — задача 4.1).
     Перевод задачи в `done` при принятой приёмке делает сервис приёмки (задача 5.1).
 
@@ -297,7 +299,7 @@ async def finish_step_by_turn(
         # конец хода не меняет итог и не публикует второе событие завершения (D3).
         return step
 
-    if turn_succeeded and (handoff_created or acceptance_approved):
+    if turn_succeeded and (handoff_created or acceptance_approved or run_started):
         status = STEP_SUCCEEDED
         code: str | None = None
     elif turn_succeeded:

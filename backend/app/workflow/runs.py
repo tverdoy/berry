@@ -150,6 +150,8 @@ async def create_run(
         run=run,
         new_status=TASK_IN_PROGRESS,
     )
+    # Первую попытку создаёт движок: задача продвижения ставится в очередь (D10).
+    await _enqueue_advance(session, run=run)
     return run
 
 
@@ -516,6 +518,9 @@ async def restart_run(
     except BudgetExhaustedError:
         # Бюджет прежнего прогона не восстановлен: новый прогон сразу останавливается.
         await fail_run(session, run=new_run, error_code=ERROR_BUDGET_EXHAUSTED)
+    else:
+        # Шаг и ход попытки создаёт движок: задача продвижения ставится в очередь (D10).
+        await _enqueue_advance(session, run=new_run)
     return new_run
 
 
@@ -570,6 +575,18 @@ def attempt_view(attempt: NodeAttempt) -> dict[str, Any]:
         "started_at": _isoformat(attempt.started_at),
         "finished_at": _isoformat(attempt.finished_at),
     }
+
+
+async def _enqueue_advance(session: AsyncSession, *, run: WorkflowRun) -> None:
+    """Ставит задачу продвижения прогона: первую попытку создаст движок (D10).
+
+    Локальный импорт движка: модуль движка импортирует прогоны, поэтому прямой
+    импорт наверху замкнул бы круг импортов.
+    """
+
+    from app.workflow.engine import enqueue_advance
+
+    await enqueue_advance(session, run=run, task_id=run.task_id)
 
 
 async def _task(session: AsyncSession, *, workspace_id: uuid.UUID, task_id: uuid.UUID) -> Task:

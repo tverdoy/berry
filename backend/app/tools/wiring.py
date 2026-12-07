@@ -73,6 +73,7 @@ from app.tools.sandbox.git import HostGitService
 from app.tools.sandbox.manager import SandboxManagerImpl
 from app.workflow.contracts import ATTEMPT_ACTIVE_STATUSES
 from app.workflow.models import NodeAttempt
+from app.workflow.tools.handoff import WorkflowHandoffTool
 from app.workflow.tools.plan import WorkflowPlanTool
 
 log = get_logger(__name__)
@@ -493,11 +494,15 @@ async def build_turn_wiring(
     )
     turn_mcp = _TurnMcp(mcp, session_id=session_id, turn_id=turn_id)
     services = ToolServices(sandbox=turn_sandbox, git=git_service, mcp=turn_mcp)
+    builtins = builtin_tools()
+    if in_workflow_run:
+        # В прогоне handoff выбирает ребро плана и пишет исход в попытку (D5).
+        builtins = {**builtins, WorkflowHandoffTool.name: WorkflowHandoffTool()}
     async with factory() as session:
         registry = await build_registry(
             session,
             project_id=project_id,
-            builtins=builtin_tools(),
+            builtins=builtins,
             mcp=turn_mcp,
             role=role,
         )

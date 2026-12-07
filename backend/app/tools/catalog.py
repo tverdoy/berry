@@ -354,6 +354,13 @@ HANDOFF_SPEC = ToolSpec(
                 "type": "string",
                 "description": "Краткое описание передачи.",
             },
+            "outcome": {
+                "type": "string",
+                "enum": ["success", "rework", "failure"],
+                "description": (
+                    "Исход работы роли: в прогоне обязателен, вне прогона не учитывается."
+                ),
+            },
             "task_id": {
                 "type": "string",
                 "description": (

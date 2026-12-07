@@ -38,6 +38,12 @@ from app.tools.sandbox.driver import DockerSandboxDriver
 from app.tools.wiring import turn_wiring
 from app.worker.models import Job
 from app.worker.queue import register_handler
+from app.workflow.engine import (
+    WORKFLOW_ADVANCE_JOB,
+    WORKFLOW_NODE_JOB,
+    workflow_advance_handler,
+    workflow_node_handler,
+)
 
 log = get_logger(__name__)
 
@@ -223,3 +229,5 @@ register_handler("projection.rebuild", projection_rebuild_handler)
 register_handler("event_log.apply_retention", retention_handler)
 register_handler("sandbox.cleanup", sandbox_cleanup_handler)
 register_handler(RECOVER_JOB, office_recover_handler)
+register_handler(WORKFLOW_NODE_JOB, workflow_node_handler)
+register_handler(WORKFLOW_ADVANCE_JOB, workflow_advance_handler)
