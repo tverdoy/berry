@@ -12,6 +12,7 @@ from app.agent.models import TURN_RUNNING, AgentSession, AgentTurn
 from app.agent.runtime import execute_turn
 from app.agent.stream import CLEANUP_STREAM_JOB, purge_expired
 from app.agent.turns import RUN_TURN_JOB
+from app.coo.projection import coo_metrics_projection
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.events.projections import (
@@ -42,6 +43,7 @@ from app.worker.queue import register_handler
 log = get_logger(__name__)
 
 register_projection(workspace_activity_projection)
+register_projection(coo_metrics_projection)
 
 
 async def noop_handler(_: AsyncSession, job: Job) -> None:
