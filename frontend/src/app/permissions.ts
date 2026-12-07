@@ -133,3 +133,20 @@ export function canReadNotifications(role: Role | null | undefined): boolean {
 export function canWriteNotifications(role: Role | null | undefined): boolean {
   return role === 'owner' || role === 'admin' || role === 'member' || role === 'viewer';
 }
+
+/* Phase 6: поверхности, очереди человека, граф и артефакты (D14). */
+
+/** Чтение реестра поверхностей доступно всем ролям workspace. */
+export function canReadSurfaces(role: Role | null | undefined): boolean {
+  return role === 'owner' || role === 'admin' || role === 'member' || role === 'viewer';
+}
+
+/** Чтение графа воркфлоу доступно всем ролям workspace. */
+export function canReadWorkflow(role: Role | null | undefined): boolean {
+  return role === 'owner' || role === 'admin' || role === 'member' || role === 'viewer';
+}
+
+/** Назначение цепочки моделей роли: owner и admin (право provider.manage). */
+export function canManageRoleAssignments(role: Role | null | undefined): boolean {
+  return role === 'owner' || role === 'admin';
+}

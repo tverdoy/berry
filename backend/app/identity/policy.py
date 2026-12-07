@@ -67,6 +67,8 @@ class Action(StrEnum):
     COO_RUN = "coo.run"
     IMP_READ = "imp.read"
     IMP_TRIAGE = "imp.triage"
+    # Phase 6: чтение реестра поверхностей интерфейса (D14).
+    SURFACE_READ = "surface.read"
 
 
 _ALL_ROLES = frozenset(Role)
@@ -127,6 +129,8 @@ ROLE_PERMISSIONS: dict[Action, frozenset[Role]] = {
     Action.COO_RUN: _MANAGERS,
     Action.IMP_READ: _ALL_ROLES,
     Action.IMP_TRIAGE: frozenset({Role.OWNER, Role.ADMIN, Role.MEMBER}),
+    # Реестр поверхностей проекта читают все роли workspace (D14).
+    Action.SURFACE_READ: _ALL_ROLES,
 }
 
 # Область прав personal access token, требуемая для действия.
@@ -172,6 +176,7 @@ ACTION_SCOPES: dict[Action, str] = {
     Action.COO_RUN: "coo:write",
     Action.IMP_READ: "imp:read",
     Action.IMP_TRIAGE: "imp:write",
+    Action.SURFACE_READ: "surfaces:read",
 }
 
 TOKEN_SCOPES: frozenset[str] = frozenset(ACTION_SCOPES.values())

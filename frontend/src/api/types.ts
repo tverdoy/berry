@@ -732,6 +732,10 @@ export interface Artifact {
   url: string | null;
   metadata: Record<string, unknown>;
   created_at: string;
+  /** Признак усечения: ответ вернул не всё содержимое артефакта (D6). */
+  truncated?: boolean;
+  /** Полный размер содержимого артефакта: при усечении больше отданного. */
+  size?: number | null;
 }
 
 export interface ArtifactList {
@@ -809,6 +813,133 @@ export interface UnreadCount {
 
 export interface ReadAllResult {
   marked: number;
+}
+
+/* Phase 6: реестр поверхностей, поток событий, очереди человека и артефакты (D2, D7, D11). */
+
+/** Ключ поверхности из реестра поверхностей (D11). */
+export type SurfaceKey =
+  'board' | 'task' | 'workflow' | 'artifact' | 'questions' | 'approvals' | 'settings';
+
+export const SURFACE_KEYS: readonly SurfaceKey[] = [
+  'board',
+  'task',
+  'workflow',
+  'artifact',
+  'questions',
+  'approvals',
+  'settings',
+] as const;
+
+/** Область поверхности: проект или workspace. */
+export type SurfaceScope = 'project' | 'workspace';
+
+/** Описание поверхности из реестра backend: GET /projects/{project_id}/surfaces (D11). */
+export interface SurfaceDescriptor {
+  key: SurfaceKey;
+  scope: SurfaceScope;
+  /** Маршрут поверхности с плейсхолдерами: {workspaceId}, {projectId}, {taskId}. */
+  route: string;
+  /** Право на чтение поверхности. */
+  read_permission: string;
+  /** Параметры, нужные для открытия поверхности. */
+  params: string[];
+}
+
+/** Доменное событие журнала в потоке поверхностей (D3). */
+export interface SurfaceStreamEvent {
+  /** Порядковый номер события в журнале: курсор возобновления. */
+  seq: number;
+  /** Тип доменного события: task.*, workflow.*, question.*, approval.* и другие. */
+  type: string;
+  /** Время публикации события. */
+  occurred_at: string | null;
+  /** Payload события: только идентификаторы, статусы, коды и счётчики (D3). */
+  payload: Record<string, unknown>;
+}
+
+/** Типы доменных событий журнала, на которые реагируют поверхности (D3). */
+export const SURFACE_EVENT_TYPES = [
+  'task.status_changed',
+  'task.step_resumed',
+  'workflow.attempt_started',
+  'workflow.attempt_finished',
+  'workflow.run_started',
+  'workflow.run_finished',
+  'workflow.budget_changed',
+  'workflow.limits_reached',
+  'question.asked',
+  'question.answered',
+  'question.expired',
+  'approval.requested',
+  'approval.approved',
+  'approval.denied',
+  'approval.expired',
+  'artifact.created',
+  'notification.created',
+] as const;
+
+export type KnownSurfaceEventType = (typeof SURFACE_EVENT_TYPES)[number];
+
+/** Вопрос в очереди workspace: текст, контекст, задача, проект и срок (D7). */
+export interface QueueQuestion {
+  id: string;
+  task_id: string;
+  project_id: string;
+  step_id: string | null;
+  status: QuestionStatus;
+  question: string;
+  context: string | null;
+  asked_at: string;
+  expires_at: string;
+}
+
+/** Счётчики очередей: ожидающие вопросы и подтверждения по видам (D7). */
+export interface QueueCounts {
+  questions: number;
+  approvals: number;
+  /** Ожидающих подтверждений по видам: tool_call, task_acceptance, plan_change. */
+  approvals_by_kind: Record<string, number>;
+}
+
+/** Ответ очередей workspace: списки и счётчики одним запросом (D7). */
+export interface WorkspaceQueues {
+  questions: QueueQuestion[];
+  approvals: ApprovalQueueItem[];
+  counts: QueueCounts;
+}
+
+/**
+ * Обновлённые статусы после действия человека (D8).
+ *
+ * Ответ на вопрос и решение по подтверждению возвращают состояние шага, задачи
+ * и прогона: интерфейс показывает его без ожидания следующего события потока.
+ */
+export interface HumanActionResult {
+  /** Идентификатор изменённой сущности: вопроса или подтверждения. */
+  id: string | null;
+  /** Новый статус шага, если он изменился. */
+  step_status: string | null;
+  /** Новый статус задачи, если он изменился. */
+  task_status: string | null;
+  /** Новый статус прогона, если он изменился. */
+  run_status: string | null;
+}
+
+/** Метаданные артефакта diff: число добавленных и удалённых строк (D6). */
+export interface DiffMetadata {
+  added_lines: number | null;
+  removed_lines: number | null;
+}
+
+/** Метаданные артефакта pull request: провайдер, репозиторий, номер, адрес, ветки (D6). */
+export interface PullRequestMetadata {
+  provider: string | null;
+  repository: string | null;
+  number: number | null;
+  url: string | null;
+  head_branch: string | null;
+  base_branch: string | null;
 }
 
 /** Поверхности проекта: доска, задача и тулзы (D14). */

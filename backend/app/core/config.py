@@ -142,6 +142,11 @@ class Settings(BaseSettings):
     coo_failure_share: float = Field(default=0.4, gt=0, le=1)
     coo_max_findings_per_imp: int = Field(default=10, ge=1)
     coo_imp_triage_timeout_seconds: int = Field(default=259200, ge=1)
+    # Phase 6: поверхности — предел содержимого артефакта и размер очереди человека (D7).
+    # Содержимое артефакта обрезается до предела, а очередь отдаёт не больше записей,
+    # чем этот лимит: иначе ответ поверхности раздувается без границ.
+    surface_artifact_max_bytes: int = Field(default=65536, ge=1)
+    surface_queue_limit: int = Field(default=100, ge=1)
 
     # Политика удержания event log.
     event_retention_days: int = 90

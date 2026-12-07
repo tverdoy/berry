@@ -1,9 +1,15 @@
-"""Тулз `open_surface`: событие потока с deep-link поверхности проекта (D14).
+"""Тулз `open_surface`: событие потока с deep-link поверхности проекта (D11, D14).
 
 Поверхность открывается без перезагрузки страницы: тулз не меняет состояние задачи, а
 добавляет в поток сессии событие `surface_open` с адресом поверхности текущего проекта.
-Неизвестная поверхность и задача чужого проекта дают `invalid_surface`, и событие потока
-при ошибке не публикуется.
+
+Вид и параметры поверхности проверяются по реестру `app/office/surfaces.py` — тот же
+список, что у маршрута `GET /projects/{project_id}/surfaces` и у клиентского роутера
+поверхностей (D11). Неизвестная поверхность, задача или артефакт чужого проекта и
+недостаток права дают `invalid_surface`, и событие потока при ошибке не публикуется.
+
+Право проверяет резолвер получателей: офисный слой не знает, как устроены роли, и
+получает участников проекта с правом через контракт (D1).
 """
 
 from __future__ import annotations
@@ -13,35 +19,21 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.models import STREAM_SURFACE_OPEN
+from app.agent.models import STREAM_SURFACE_OPEN, AgentSession
 from app.agent.stream import append_event, surface_open_data
 from app.office.contracts import ERROR_INVALID_SURFACE
-from app.office.models import Task
+from app.office.models import Artifact, Task
+from app.office.notifications import RecipientResolver, get_recipient_resolver
+from app.office.surfaces import (
+    ACTION_SURFACE_READ,
+    SurfaceDefinition,
+    surface_definition,
+    surface_path,
+)
 from app.office.tasks import OfficeError, OfficeValidationError
 from app.office.tools.base import office_session, parse_uuid, tool_failure, tool_success
 from app.tools.catalog import OPEN_SURFACE_SPEC
 from app.tools.contracts import ToolResult, ToolRunContext
-
-# Поверхности проекта: доска, задача и настройки тулзов (D14).
-SURFACE_BOARD = "board"
-SURFACE_TASK = "task"
-SURFACE_TOOLS = "tools"
-SURFACES = (SURFACE_BOARD, SURFACE_TASK, SURFACE_TOOLS)
-
-
-def surface_path(
-    *,
-    workspace_id: uuid.UUID | str,
-    project_id: uuid.UUID | str,
-    surface: str,
-    task_id: str | None,
-) -> str:
-    """Адрес поверхности проекта: совпадает с маршрутами фронтенда (D14)."""
-
-    base = f"/workspaces/{workspace_id}/projects/{project_id}"
-    if surface == SURFACE_TASK and task_id is not None:
-        return f"{base}/tasks/{task_id}"
-    return f"{base}/{surface}"
 
 
 class OpenSurfaceTool:
@@ -56,7 +48,8 @@ class OpenSurfaceTool:
         try:
             async with office_session() as session:
                 surface = str(arguments.get("surface") or "").strip()
-                if surface not in SURFACES:
+                definition = surface_definition(surface)
+                if definition is None:
                     raise OfficeValidationError(
                         f"Неизвестная поверхность: {surface or '(пусто)'}",
                         office_code=ERROR_INVALID_SURFACE,
@@ -67,13 +60,22 @@ class OpenSurfaceTool:
                         "Параметры поверхности должны быть объектом",
                         office_code=ERROR_INVALID_SURFACE,
                     )
-                task_id = await _task_id(session, ctx=ctx, surface=surface, params=params or {})
+                values = await _resolve_params(
+                    session, ctx=ctx, definition=definition, params=params or {}
+                )
+                await _check_access(session, ctx=ctx, definition=definition)
                 path = surface_path(
+                    surface,
                     workspace_id=ctx.workspace_id,
                     project_id=ctx.project_id,
-                    surface=surface,
-                    task_id=task_id,
+                    task_id=values.get("task_id"),
+                    artifact_id=values.get("artifact_id"),
                 )
+                if path is None:
+                    raise OfficeValidationError(
+                        f"Неизвестная поверхность: {surface}",
+                        office_code=ERROR_INVALID_SURFACE,
+                    )
                 await append_event(
                     session,
                     session_id=ctx.session_id,
@@ -83,7 +85,7 @@ class OpenSurfaceTool:
                         surface_open_data(
                             surface=surface,
                             path=path,
-                            params={"task_id": task_id} if task_id is not None else None,
+                            params=values or None,
                         )
                     ),
                 )
@@ -92,28 +94,132 @@ class OpenSurfaceTool:
             return tool_failure(exc)
 
 
-async def _task_id(
+async def _resolve_params(
     session: AsyncSession,
     *,
     ctx: ToolRunContext,
-    surface: str,
+    definition: SurfaceDefinition,
     params: dict[str, Any],
-) -> str | None:
-    """Идентификатор задачи поверхности: обязателен для `task` и принадлежит проекту."""
+) -> dict[str, str]:
+    """Значения параметров поверхности: идентификаторы задачи и артефакта (D11).
 
-    raw = params.get("task_id")
-    if surface != SURFACE_TASK:
+    Параметры сверяются с реестром: лишний или недостающий параметр — неверная
+    поверхность. Задача и артефакт принадлежат проекту вызова: чужие не раскрываются.
+    """
+
+    unknown = set(params) - set(definition.params)
+    if unknown:
+        raise OfficeValidationError(
+            f"Неизвестные параметры поверхности: {', '.join(sorted(unknown))}",
+            office_code=ERROR_INVALID_SURFACE,
+        )
+
+    values: dict[str, str] = {}
+    for name in definition.params:
+        raw = params.get(name)
         if raw in (None, ""):
-            return None
-    elif raw in (None, ""):
+            raise OfficeValidationError(
+                f"Поверхность требует параметр {name}",
+                office_code=ERROR_INVALID_SURFACE,
+            )
+        values[name] = await _resolve_param(session, ctx=ctx, name=name, raw=raw)
+    return values
+
+
+async def _resolve_param(
+    session: AsyncSession,
+    *,
+    ctx: ToolRunContext,
+    name: str,
+    raw: Any,
+) -> str:
+    """Идентификатор параметра поверхности, проверенный на принадлежность проекту."""
+
+    if name == "task_id":
+        task = await session.get(Task, parse_uuid(raw, field="task_id"))
+        if (
+            task is None
+            or task.project_id != ctx.project_id
+            or task.workspace_id != ctx.workspace_id
+        ):
+            raise OfficeValidationError(
+                "Задача не найдена в проекте",
+                office_code=ERROR_INVALID_SURFACE,
+            )
+        return str(task.id)
+
+    artifact = await session.get(Artifact, parse_uuid(raw, field="artifact_id"))
+    if artifact is None or artifact.workspace_id != ctx.workspace_id:
         raise OfficeValidationError(
-            "Поверхность задачи требует params.task_id",
+            "Артефакт не найден в проекте",
             office_code=ERROR_INVALID_SURFACE,
         )
-    task = await session.get(Task, parse_uuid(raw, field="task_id"))
-    if task is None or task.project_id != ctx.project_id or task.workspace_id != ctx.workspace_id:
+    task = await session.get(Task, artifact.task_id)
+    if task is None or task.project_id != ctx.project_id:
         raise OfficeValidationError(
-            "Задача не найдена в проекте",
+            "Артефакт не найден в проекте",
             office_code=ERROR_INVALID_SURFACE,
         )
-    return str(task.id)
+    return str(artifact.id)
+
+
+async def _check_access(
+    session: AsyncSession,
+    *,
+    ctx: ToolRunContext,
+    definition: SurfaceDefinition,
+) -> None:
+    """Проверяет, что субъект хода может читать поверхности проекта (D11, D14).
+
+    Субъект хода — автор сессии агента. Сессия без субъекта (системная) ограничений
+    не имеет, а участник проекта без права на поверхность получает `invalid_surface`.
+    """
+
+    agent_session = await session.get(AgentSession, ctx.session_id)
+    user_id = agent_session.created_by if agent_session is not None else None
+    if user_id is None:
+        return
+
+    resolver = get_recipient_resolver()
+    if resolver is None:
+        raise OfficeValidationError(
+            "Проверка права на поверхность недоступна",
+            office_code=ERROR_INVALID_SURFACE,
+        )
+    allowed = await _allowed_users(session, resolver=resolver, ctx=ctx, definition=definition)
+    if user_id not in allowed:
+        raise OfficeValidationError(
+            "Нет права на чтение поверхности",
+            office_code=ERROR_INVALID_SURFACE,
+        )
+
+
+async def _allowed_users(
+    session: AsyncSession,
+    *,
+    resolver: RecipientResolver,
+    ctx: ToolRunContext,
+    definition: SurfaceDefinition,
+) -> set[uuid.UUID]:
+    """Участники проекта с правом на поверхность.
+
+    Право поверхности — имя действия policy-слоя. Действия, которого policy-слой ещё
+    не знает (граф воркфлоу появится вместе с движком), не различает ролей: тогда
+    проверяется право на реестр поверхностей.
+    """
+
+    try:
+        recipients = await resolver.resolve(
+            session,
+            workspace_id=ctx.workspace_id,
+            project_id=ctx.project_id,
+            action=definition.read_permission,
+        )
+    except ValueError:
+        recipients = await resolver.resolve(
+            session,
+            workspace_id=ctx.workspace_id,
+            project_id=ctx.project_id,
+            action=ACTION_SURFACE_READ,
+        )
+    return set(recipients)

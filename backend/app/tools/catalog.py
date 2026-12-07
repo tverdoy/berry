@@ -490,7 +490,10 @@ OPEN_SURFACE_SPEC = ToolSpec(
         "properties": {
             "surface": {
                 "type": "string",
-                "description": "Вид поверхности: `task`, `board` или `tools`.",
+                "description": (
+                    "Вид поверхности: `board`, `task`, `workflow`, `artifact`, "
+                    "`questions`, `approvals` или `settings`."
+                ),
             },
             "params": {
                 "type": "object",
@@ -498,7 +501,13 @@ OPEN_SURFACE_SPEC = ToolSpec(
                 "properties": {
                     "task_id": {
                         "type": "string",
-                        "description": "Идентификатор задачи для поверхности `task`.",
+                        "description": (
+                            "Идентификатор задачи для поверхностей `task`, `workflow` и `artifact`."
+                        ),
+                    },
+                    "artifact_id": {
+                        "type": "string",
+                        "description": "Идентификатор артефакта для поверхности `artifact`.",
                     },
                 },
                 "additionalProperties": False,
