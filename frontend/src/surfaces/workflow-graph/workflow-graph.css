@@ -1,0 +1,111 @@
+/*
+ * Поверхность графа воркфлоу: чертёж, ноды, рёбра и счётчики (D5, D12).
+ *
+ * Все значения — CSS-переменные из tokens.css: прямых цветов и размеров
+ * здесь нет, цвет, отступы, типографику и радиус задают токены.
+ */
+
+.wf-graph {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+/* Чертёж: сетка из узора дизайн-системы, размеры — из viewBox. */
+.wf-graph__canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background-color: var(--color-surface-sunken);
+}
+
+/* Рёбра: основной поток — сплошной, обходные — пунктирные. */
+.wf-graph__edge {
+  fill: none;
+  stroke: var(--color-border-strong);
+  stroke-width: var(--border-width);
+}
+
+.wf-graph__edge--bypass {
+  stroke-dasharray: 6 4;
+}
+
+.wf-graph__edge--taken {
+  stroke: var(--color-accent);
+  stroke-width: var(--border-width-accent);
+}
+
+.wf-graph__edge-label {
+  fill: var(--color-text-muted);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-xs);
+}
+
+/* Ноды: рамка, название и статус подписями, а не только цветом. */
+.wf-graph__node {
+  cursor: pointer;
+}
+
+.wf-graph__node-box {
+  fill: var(--color-surface);
+  stroke: var(--color-border-strong);
+  stroke-width: var(--border-width);
+}
+
+.wf-graph__node--current .wf-graph__node-box {
+  stroke: var(--color-accent);
+  stroke-width: var(--border-width-accent);
+}
+
+.wf-graph__node-title {
+  fill: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.wf-graph__node-status {
+  fill: var(--color-text-muted);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-xs);
+}
+
+.wf-graph__node-current {
+  fill: var(--color-accent);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-xs);
+}
+
+.wf-graph__node-error {
+  fill: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-xs);
+}
+
+/* Счётчики прогона. */
+.wf-graph__stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(var(--size-field-basis), 1fr));
+  gap: var(--space-3);
+  margin: 0;
+}
+
+.wf-graph__stat dt {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.wf-graph__stat dd {
+  margin: 0;
+  font-size: var(--font-size-md);
+}
+
+.wf-graph__note {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.wf-graph__list {
+  margin: 0;
+  padding-left: var(--space-4);
+}
