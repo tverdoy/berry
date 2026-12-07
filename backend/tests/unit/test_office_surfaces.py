@@ -248,7 +248,7 @@ def test_surface_span_carries_only_event_type() -> None:
 
     with surface_stream_span(event_type="task.status_changed") as span:
         trace_id = f"{span.get_span_context().trace_id:032x}"
-        assert set(span.attributes or {}) == {"surface.event_type"}
+        assert set(getattr(span, "attributes", None) or {}) == {"surface.event_type"}
 
     records = span_records([trace_id])
 

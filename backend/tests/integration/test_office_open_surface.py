@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import Iterator
 
 import pytest
 from app.agent.models import STREAM_SURFACE_OPEN, AgentSession, AgentStreamEvent
@@ -34,7 +34,7 @@ TITLE = "Задача офиса"
 
 
 @pytest.fixture(autouse=True)
-def recipient_resolver() -> AsyncIterator[None]:
+def recipient_resolver() -> Iterator[None]:
     """Резолвер получателей: право на поверхность проверяет он (D1)."""
 
     previous = get_recipient_resolver()

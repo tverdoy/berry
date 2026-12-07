@@ -13,6 +13,7 @@ import json
 import socket
 import uuid
 from collections.abc import AsyncIterator
+from typing import cast
 
 import httpx
 import pytest
@@ -20,6 +21,7 @@ import pytest_asyncio
 import uvicorn
 from app.core.config import Settings
 from app.core.logging import log_records
+from app.events.models import Event
 from app.events.publisher import publish
 from app.main import create_app
 from app.observability.diagnostics import span_records, trace_ids_for
@@ -232,7 +234,7 @@ async def test_stream_narrows_to_project(
         await _login(client, team.owner)
         frames = await read_sse_frames(client, url=url, limit=20, wait_seconds=5)
 
-    payloads = [dict(frame["payload"]) for frame in frames]
+    payloads = [cast(dict[str, object], frame["payload"]) for frame in frames]
     task_events = [payload for payload in payloads if payload.get("entity_type") == "task"]
     assert task_events
     assert all(payload.get("project_id") == str(first) for payload in task_events)
@@ -507,7 +509,7 @@ async def _journal_seqs(db_session: AsyncSession) -> list[int]:
     return [int(seq) for seq in result.scalars().all()]
 
 
-async def _read_events(db_session: AsyncSession) -> list[object]:
+async def _read_events(db_session: AsyncSession) -> list[Event]:
     """События журнала в порядке публикации."""
 
     from app.events.models import Event
