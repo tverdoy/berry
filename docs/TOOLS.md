@@ -178,9 +178,9 @@ Phase 6 движок не трогает.
 
 Граф — проекция плана и прогона: статусы нод, раскладка и рёбра считаются на клиенте.
 В этой ветке экрана графа нет: маршруты `GET /tasks/{task_id}/workflow` и
-`GET /workflow/run` появятся вместе с движком workflow Phase 5.
+`GET /tasks/{task_id}/workflow/run` появятся вместе с движком workflow Phase 5.
 
-Подробности — в `docs/SURFACES.md`.
+Подробности — в `docs/SURFACES.md` и `docs/WORKFLOW.md`.
 
 ## Режимы тулзов
 
@@ -507,7 +507,8 @@ POST   /api/workspaces/{workspace_id}/projects/{project_id}/mcp-servers/{id}/che
 - Команда агента может исчерпать ресурсы контейнера: действуют лимиты памяти, CPU, числа
   процессов, таймауты команды и хода, обрезка вывода и предел итераций.
 - Срок хранения `agent_tool_calls` и `tool_approvals` не зафиксирован (Phase 8).
-- Синхронизация статуса pull request и провайдеры git кроме GitHub — Phase 6.
+- Синхронизация статуса pull request и провайдеры git кроме GitHub в объём Phase 6
+  (поверхности) не входят и остаются отдельной задачей.
 - Поддержка `LISTEN/NOTIFY` вместо опроса решения подтверждения — открытый вопрос.
 
 ## Сценарий: от чистой установки до pull request

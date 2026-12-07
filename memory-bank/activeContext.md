@@ -32,6 +32,16 @@ Phase 4 (office core) реализована: change `office-core` закрыт 
 сценарием от чистой установки, `docs/EVENT_LOG.md`, `docs/OPERATIONS.md`, `docs/TOOLS.md`,
 `docs/AGENT_RUNTIME.md`, `docs/SECURITY.md` (пункты 61–85).
 
+Phase 6 (office surfaces) реализуется в ветке `feat/office-surfaces`, change
+`office-surfaces`. Слой представления: реестр семи поверхностей
+(`backend/app/office/surfaces.py`), сужение потока журнала до проекта и персональная раздача
+`notification.created`, очередь человека (`GET /workspaces/{workspace_id}/queues`),
+поверхности очередей, артефактов и настроек проекта, тулз `open_surface` с deep-link,
+дизайн-система 1-bit. Граф воркфлоу не реализован: движок workflow (Phase 5) в ветку не
+слит, у поверхности `workflow` в клиентском реестре пустой компонент. Документация:
+`docs/SURFACES.md`, разделы о поверхностях, потоке, очередях и графе в `docs/OFFICE.md`,
+`docs/TOOLS.md`, `docs/ARCHITECTURE.md` и новый `docs/WORKFLOW.md`.
+
 ## Текущий фокус
 
 Раздел 9 закрыт: сквозной сценарий покрыт e2e по шагам (включая fallback-цепочку), сценарий
@@ -48,6 +58,15 @@ Phase 4 — office core: все задачи change закрыты, офисны
 пунктами 61–85, рабочая память синхронизирована. Change заархивирован как
 `2026-12-07-office-core`, спеки синхронизированы (21 спека). Дальше — Phase 5
 (workflow engine).
+
+Phase 6 — office surfaces: код слоя представления написан и покрыт unit и integration
+проверками (75 тестов фазы проходят), документация и рабочая память синхронизированы
+(задачи 10.3 и 10.5). Открытые задачи: 5.1–5.4 (граф — ждёт движок Phase 5), 1.7, 3.4,
+4.5, 4.6, 6.4, 7.1–7.4, 8.5, 8.6 (код написан, проверка требует dev-стека и браузерных
+e2e), 9.3 и 9.4 (e2e-сценарий фазы и deep-link), 10.1 (полный прогон `make lint`/
+`make test`/`make eval`) и 10.4 (сведение дельта-спек с главными). Сценарий из
+`docs/SURFACES.md` на чистой установке не проверялся: dev-стек и браузерные e2e в этой
+сессии не поднимались.
 
 ## Что уже сделано в Phase 1
 
@@ -140,6 +159,36 @@ Phase 4 — office core: все задачи change закрыты, офисны
 - Eval-набор: три офисных сценария по пути воркера; e2e: карточки вопроса и приёмки в чате,
   живое обновление поверхности задачи, сквозной сценарий Phase 4.
 
+## Что уже сделано в Phase 6
+
+- Change `office-surfaces`: proposal, дизайн с 17 решениями (D1–D17), дельта-спеки по
+  11 capability, 49 задач; `openspec validate office-surfaces --strict` проходит.
+- Реестр поверхностей: `backend/app/office/surfaces.py` — семь поверхностей (`board`,
+  `task`, `workflow`, `artifact`, `questions`, `approvals`, `settings`), клиентский
+  повторяет его в `frontend/src/surfaces/registry.ts`; маршрут
+  `GET /projects/{project_id}/surfaces` отдаёт реестр с правом `surface.read` и областью
+  токена `surfaces:read`.
+- Поток поверхностей: существующий SSE-маршрут `GET /api/events/stream` сужен до проекта
+  параметром `project_id`, `notification.created` раздаётся только получателю; курсор
+  `after_seq` и заголовок `Last-Event-ID`, heartbeat `: keep-alive`.
+- Очередь человека: `GET /workspaces/{workspace_id}/queues` отдаёт вопросы, подтверждения и
+  счётчики (фильтры `project_id`, `kind`, `limit`, настройка `BERRY_SURFACE_QUEUE_LIMIT`);
+  ответ на вопрос и решение по подтверждению возвращают статусы шага, задачи и прогона;
+  клиент `frontend/src/surfaces/human-queues/` обновляет состав очередей по событиям потока.
+- Тулз `open_surface`: проверка вида и параметров по реестру, ошибка `invalid_surface`,
+  событие `surface_open` с deep-link в потоке сессии; сценарии фиктивного провайдера и
+  eval-кейсы на открытие поверхностей.
+- Поверхности: артефакт (spec, diff, pull request), настройки проекта (разделы ролей и
+  моделей), доска и задача в оболочке проекта; роутер поверхностей работает по реестру.
+- Дизайн-система 1-bit: токены `frontend/src/design/tokens.css`, растровые примитивы
+  `patterns.css`, набор компонентов `components/`, автоматическая проверка
+  `frontend/e2e/design-system-check.mjs`.
+- Наблюдаемость: метрики `surface_stream_events_total{type}` и
+  `surface_queue_items_total{kind,result}`, спан `surface.stream`.
+- Документация: `docs/SURFACES.md` (реестр, поток, очереди, граф, дизайн-система,
+  сценарий фазы), разделы о поверхностях в `docs/OFFICE.md`, `docs/TOOLS.md`,
+  `docs/ARCHITECTURE.md` и новый `docs/WORKFLOW.md` (контракт проекции графа).
+
 ## Расхождения с артефактами
 
 - Истёкший курсор потока: 409 `stream_cursor_expired` только при `cursor > 0`; курсор 0 — чтение
@@ -192,6 +241,24 @@ Phase 4 — office core: все задачи change закрыты, офисны
   в нём нет; на Windows `make test` и `make eval` не зелёные из-за POSIX-only проверок Phase 3
   (песочница на `dir_fd`, POSIX-команды в подменённой песочнице MCP, запись в файл `.git`),
   а `mypy` без `--platform linux` падает на `os.mkfifo`. CI на `ubuntu-latest` выполняет их.
+- Ветка `feat/office-surfaces` не слита ни с `feat/office-workflow-engine` (Phase 5), ни с
+  `feat/office-coo` (Phase 7): ветки параллельны. В `feat/office-surfaces` семь поверхностей
+  и нет `app/workflow/`; COO- и IMP-поверхности и их `docs/WORKFLOW.md` существуют только в
+  ветке Phase 7. Документация Phase 6 написана по состоянию своей ветки.
+- `docs/WORKFLOW.md` создан в Phase 6 (контракт проекции графа), но Phase 5 уже имеет свою
+  версию того же файла (движок, планы, прогоны): при слиянии обе части должны жить в одном
+  файле — это работа по слиянию, а не по реализации.
+- `docs/SURFACES.md` утверждал, что очереди не подписаны на поток поверхностей; код уже
+  подписан (`human-queues/queue-events.ts`, `use-queues.ts`, `QueuesSurface.tsx`). Пункт
+  «Open items» исправлен, расхождение закрыто.
+- Маршрут прогона в документах Phase 6 был сокращён до `GET /workflow/run`; design D5 и
+  движок Phase 5 дают `GET /tasks/{task_id}/workflow/run`. В `docs/SURFACES.md`,
+  `docs/OFFICE.md`, `docs/TOOLS.md` и `docs/ARCHITECTURE.md` маршрут исправлен.
+- Счётчик непрочитанных уведомлений в шапке обновляется опросом API раз в 30 секунд
+  (`frontend/src/app/layout/NotificationsMenu.tsx`), а не по потоку: требование дельты
+  `notifications` об обновлении без опроса по таймеру не выполнено.
+- Статус ноды для попытки в очереди (`queued`) в решении D5 не определён: перечислены
+  попытки в работе, в ожидании человека и завершённые.
 
 ## Открытые вопросы
 
@@ -210,13 +277,23 @@ Phase 4 — office core: все задачи change закрыты, офисны
 - Толкования каталога тулзов офиса: необязательный `task_id` у `handoff`, `task_comment`,
   `artifact_create`, `artifact_list`; строковый `open_surface.surface`.
 - Права на запуск шага человеком и на отмену задачи у ролей участников.
+- Статус ноды для попытки в очереди (`queued`): `pending` или отдельный статус. Сейчас
+  контракт трактуется как `pending` (зафиксировано в `docs/WORKFLOW.md`).
+- Как сливать `docs/WORKFLOW.md` двух фаз: контракт проекции Phase 6 и описание движка
+  Phase 5 в одном файле или в двух с общей навигацией.
+- Счётчик уведомлений в шапке: переводить на поток поверхностей (дельта `notifications`)
+  или оставлять опрос.
 
 ## Направления на будущее
 
-- Дизайн-система (Phase 6): целевое направление UI — 1-bit дизеринг (точки и пиксели, ограниченная
-  палитра); дополнительно нравится bitmap design. Сейчас не делаем: текущие токены
-  `frontend/src/design/` (нейтральная база, один акцент) остаются как есть до работы над
-  дизайн-системой. Зафиксировано также в `docs/ROADMAP.md` (Phase 6).
+- Дизайн-система (Phase 6) реализована: 1-bit дизеринг (точки и пиксели, ограниченная
+  палитра), токены `frontend/src/design/tokens.css`, растровые примитивы `patterns.css`,
+  набор компонентов `components/` и автоматическая проверка
+  `frontend/e2e/design-system-check.mjs`. Направление закрыто; открыта проверка
+  доступности (задача 8.6) и доведение оставшихся экранов до общих состояний.
+- Граф воркфлоу: экран и живое обновление по событиям прогона ждут движок Phase 5;
+  контракт проекции (статусы нод, раскладка, переходы, пустые состояния) зафиксирован в
+  `docs/WORKFLOW.md`.
 
 ## Чего не делать
 

@@ -142,18 +142,59 @@
   (63 добавленных и 10 изменённых требований, 9 новых capability);
   `openspec validate --specs --strict` проходит (21 спека).
 
+## Phase 6 — office surfaces (change `office-surfaces`, ветка `feat/office-surfaces`)
+
+- Change создан: proposal, дизайн с 17 решениями (D1–D17), дельта-спеки по 11 capability,
+  49 задач; `openspec validate office-surfaces --strict` проходит.
+- Слой представления: реестр семи поверхностей в `backend/app/office/surfaces.py` и
+  `frontend/src/surfaces/registry.ts`, маршрут `GET /projects/{project_id}/surfaces` с правом
+  `surface.read` и областью токена `surfaces:read`.
+- Поток поверхностей: `GET /api/events/stream` сужен до проекта параметром `project_id`,
+  `notification.created` раздаётся только получателю, курсор `after_seq` и заголовок
+  `Last-Event-ID`, heartbeat `: keep-alive`; отдельный клиент `stream-client.ts`.
+- Очередь человека: маршрут `GET /workspaces/{workspace_id}/queues` с фильтрами и
+  счётчиками; ответ на вопрос и решение по подтверждению возвращают статусы шага, задачи и
+  прогона; клиент обновляет состав очередей по событиям потока.
+- Поверхности: артефакт (spec, diff, pull request), настройки проекта, доска и задача;
+  роутер поверхностей работает по реестру; тулз `open_surface` публикует `surface_open`
+  с deep-link.
+- Дизайн-система 1-bit: токены, растровые примитивы, компоненты и проверка
+  `frontend/e2e/design-system-check.mjs`.
+- Фиктивный провайдер: сценарии открытия поверхностей (`open_surface`,
+  `open_surface_workflow`, `open_surface_artifact`, `open_surface_questions`,
+  `open_surface_approvals`); eval-набор пополнен сценарием открытия графа и очереди.
+- Наблюдаемость: `surface_stream_events_total{type}`, `surface_queue_items_total{kind,result}`,
+  спан `surface.stream`.
+- Документация: `docs/SURFACES.md` (реестр, поток, очереди, граф, дизайн-система, сценарий
+  фазы), разделы о поверхностях в `docs/OFFICE.md`, `docs/TOOLS.md`, `docs/ARCHITECTURE.md`,
+  новый `docs/WORKFLOW.md` (контракт проекции графа); рабочая память синхронизирована
+  (задачи 10.3 и 10.5).
+- Проверки: unit и integration тесты фазы — 75 passed; тесты документации —
+  `tests/unit/test_development_doc.py`, `test_access_doc.py`, `test_event_log_doc.py` —
+  4 passed; `openspec validate office-surfaces --strict` — valid;
+  `frontend/e2e/surface-logic-check.mjs` — без замечаний. Граф, e2e-сценарий фазы (9.3)
+  и полный прогон `make lint`/`make test`/`make eval` (10.1) не выполнялись: dev-стек и
+  браузерные e2e в этой сессии не поднимались.
+
 ## В работе
 
 - Phase 5 (workflow engine): change `office-workflow-engine`, ветка
   `feat/office-workflow-engine` — сведение с `feat/office-core` и закрытие разделов 2–10.
 - Мердж ветки `chore/archive-office-tools-sandbox` в `trunk`.
+- Phase 6 (office surfaces): change `office-surfaces`, ветка `feat/office-surfaces` — раздел 5
+  (граф) ждёт движок Phase 5; проверки 1.7, 3.4, 4.5, 4.6, 6.4, 7.1–7.4, 8.5, 8.6, 9.3, 9.4 и
+  10.1 требуют dev-стека и браузерных e2e, в этой сессии они не выполнялись.
 
 ## Дальше
 
 1. Смержить ветку `chore/archive-office-tools-sandbox` в `trunk`.
 2. Открыть PR по ветке `feat/office-core` и смержить его после ревью человека.
 3. Закрыть Phase 5 (workflow engine).
-4. Держать `AGENTS.md` и `memory-bank/` в синхроте с реальным состоянием репо.
+4. Слить `feat/office-surfaces` с движком workflow и дописать раздел 5 (граф): статус нод,
+   раскладка, переходы и живое обновление по событиям `workflow.*`.
+5. Написать полный e2e-сценарий Phase 6 (задача 9.3) и прогнать `make lint`, `make test`,
+   `make eval` на dev-стеке (задача 10.1).
+6. Держать `AGENTS.md` и `memory-bank/` в синхроте с реальным состоянием репо.
 
 ## Известные ограничения
 
