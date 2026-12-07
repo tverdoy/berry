@@ -84,7 +84,7 @@
 - [x] 11.1 Описать в `docs/RELEASE.md` каждый критерий готовности к релизу из `docs/ROADMAP.md` и машинную проверку, которая его доказывает; проверить `tests/unit/test_release_checklist.py`
 - [x] 11.2 Проверить, что у каждого критерия чеклиста есть ссылка на проверку, а каждое упомянутое задание CI существует в `.github/workflows/`; проверить `tests/unit/test_release_checklist.py`
 - [x] 11.3 Обновить `docs/OPERATIONS.md`, `docs/DEVELOPMENT.md`, `docs/TOOLS.md`, `docs/AGENT_RUNTIME.md` и `docs/ARCHITECTURE.md` под режимы песочницы, пул ожидания, бэкап, апгрейд и алерты; проверить `tests/unit/test_operations_doc.py`, `tests/unit/test_development_doc.py` и ревью изменений
-- [ ] 11.4 Синхронизировать `memory-bank/` с фазой: `activeContext.md`, `progress.md` и `techContext.md`; проверить `tests/unit/test_memory_bank.py`
+- [x] 11.4 Синхронизировать `memory-bank/` с фазой: `activeContext.md`, `progress.md` и `techContext.md`; проверить `tests/unit/test_memory_bank.py`
 - [ ] 11.5 Провести финальную сверку критериев фазы: установка на чистый сервер, апгрейд с предыдущей версии и полный сценарий в CI проходят; проверить `openspec validate office-hardening --strict` и зелёный прогон всех заданий CI
 
 ## Workflow follow-up
