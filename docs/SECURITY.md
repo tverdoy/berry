@@ -1,9 +1,9 @@
 # Security
 
 Ревью безопасности Phase 1 (change `office-foundation`), Phase 2 (change
-`office-agent-runtime`) и Phase 3 (change `office-tools-sandbox`). Каждый пункт чеклиста закрыт
-и подкреплён автоматической проверкой: расхождение чеклиста с тестами ловит
-`tests/unit/test_security_doc.py`.
+`office-agent-runtime`), Phase 3 (change `office-tools-sandbox`) и Phase 4 (change `office-core`).
+Каждый пункт чеклиста закрыт и подкреплён автоматической проверкой: расхождение чеклиста с
+тестами ловит `tests/unit/test_security_doc.py`.
 
 ## Область ревью
 
@@ -19,6 +19,8 @@
 - Тулзы и approval: обязательное подтверждение опасных операций, срок ожидания, атомарность решения.
 - MCP-серверы: секреты и заголовки, транспорт stdio в песочнице, приватные адреса.
 - Git-доставка: токен репозитория, публикация только ветки песочницы, PR через API git-хоста.
+- Офис: тексты задач, комментариев, вопросов, ответов, сводок приёмки, значения payload handoff и содержимое артефактов вне событий, логов, метрик и спанов.
+- Офис: наборы тулзов ролей, право на приёмку, контракты handoff и границы workspace в маршрутах задач, вопросов, подтверждений, артефактов и уведомлений.
 
 ## Чеклист
 
@@ -84,6 +86,30 @@
 | 58 | Чужой workspace не раскрывается через approval, репозиторий и MCP-серверы | закрыт | `tests/integration/test_tools_routes.py::test_foreign_approval_is_not_found`, `tests/integration/test_repositories_api.py::test_foreign_workspace_returns_not_found`, `tests/integration/test_mcp_servers_api.py::test_foreign_workspace_server_is_not_found` |
 | 59 | Саб-агент не порождает саб-агента, его реестр уже родительского, отмена родителя останавливает дочерний ход | закрыт | `tests/integration/test_agent_subagents.py::test_nested_subagent_spawn_is_forbidden`, `tests/integration/test_agent_subagents.py::test_allowed_tools_narrow_subagent_registry`, `tests/integration/test_agent_subagents.py::test_parent_cancellation_stops_subagent`, `tests/unit/test_agent_subagents.py::test_subagent_registry_excludes_spawn_tool` |
 | 60 | Вызов MCP: таймаут, неизвестный тулз и ошибка протокола дают ошибку тулза без падения хода | закрыт | `tests/unit/test_mcp_client.py::test_client_timeout_breaks_the_call`, `tests/unit/test_mcp_client.py::test_call_tool_with_protocol_error_is_error_result`, `tests/integration/test_mcp_service.py::test_call_with_unknown_tool_returns_error` |
+| 61 | Тексты офиса не попадают в журнал: реестр событий отклоняет название и описание задачи, текст комментария, вопроса, ответа, описание результата приёмки, значения payload handoff и содержимое артефакта | закрыт | `tests/unit/test_office_events.py::test_task_title_and_description_are_rejected`, `tests/unit/test_office_events.py::test_comment_text_is_rejected`, `tests/unit/test_office_events.py::test_question_text_is_rejected`, `tests/unit/test_office_events.py::test_answer_text_is_rejected`, `tests/unit/test_office_events.py::test_acceptance_result_description_is_rejected`, `tests/unit/test_office_events.py::test_handoff_payload_values_are_rejected`, `tests/unit/test_office_events.py::test_artifact_content_is_rejected` |
+| 62 | Тексты задачи и комментария не попадают в журнал через маршруты API | закрыт | `tests/integration/test_office_task_routes.py::test_comment_text_is_not_in_journal`, `tests/integration/test_office_task_routes.py::test_task_text_is_not_in_journal` |
+| 63 | Значения payload handoff в событие не попадают: публикуется только размер payload | закрыт | `tests/integration/test_office_handoff.py::test_handoff_event_has_no_payload_values` |
+| 64 | Тексты вопроса и ответа не попадают в события и метрики | закрыт | `tests/integration/test_office_questions.py::test_question_and_answer_text_absent_from_events_and_metrics` |
+| 65 | Содержимое артефакта не попадает в события и метрики | закрыт | `tests/integration/test_office_artifacts.py::test_artifact_content_absent_from_events_and_metrics` |
+| 66 | Шаг в ожидании человека: тексты не попадают в события, метрики, логи и спаны, а спан `office.step` несёт только идентификаторы | закрыт | `tests/integration/test_office_step_waiting.py::test_step_span_carries_identifiers_without_content`, `tests/integration/test_office_step_waiting.py::test_step_waiting_keeps_texts_out_of_events_metrics_logs_and_spans` |
+| 67 | Событие уведомления содержит только идентификаторы | закрыт | `tests/integration/test_office_notifications.py::test_notification_created_event_contains_identifiers_only` |
+| 68 | Секреты не попадают в системный промпт роли | закрыт | `tests/unit/test_office_prompts.py::test_prompt_does_not_contain_secret_values` |
+| 69 | История сессии шага содержит только контекст шага: тексты задачи и значения payload handoff в сообщение шага не попадают | закрыт | `tests/integration/test_office_runner.py::test_step_session_history_has_only_step_context` |
+| 70 | Права офиса: чтение открыто всем ролям, запись — owner, admin и member; области токенов разделены | закрыт | `tests/unit/test_policy.py::test_office_read_actions_are_open_to_every_role`, `tests/unit/test_policy.py::test_office_write_actions_belong_to_owner_admin_and_member`, `tests/unit/test_policy.py::test_office_token_scopes`, `tests/integration/test_office_task_routes.py::test_viewer_cannot_create_task`, `tests/integration/test_office_task_routes.py::test_viewer_can_read_tasks`, `tests/integration/test_office_task_routes.py::test_token_scope_limits_task_read` |
+| 71 | Чужой workspace и чужой проект не раскрываются в маршрутах задач, вопросов, подтверждений, артефактов, уведомлений и каталога ролей | закрыт | `tests/integration/test_office_task_routes.py::test_task_of_foreign_workspace_is_not_found`, `tests/integration/test_office_task_routes.py::test_project_of_foreign_workspace_is_not_found`, `tests/integration/test_office_question_routes.py::test_list_of_foreign_project_is_not_found`, `tests/integration/test_office_question_routes.py::test_answer_of_foreign_question_is_not_found`, `tests/integration/test_office_approval_routes.py::test_queue_of_foreign_project_is_not_found`, `tests/integration/test_office_approval_routes.py::test_foreign_approval_is_not_found`, `tests/integration/test_office_artifact_routes.py::test_artifact_of_foreign_workspace_is_not_found`, `tests/integration/test_office_artifact_routes.py::test_artifact_of_restricted_project_is_not_found`, `tests/integration/test_office_notification_routes.py::test_notification_of_other_workspace_is_not_found`, `tests/integration/test_office_roles_catalog.py::test_catalog_of_foreign_project_is_not_found` |
+| 72 | Изменяющие маршруты офиса требуют CSRF-токен; токен с областью записи работает без CSRF | закрыт | `tests/integration/test_office_task_routes.py::test_session_write_requires_csrf`, `tests/integration/test_office_task_routes.py::test_token_writes_task_without_csrf`, `tests/integration/test_office_question_routes.py::test_answer_requires_csrf`, `tests/integration/test_office_approval_routes.py::test_decide_requires_csrf`, `tests/integration/test_office_notification_routes.py::test_mutation_requires_csrf` |
+| 73 | Решение по подтверждению атомарно: повторное решение и решение после истечения срока — 409, member не решает | закрыт | `tests/integration/test_office_approval_routes.py::test_second_decision_conflicts`, `tests/integration/test_office_approval_routes.py::test_decision_after_expiry_conflicts`, `tests/integration/test_office_approval_routes.py::test_member_cannot_decide` |
+| 74 | Ответ на вопрос атомарен: повторный ответ — 409, пустой ответ — 400, viewer не отвечает | закрыт | `tests/integration/test_office_question_routes.py::test_second_answer_conflicts`, `tests/integration/test_office_question_routes.py::test_empty_answer_is_validation_error`, `tests/integration/test_office_question_routes.py::test_viewer_cannot_answer` |
+| 75 | Ожидание человека ограничено сроком и отменой хода; второй ожидающий вопрос в шаге — 409 | закрыт | `tests/integration/test_office_questions.py::test_wait_expires_after_timeout`, `tests/integration/test_office_questions.py::test_wait_cancels_when_turn_is_cancelled`, `tests/integration/test_office_questions.py::test_second_pending_question_in_step_conflicts`, `tests/integration/test_office_questions.py::test_cancel_pending_questions_cancels_waiting_questions` |
+| 76 | Handoff: получатель и payload проверяются по контракту до записи; запрещённая пара, лишние и недостающие поля отклоняются | закрыт | `tests/unit/test_office_handoff.py::test_validate_handoff_payload_rejects_not_allowed_recipient`, `tests/unit/test_office_handoff.py::test_validate_handoff_payload_rejects_extra_field`, `tests/unit/test_office_handoff.py::test_validate_handoff_payload_rejects_missing_field`, `tests/integration/test_office_handoff.py::test_handoff_not_allowed_rejects_recipient`, `tests/integration/test_office_handoff.py::test_invalid_payload_is_rejected` |
+| 77 | Набор тулзов роли, право на приёмку и цели handoff соответствуют таблице дизайна; каталог ролей отдаёт те же наборы | закрыт | `tests/unit/test_office_roles.py::test_role_tool_sets_match_design_table`, `tests/unit/test_office_roles.py::test_role_tools_reference_existing_tool_names`, `tests/unit/test_office_roles.py::test_can_request_acceptance_matches_tool_set`, `tests/unit/test_office_roles.py::test_handoff_targets_match_design_table`, `tests/integration/test_office_roles_catalog.py::test_catalog_matches_design_tool_sets` |
+| 78 | Уведомления получают только участники с правом: ответ на вопрос, решение по приёмке, запись в задачу; закрытый проект уведомляет только своих участников | закрыт | `tests/integration/test_office_notifications.py::test_question_notification_reaches_participants_with_answer_right`, `tests/integration/test_office_notifications.py::test_acceptance_notification_reaches_only_approvers`, `tests/integration/test_office_notifications.py::test_task_notifications_reach_participants_with_task_write`, `tests/integration/test_office_notifications.py::test_restricted_project_notifies_only_its_participants` |
+| 79 | Приёмка: подтверждение закрывает задачу, отклонение возвращает её в работу; вопрос не снимает ожидание приёмки | закрыт | `tests/integration/test_office_runner.py::test_step_with_accepted_acceptance_succeeds_and_task_is_done`, `tests/integration/test_office_approval_routes.py::test_decide_denies_acceptance`, `tests/integration/test_office_question_routes.py::test_answer_keeps_task_awaiting_acceptance` |
+| 80 | Лимит шагов задачи: превышение блокирует задачу, новый шаг не создаётся | закрыт | `tests/integration/test_office_tools.py::test_step_limit_blocks_task_and_keeps_error_code`, `tests/integration/test_office_handoff.py::test_handoff_over_step_limit_blocks_task` |
+| 81 | Восстановление шагов: ход с потерянным исполнителем закрывается, шаг с живым исполнителем и шаг в итоге не трогаются | закрыт | `tests/integration/test_worker_recovery.py::test_recover_finishes_step_with_lost_executor`, `tests/integration/test_worker_recovery.py::test_recover_keeps_step_with_live_executor`, `tests/integration/test_worker_recovery.py::test_recover_keeps_step_in_final_state`, `tests/integration/test_worker_recovery.py::test_worker_run_turn_marks_step_running_and_closes_it` |
+| 82 | Артефакт pull request создаётся в той же транзакции, что и запись PR, и только для шага задачи | закрыт | `tests/integration/test_git_tools.py::test_open_pr_in_step_creates_pull_request_artifact`, `tests/integration/test_git_tools.py::test_open_pr_outside_step_creates_no_artifact` |
+| 83 | Чтение артефактов и уведомлений не публикует событий и не раскрывает чужой workspace | закрыт | `tests/integration/test_office_artifact_routes.py::test_reading_artifacts_publishes_no_events`, `tests/integration/test_office_artifacts.py::test_list_task_artifacts_hides_other_workspace`, `tests/integration/test_office_artifacts.py::test_get_artifact_hides_other_workspace`, `tests/integration/test_office_notification_routes.py::test_mark_read_of_foreign_notification_is_not_found` |
+| 84 | Тулзы вопроса, приёмки и артефакта вне шага задачи отклоняются: у хода основной сессии шага нет | закрыт | `tests/integration/test_office_questions.py::test_ask_human_tool_outside_step_is_invalid_arguments`, `tests/integration/test_office_artifacts.py::test_artifact_create_tool_outside_step_requires_task_id` |
 
 ## Требования к эксплуатации
 
@@ -122,6 +148,17 @@
   клиенту как есть, неверные отклоняет HTTP-клиент при вызове.
 - Воркер управляет контейнерами через Docker: компрометация воркера даёт доступ к Docker-хосту.
   Запуск песочниц без такого доступа — Phase 8.
+
+## Остаточные риски Phase 4
+
+- Тексты задач, комментариев, вопросов, ответов и содержимое артефактов хранятся в БД открытым
+  текстом: их читают участники с правом чтения задачи, а чужой workspace не раскрывается (пункт 71).
+- Системный промпт роли получает название и описание задачи, входной handoff, артефакты и ответы
+  на вопросы: это содержимое уходит провайдеру модели. Секреты установки в промпт не попадают
+  (пункт 68), но сам провайдер должен быть доверенным.
+- Ход, ждущий ответа человека, держит исполнителя воркера: выделенный пул ходов ожидания — Phase 6.
+- Ожидание человека ограничено сроком вопроса и подтверждения: истёкший срок закрывает ход отказом,
+  а не оставляет задачу в подвешенном состоянии (пункт 75).
 
 ## Что не входит в Phase 3
 

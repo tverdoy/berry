@@ -213,9 +213,7 @@ asyncio.run(main())
 |---|---|---|
 | `GET` | `/api/workspaces/{workspace_id}/projects/{project_id}/tools` | каталог тулзов с эффективным режимом |
 | `PUT` | `/api/workspaces/{workspace_id}/projects/{project_id}/tools/{tool_name}` | режим тулза в проекте |
-| `GET` | `/api/workspaces/{workspace_id}/projects/{project_id}/approvals` | запросы подтверждения с фильтром по статусу |
-| `POST` | `/api/workspaces/{workspace_id}/projects/{project_id}/approvals/{id}/approve` | подтверждение опасного вызова |
-| `POST` | `/api/workspaces/{workspace_id}/projects/{project_id}/approvals/{id}/deny` | отклонение опасного вызова |
+
 | `GET` | `/api/workspaces/{workspace_id}/projects/{project_id}/repository` | настройки репозитория проекта |
 | `PUT` | `/api/workspaces/{workspace_id}/projects/{project_id}/repository` | изменение настроек репозитория |
 | `DELETE` | `/api/workspaces/{workspace_id}/projects/{project_id}/repository` | удаление настроек репозитория |
@@ -228,10 +226,25 @@ asyncio.run(main())
 | `GET` | `/api/workspaces/{workspace_id}/projects/{project_id}/agent-sessions/{session_id}/sandbox` | последняя песочница сессии |
 | `GET` | `/api/workspaces/{workspace_id}/projects/{project_id}/pull-requests` | открытые pull request'ы агента |
 
-Права проверяются через policy-слой до доменной операции: чтение каталога тулзов,
-запросов подтверждения, настроек репозитория и списка MCP-серверов доступно всем ролям,
-изменение политики, решение по подтверждению, изменение настроек репозитория и управление
-MCP-серверами — только `owner` и `admin`. Изменяющие запросы требуют CSRF-токен.
+Права проверяются через policy-слой до доменной операции: чтение каталога тулзов, настроек
+репозитория и списка MCP-серверов доступно всем ролям, изменение политики, изменение
+настроек репозитория и управление MCP-серверами — только `owner` и `admin`. Изменяющие
+запросы требуют CSRF-токен.
+
+## Очередь подтверждений (Phase 4)
+
+Подтверждение — единая сущность с видами `tool_call` и `task_acceptance`. Очередь общая для
+workspace участника, а пути заданы без префикса workspace: workspace и проект подтверждения
+берутся из его сессии.
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| `GET` | `/api/approvals` | очередь подтверждений: фильтры `status` (по умолчанию `pending`), `kind`, `project_id`, `limit` |
+| `POST` | `/api/approvals/{approval_id}/decide` | решение по подтверждению любого вида: `decision` и `comment` |
+
+Чтение очереди требует область токена `approvals:read`, решение — право `approval.decide`
+(`owner` и `admin`); изменяющий запрос требует CSRF-токен. Чужой workspace и недоступный
+проект не раскрываются: 404. Повторное решение и решение после истечения срока — 409.
 Значения секретов (токен репозитория, заголовки и переменные MCP) API не возвращает ни одной
 роли — только маску или имена. Подробности — в `docs/ACCESS.md`.
 

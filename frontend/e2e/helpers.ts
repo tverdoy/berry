@@ -256,7 +256,6 @@ export interface PendingApproval {
 /** Запрос подтверждения сессии по имени тулза: ход ждёт решения человека (D4). */
 export async function waitForApproval(
   api: APIRequestContext,
-  workspaceId: string,
   projectId: string,
   sessionId: string,
   toolName: string,
@@ -264,17 +263,17 @@ export async function waitForApproval(
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
     const response = await api.get(
-      `/api/workspaces/${workspaceId}/projects/${projectId}/approvals?status=pending&limit=100`,
+      `/api/approvals?status=pending&kind=tool_call&project_id=${projectId}&limit=100`,
     );
     if (response.ok()) {
       const page = (await response.json()) as {
-        approvals: Array<{ id: string; session_id: string; tool_name: string }>;
+        approvals: Array<{ id: string; session_id: string; tool_name: string | null }>;
       };
       const found = page.approvals.find(
         (item) => item.session_id === sessionId && item.tool_name === toolName,
       );
       if (found) {
-        return { id: found.id, tool_name: found.tool_name };
+        return { id: found.id, tool_name: found.tool_name ?? toolName };
       }
     }
     await delay(250);

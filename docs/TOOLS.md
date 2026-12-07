@@ -183,9 +183,8 @@ PUT /api/workspaces/{workspace_id}/projects/{project_id}/tools/{tool_name}
 Решение принимают owner и admin (`approval.decide`):
 
 ```
-GET  /api/workspaces/{workspace_id}/projects/{project_id}/approvals?status=pending&limit=50
-POST /api/workspaces/{workspace_id}/projects/{project_id}/approvals/{id}/approve   { "comment": "..." }
-POST /api/workspaces/{workspace_id}/projects/{project_id}/approvals/{id}/deny      { "comment": "..." }
+GET  /api/approvals?status=pending&kind=tool_call&limit=50
+POST /api/approvals/{id}/decide   { "decision": "approve", "comment": "..." }
 ```
 
 - Подтверждение запускает тулз.
@@ -511,10 +510,11 @@ curl -s -b cookies.txt -X PUT \
 (кнопки видны только ролям с `approval.decide`; member получает 403). Через API:
 
 ```bash
-curl -s -b cookies.txt localhost:8000/api/workspaces/$WS/projects/$PROJECT/approvals?status=pending
+curl -s -b cookies.txt "localhost:8000/api/approvals?status=pending&kind=tool_call"
 curl -s -b cookies.txt -X POST \
-  localhost:8000/api/workspaces/$WS/projects/$PROJECT/approvals/$APPROVAL/approve \
-  -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' -d '{"comment": "Ок"}'
+  localhost:8000/api/approvals/$APPROVAL/decide \
+  -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \
+  -d '{"decision": "approve", "comment": "Ок"}'
 ```
 
 Повторное решение по тому же запросу даёт 409. Отклонение возвращает модели результат

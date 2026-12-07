@@ -41,7 +41,7 @@
 
 - [x] 5.1 Перенести сервис подтверждений в `backend/app/office/approvals.py` с видами `tool_call` и `task_acceptance`, решением, идемпотентностью, истечением срока и отменой; перевести на него `backend/app/tools/executor.py`, `backend/app/worker/handlers.py` и `backend/app/tools/sandbox/cleanup.py` (D6); проверить регрессионными тестами `tests/unit/test_tools_approvals.py`, `tests/integration/test_tools_approvals.py`, `tests/integration/test_approvals_concurrency.py` и `tests/integration/test_worker_sandbox_cleanup.py`
 - [x] 5.2 Реализовать тулз `request_acceptance` в `backend/app/office/tools/`: подтверждение вида `task_acceptance` с описанием результата, перевод задачи в `awaiting_acceptance`, ожидание решения в ходе, перевод задачи в `done` при подтверждении, результат `acceptance_denied` с комментарием при отклонении и срок `BERRY_OFFICE_ACCEPTANCE_TIMEOUT_SECONDS` (D5, D7); описать раздел в `docs/OFFICE.md` и `docs/AGENT_RUNTIME.md`; проверить integration-тестами приёмку, отклонение с продолжением хода, истечение срока с кодом `approval_timeout`, отмену задачи при ожидании и ошибку `tool_not_found` у роли без тулза
-- [ ] 5.3 Перевести `backend/app/api/routes/approvals.py` на единую очередь: `GET /approvals` с фильтрами по статусу, виду и проекту и `POST /approvals/{approval_id}/decide` для обоих видов (D6, D13); проверить integration-тестами состав ответа по видам, 409 для повторного решения и истёкшего срока, 403 без права `approval.decide` и 404 для чужого workspace
+- [x] 5.3 Перевести `backend/app/api/routes/approvals.py` на единую очередь: `GET /approvals` с фильтрами по статусу, виду и проекту и `POST /approvals/{approval_id}/decide` для обоих видов (D6, D13); проверить integration-тестами состав ответа по видам, 409 для повторного решения и истёкшего срока, 403 без права `approval.decide` и 404 для чужого workspace
 
 ## 6. Вопросы человеку
 
@@ -80,7 +80,7 @@
 ## 11. Сквозные проверки
 
 - [ ] 11.1 Прогнать весь набор проверок (`make lint`, `make test`, `make eval`, `uv run alembic check`, `openspec validate office-core --strict`, `openspec validate --specs --strict`) и устранить расхождения
-- [ ] 11.2 Провести ревью безопасности Phase 4 (тексты задач, вопросов, ответов и payload handoff вне событий, логов, метрик и спанов; секреты вне промптов ролей; права и области токенов; границы workspace в маршрутах задач, вопросов, подтверждений, артефактов и уведомлений), пополнить чеклист `docs/SECURITY.md` со ссылками на тесты и проверить `tests/unit/test_security_doc.py`
+- [x] 11.2 Провести ревью безопасности Phase 4 (тексты задач, вопросов, ответов и payload handoff вне событий, логов, метрик и спанов; секреты вне промптов ролей; права и области токенов; границы workspace в маршрутах задач, вопросов, подтверждений, артефактов и уведомлений), пополнить чеклист `docs/SECURITY.md` со ссылками на тесты и проверить `tests/unit/test_security_doc.py`
 - [ ] 11.3 Синхронизировать `memory-bank/activeContext.md` и `memory-bank/progress.md` с результатом Phase 4 и проверить, что сценарий из `docs/OFFICE.md` воспроизводится на чистой установке
 
 ## Workflow follow-up
