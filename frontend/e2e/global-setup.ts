@@ -8,12 +8,12 @@ const API_BASE_URL = process.env.BERRY_API_URL ?? 'http://localhost:8000';
 const OWNER_USERNAME = process.env.BERRY_E2E_OWNER_USERNAME ?? 'owner';
 const OWNER_PASSWORD = process.env.BERRY_E2E_OWNER_PASSWORD ?? 'owner-password-123';
 
-const RESET_SQL =
-  'TRUNCATE events, projection_checkpoints, projection_snapshots, workspace_activity, jobs, ' +
-  'users, workspaces, memberships, projects, project_members, sessions, invites, ' +
-  'personal_access_tokens, login_attempts, model_assignment_targets, model_assignments, ' +
-  'provider_models, model_providers, agent_usage, agent_stream_events, agent_messages, ' +
-  'agent_turns, agent_sessions RESTART IDENTITY CASCADE';
+// Список таблиц берётся из схемы, а не зашивается в коде: зашитый список отстаёт от
+// схемы, и таблицы новых фаз остаются заполненными — сценарий «с пустой установки»
+// начинается не с пустой базы. Версия миграций не очищается.
+const LIST_TABLES_SQL =
+  "SELECT coalesce(string_agg(tablename, ', ' ORDER BY tablename), '') " +
+  "FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'alembic_version'";
 
 /**
  * Подготовка окружения перед прогоном: опциональный сброс БД и проверка владельца.
@@ -56,25 +56,30 @@ async function globalSetup(): Promise<void> {
 
 function resetDatabase(): void {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-  execFileSync(
-    'docker',
-    [
-      'compose',
-      '-f',
-      'deploy/compose.yaml',
-      'exec',
-      '-T',
-      'postgres',
-      'psql',
-      '-U',
-      'berry',
-      '-d',
-      'berry',
-      '-c',
-      RESET_SQL,
-    ],
-    { cwd: repoRoot, stdio: 'inherit' },
-  );
+  const psql = [
+    'compose',
+    '-f',
+    'deploy/compose.yaml',
+    'exec',
+    '-T',
+    'postgres',
+    'psql',
+    '-U',
+    'berry',
+    '-d',
+    'berry',
+  ];
+  const tables = execFileSync('docker', [...psql, '-At', '-c', LIST_TABLES_SQL], {
+    cwd: repoRoot,
+    encoding: 'utf-8',
+  }).trim();
+  if (!tables) {
+    throw new Error('В базе нет таблиц для сброса: миграции не применены');
+  }
+  execFileSync('docker', [...psql, '-c', `TRUNCATE ${tables} RESTART IDENTITY CASCADE`], {
+    cwd: repoRoot,
+    stdio: 'inherit',
+  });
 }
 
 export default globalSetup;
