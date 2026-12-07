@@ -141,6 +141,20 @@ async function mockNotifications(
   return state;
 }
 
+/** Маркер на окне: переживает переходы внутри приложения и исчезает при перезагрузке. */
+async function markWindow(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    (globalThis as unknown as { __berryE2eMarker?: string }).__berryE2eMarker = 'kept';
+  });
+}
+
+/** Живой ли маркер: страница не перезагружалась. */
+async function markerKept(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    return (globalThis as unknown as { __berryE2eMarker?: string }).__berryE2eMarker === 'kept';
+  });
+}
+
 /**
  * Ждёт, пока число опросов перестанет меняться: первый запрос счётчика уже прошёл.
  * Возвращает стабильное число опросов.
@@ -202,11 +216,14 @@ test('шапка: счётчик непрочитанных, список уве
     await expect(items.nth(1)).toContainText('Прочитано');
 
     // Выбор уведомления открывает поверхность задачи и отмечает его прочитанным.
+    // Переход выполняется роутером: страница не перезагружается.
+    await markWindow(page);
     await items.nth(0).click();
     await expect(page).toHaveURL(
       new RegExp(`/workspaces/${workspaceId}/projects/${projectId}/tasks/${task.id}$`),
     );
     expect(mock.items[0]?.read_at).not.toBeNull();
+    expect(await markerKept(page)).toBe(true);
   } finally {
     await api.dispose();
   }

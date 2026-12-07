@@ -2,9 +2,11 @@ import { apiRequest } from '../../api/client';
 import type {
   ApprovalKind,
   ApprovalQueueItem,
+  ApprovalStatus,
   HumanActionResult,
   QueueCounts,
   QueueQuestion,
+  QuestionStatus,
   WorkspaceQueues,
 } from '../../api/types';
 
@@ -39,6 +41,73 @@ export function fetchWorkspaceQueues(
       limit: query.limit ?? DEFAULT_LIMIT,
     },
   }).then((raw) => normalizeQueues(raw));
+}
+
+/**
+ * Вопросы проекта, ожидающие ответа: данные новой записи очереди.
+ *
+ * Событие потока несёт только идентификатор вопроса, поэтому текст и контекст
+ * читаются адресно: список проекта уже отфильтрован по статусу.
+ */
+export function fetchPendingQuestions(projectId: string): Promise<QueueQuestion[]> {
+  return apiRequest<unknown>(`/projects/${projectId}/questions`, {
+    query: { status: 'pending', limit: DEFAULT_LIMIT },
+  }).then((raw) => normalizeQuestions(raw, projectId));
+}
+
+/** Подтверждения workspace, ожидающие решения: данные новой записи очереди. */
+export function fetchPendingApprovals(): Promise<ApprovalQueueItem[]> {
+  return apiRequest<unknown>('/approvals', {
+    query: { status: 'pending', limit: DEFAULT_LIMIT },
+  }).then((raw) => normalizeApprovals(raw));
+}
+
+/**
+ * Приводит ответ списка вопросов к форме очереди.
+ *
+ * Проект в ответе списка не указан: он известен из адреса запроса.
+ */
+export function normalizeQuestions(raw: unknown, projectId: string): QueueQuestion[] {
+  const record = asRecord(raw);
+  return asArray<Record<string, unknown>>(record?.['questions'])
+    .map((item) => ({
+      id: asString(item['id']) ?? '',
+      task_id: asString(item['task_id']) ?? '',
+      project_id: projectId,
+      step_id: asString(item['step_id']),
+      status: (asString(item['status']) ?? 'pending') as QuestionStatus,
+      question: asString(item['question']) ?? '',
+      context: asString(item['context']),
+      asked_at: asString(item['asked_at']) ?? '',
+      expires_at: asString(item['expires_at']) ?? '',
+    }))
+    .filter((item) => item.id !== '');
+}
+
+/** Приводит ответ списка подтверждений к форме очереди. */
+export function normalizeApprovals(raw: unknown): ApprovalQueueItem[] {
+  const record = asRecord(raw);
+  return asArray<Record<string, unknown>>(record?.['approvals'])
+    .map((item) => ({
+      id: asString(item['id']) ?? '',
+      kind: (asString(item['kind']) ?? 'tool_call') as ApprovalKind,
+      status: (asString(item['status']) ?? 'pending') as ApprovalStatus,
+      tool_name: asString(item['tool_name']),
+      summary: asString(item['summary']),
+      task_id: asString(item['task_id']),
+      step_id: asString(item['step_id']),
+      requested_at: asString(item['requested_at']) ?? '',
+      expires_at: asString(item['expires_at']) ?? '',
+      decided_at: asString(item['decided_at']),
+      decided_by: asString(item['decided_by']),
+      comment: asString(item['comment']),
+      project_id: asString(item['project_id']) ?? '',
+      session_id: asString(item['session_id']) ?? '',
+      turn_id: asString(item['turn_id']) ?? '',
+      tool_call_id: asString(item['tool_call_id']),
+      arguments: (item['arguments'] ?? null) as Record<string, unknown> | string | null,
+    }))
+    .filter((item) => item.id !== '');
 }
 
 /** Ответ человека на вопрос: ответ уходит в API, движок продолжает ход (D8). */

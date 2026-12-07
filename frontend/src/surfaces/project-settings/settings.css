@@ -23,7 +23,7 @@
 }
 
 .ps-meta__row dt {
-  flex: 0 0 12rem;
+  flex: 0 0 var(--size-label-column-wide);
   color: var(--color-text-muted);
 }
 

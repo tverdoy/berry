@@ -6,7 +6,7 @@
 .board {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: minmax(15rem, 19rem);
+  grid-auto-columns: minmax(var(--size-board-column-min), var(--size-board-column-max));
   gap: var(--space-4);
   align-items: start;
   overflow-x: auto;

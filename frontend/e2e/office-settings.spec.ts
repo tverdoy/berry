@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { APIRequestContext } from '@playwright/test';
 
 import {
+  FAKE_PROVIDER_API_KEY,
   createApiContext,
   createProject,
   ensureOwnerSession,
@@ -111,6 +112,31 @@ test('настройки: режим тулза меняется, токен р�
     await expect(repositorySection).toContainText('Токен:');
     await expect(repositorySection).not.toContainText('e2e-secret-token');
     await expect(repositorySection.getByLabel('Токен', { exact: true })).toHaveValue('');
+  } finally {
+    await api.dispose();
+  }
+});
+
+test('настройки: ключ провайдера не показывается', async ({ page }) => {
+  const { api, workspaceId, csrf } = await setupWorkspace();
+  try {
+    const projectId = await createProject(api, csrf, workspaceId, uniqueName('Проект ключей'));
+    const seeded = await seedModelChain(api, csrf, workspaceId, {
+      providerName: uniqueName('Фиктивный провайдер'),
+      modelIds: ['fake-gpt'],
+    });
+
+    await signInOwner(page);
+    await page.goto(settingsUrl(workspaceId, projectId, 'models'));
+
+    const models = page.getByTestId('settings-models');
+    await expect(models.getByTestId('settings-providers-table')).toBeVisible();
+    const row = models.getByTestId(`settings-provider-${seeded.providerId}`);
+    await expect(row).toBeVisible();
+
+    // Значение ключа не приходит: в таблице только маска последних символов.
+    await expect(row).not.toContainText(FAKE_PROVIDER_API_KEY);
+    await expect(models).not.toContainText(FAKE_PROVIDER_API_KEY);
   } finally {
     await api.dispose();
   }

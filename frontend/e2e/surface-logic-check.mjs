@@ -22,7 +22,14 @@ import { clearTimeout, setTimeout } from 'node:timers';
 import { URL, fileURLToPath, pathToFileURL } from 'node:url';
 import { TextEncoder } from 'node:util';
 
+import { SURFACE_KEYS, SURFACE_KINDS } from '../src/api/types.ts';
 import { parseDiff } from '../src/surfaces/artifacts/diff.ts';
+import {
+    applyQueueEvent,
+    emptyQueues,
+    mergeApproval,
+    mergeQuestion,
+} from '../src/surfaces/human-queues/queue-events.ts';
 import { createSurfaceStreamClient } from '../src/surfaces/stream-client.ts';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -470,6 +477,319 @@ export async function runStreamChecks() {
 }
 
 /**
+ * Инварианты обновления очередей по событию потока.
+ *
+ * Проверяются состав, счётчики и адресное чтение: закрытая запись убирается из
+ * списка сразу, а новая требует данных, которых в потоке нет, поэтому событие
+ * возвращает адресное чтение. Счётчик всегда равен числу записей в списке.
+ *
+ * @param {object} queues очередь до события
+ * @param {object} event доменное событие журнала
+ * @param {object} expected ожидаемые счётчики и адресное чтение
+ * @returns {string[]} замечания
+ */
+export function checkQueueEvent(queues, event, expected) {
+    const problems = [];
+    const result = applyQueueEvent(queues, event);
+    const counts = result.queues.counts;
+
+    if (counts.questions !== expected.questions) {
+        problems.push('счётчик вопросов ' + counts.questions + ', ожидалось ' + expected.questions);
+    }
+    if (counts.approvals !== expected.approvals) {
+        problems.push(
+            'счётчик подтверждений ' + counts.approvals + ', ожидалось ' + expected.approvals,
+        );
+    }
+    for (const [kind, value] of Object.entries(expected.approvalsByKind ?? {})) {
+        const actual = counts.approvals_by_kind[kind] ?? 0;
+        if (actual !== value) {
+            problems.push(
+                'счётчик подтверждений вида ' + kind + ': ' + actual + ', ожидалось ' + value,
+            );
+        }
+    }
+    if (counts.questions !== result.queues.questions.length) {
+        problems.push('счётчик вопросов разошёлся со списком');
+    }
+    if (counts.approvals !== result.queues.approvals.length) {
+        problems.push('счётчик подтверждений разошёлся со списком');
+    }
+
+    const request = result.request ? result.request.kind : 'нет';
+    if (request !== (expected.request ?? 'нет')) {
+        problems.push('адресное чтение: ' + request + ', ожидалось ' + (expected.request ?? 'нет'));
+    }
+
+    return problems;
+}
+
+/**
+ * Инвариант ключей поверхностей: ассистент открывает ровно те поверхности,
+ * что есть в реестре (D11).
+ *
+ * @param {string[]} keys ключи реестра поверхностей
+ * @param {string[]} kinds поверхности, принимаемые разбором события потока
+ * @returns {string[]} замечания
+ */
+export function checkSurfaceKinds(keys, kinds) {
+    const problems = [];
+    if (kinds.length !== keys.length) {
+        problems.push(
+            'поверхностей в списке ассистента ' + kinds.length + ', а в реестре ' + keys.length,
+        );
+    }
+    for (const key of keys) {
+        if (!kinds.includes(key)) {
+            problems.push('поверхность ' + key + ' не открывается из ответа ассистента');
+        }
+    }
+    return problems;
+}
+
+/** Очередь workspace: один ожидающий вопрос и одно ожидающее подтверждение. */
+export const QUEUES_FIXTURE = {
+    questions: [
+        {
+            id: 'q-1',
+            task_id: 't-1',
+            project_id: 'p-1',
+            step_id: 's-1',
+            status: 'pending',
+            question: 'Какой вариант выбрать?',
+            context: null,
+            asked_at: '2026-01-01T10:00:00Z',
+            expires_at: '2026-01-01T12:00:00Z',
+        },
+    ],
+    approvals: [
+        {
+            id: 'a-1',
+            kind: 'tool_call',
+            status: 'pending',
+            tool_name: 'fs_write',
+            summary: null,
+            task_id: 't-1',
+            step_id: 's-1',
+            requested_at: '2026-01-01T10:00:00Z',
+            expires_at: '2026-01-01T12:00:00Z',
+            decided_at: null,
+            decided_by: null,
+            comment: null,
+            project_id: 'p-1',
+            session_id: 's-1',
+            turn_id: 'tu-1',
+            tool_call_id: null,
+            arguments: null,
+        },
+    ],
+    counts: { questions: 1, approvals: 1, approvals_by_kind: { tool_call: 1 } },
+};
+
+/**
+ * Проверка обновления очередей по событиям потока.
+ *
+ * @returns {string[]} замечания
+ */
+export function runQueueChecks() {
+    const problems = [];
+
+    const asked = {
+        seq: 2,
+        type: 'question.asked',
+        occurred_at: null,
+        payload: { entity_id: 'q-2', project_id: 'p-1', task_id: 't-1', status: 'pending' },
+    };
+
+    // Новый вопрос требует данных: поток их не несёт, поэтому нужно адресное чтение.
+    problems.push(
+        ...checkQueueEvent(QUEUES_FIXTURE, asked, {
+            questions: 1,
+            approvals: 1,
+            approvalsByKind: { tool_call: 1 },
+            request: 'questions',
+        }),
+    );
+
+    // Данные вопроса приходят адресно: список растёт, счётчик следует за списком.
+    const merged = mergeQuestion(QUEUES_FIXTURE, {
+        id: 'q-2',
+        task_id: 't-1',
+        project_id: 'p-1',
+        step_id: 's-1',
+        status: 'pending',
+        question: 'Нужен второй ответ',
+        context: null,
+        asked_at: '2026-01-01T10:05:00Z',
+        expires_at: '2026-01-01T12:05:00Z',
+    });
+    if (merged.questions.length !== 2) {
+        problems.push('после чтения данных вопросов в списке ' + merged.questions.length);
+    }
+    if (merged.counts.questions !== 2) {
+        problems.push('после чтения данных счётчик вопросов ' + merged.counts.questions);
+    }
+
+    // Повторное чтение тех же данных не меняет список.
+    const mergedTwice = mergeQuestion(merged, {
+        id: 'q-2',
+        task_id: 't-1',
+        project_id: 'p-1',
+        step_id: 's-1',
+        status: 'pending',
+        question: 'Нужен второй ответ',
+        context: null,
+        asked_at: '2026-01-01T10:05:00Z',
+        expires_at: '2026-01-01T12:05:00Z',
+    });
+    if (mergedTwice.questions.length !== 2) {
+        problems.push('повторное чтение данных продублировало вопрос');
+    }
+
+    // Известный вопрос не читается повторно.
+    problems.push(
+        ...checkQueueEvent(merged, asked, {
+            questions: 2,
+            approvals: 1,
+            request: 'нет',
+        }),
+    );
+
+    // Ответ человека убирает вопрос и уменьшает счётчик.
+    problems.push(
+        ...checkQueueEvent(
+            merged,
+            {
+                seq: 4,
+                type: 'question.answered',
+                occurred_at: null,
+                payload: { entity_id: 'q-1', status: 'answered' },
+            },
+            {
+                questions: 1,
+                approvals: 1,
+                approvalsByKind: { tool_call: 1 },
+                request: 'нет',
+            },
+        ),
+    );
+
+    // Запрос подтверждения требует адресного чтения.
+    problems.push(
+        ...checkQueueEvent(
+            QUEUES_FIXTURE,
+            {
+                seq: 5,
+                type: 'approval.requested',
+                occurred_at: null,
+                payload: {
+                    entity_id: 'a-2',
+                    kind: 'task_acceptance',
+                    task_id: 't-1',
+                    status: 'pending',
+                },
+            },
+            {
+                questions: 1,
+                approvals: 1,
+                approvalsByKind: { tool_call: 1 },
+                request: 'approvals',
+            },
+        ),
+    );
+
+    // Данные подтверждения добавляются в список, счётчик по видам пересчитывается.
+    const withApproval = mergeApproval(QUEUES_FIXTURE, {
+        id: 'a-2',
+        kind: 'task_acceptance',
+        status: 'pending',
+        tool_name: null,
+        summary: 'Результат готов к проверке',
+        task_id: 't-1',
+        step_id: 's-1',
+        requested_at: '2026-01-01T10:05:00Z',
+        expires_at: '2026-01-01T12:05:00Z',
+        decided_at: null,
+        decided_by: null,
+        comment: null,
+        project_id: 'p-1',
+        session_id: 's-1',
+        turn_id: 'tu-1',
+        tool_call_id: null,
+        arguments: null,
+    });
+    if (withApproval.approvals.length !== 2) {
+        problems.push(
+            'после чтения данных подтверждений в списке ' + withApproval.approvals.length,
+        );
+    }
+    if (withApproval.counts.approvals_by_kind['task_acceptance'] !== 1) {
+        problems.push('счётчик подтверждений вида task_acceptance не посчитан');
+    }
+
+    // Решение человека убирает подтверждение и уменьшает счётчик по видам.
+    problems.push(
+        ...checkQueueEvent(
+            QUEUES_FIXTURE,
+            {
+                seq: 6,
+                type: 'approval.approved',
+                occurred_at: null,
+                payload: { entity_id: 'a-1', kind: 'tool_call', status: 'approved' },
+            },
+            {
+                questions: 1,
+                approvals: 0,
+                approvalsByKind: { tool_call: 0 },
+                request: 'нет',
+            },
+        ),
+    );
+
+    // Уведомление о вопросе требует перечитывания очереди: проект в нём неизвестен.
+    problems.push(
+        ...checkQueueEvent(
+            QUEUES_FIXTURE,
+            {
+                seq: 3,
+                type: 'notification.created',
+                occurred_at: null,
+                payload: { entity_id: 'n-1', kind: 'question_asked', question_id: 'q-2' },
+            },
+            {
+                questions: 1,
+                approvals: 1,
+                request: 'full',
+            },
+        ),
+    );
+
+    // Пустая очередь: счётчики нулевые, событие ничего не ломает.
+    const empty = emptyQueues();
+    if (empty.counts.questions !== 0 || empty.counts.approvals !== 0) {
+        problems.push('пустая очередь: счётчики не нулевые');
+    }
+    problems.push(
+        ...checkQueueEvent(empty, asked, {
+            questions: 0,
+            approvals: 0,
+            request: 'questions',
+        }),
+    );
+
+    return problems;
+}
+
+/**
+ * Проверка ключей поверхностей: реестр и список ассистента совпадают.
+ *
+ * @returns {string[]} замечания
+ */
+export function runSurfaceKindChecks() {
+    return checkSurfaceKinds(SURFACE_KEYS, SURFACE_KINDS);
+}
+
+/**
  * Проверка разбора diff: виды строк, счётчики и содержимое как текст.
  *
  * @returns {string[]} замечания
@@ -576,6 +896,38 @@ export function runSelfTests() {
         problems.push('self-test: проверка разметки не заметила вставку как HTML');
     }
 
+    const wrongCount = checkQueueEvent(
+        QUEUES_FIXTURE,
+        {
+            seq: 2,
+            type: 'question.asked',
+            occurred_at: null,
+            payload: { entity_id: 'q-2', project_id: 'p-1' },
+        },
+        { questions: 99, approvals: 1 },
+    );
+    if (wrongCount.length === 0) {
+        problems.push('self-test: проверка очередей не заметила неверный счётчик');
+    }
+    if (
+        checkQueueEvent(
+            QUEUES_FIXTURE,
+            {
+                seq: 2,
+                type: 'question.asked',
+                occurred_at: null,
+                payload: { entity_id: 'q-2', project_id: 'p-1' },
+            },
+            { questions: 1, approvals: 1, request: 'questions' },
+        ).length !== 0
+    ) {
+        problems.push('self-test: проверка очередей не заметила верное обновление');
+    }
+
+    if (checkSurfaceKinds(SURFACE_KEYS, ['board']).length === 0) {
+        problems.push('self-test: проверка поверхностей не заметила неполный список');
+    }
+
     return problems;
 }
 
@@ -588,6 +940,8 @@ export async function runSurfaceLogicChecks() {
     const problems = [];
     problems.push(...(await runStreamChecks()));
     problems.push(...runDiffChecks());
+    problems.push(...runQueueChecks());
+    problems.push(...runSurfaceKindChecks());
     problems.push(...runSelfTests());
     return problems;
 }

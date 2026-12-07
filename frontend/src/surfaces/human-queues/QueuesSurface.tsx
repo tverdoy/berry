@@ -16,6 +16,7 @@ import { useSurfaceStream } from '../use-surface-stream';
 import { ApprovalQueueCard } from './ApprovalQueueCard';
 import { QuestionQueueCard } from './QuestionQueueCard';
 import { answerQueueQuestion, decideQueueApproval } from './api';
+import { QUEUE_EVENT_TYPES } from './queue-events';
 import { useQueues } from './use-queues';
 import './queues.css';
 
@@ -26,18 +27,6 @@ import './queues.css';
  * всего workspace. Действие человека уходит в API и подтверждается сервером, а
  * список и счётчики обновляются по потоку событий — без перезагрузки страницы.
  */
-
-/** События потока, меняющие состав очередей и счётчиков (D7). */
-const QUEUE_EVENT_TYPES = new Set([
-  'question.asked',
-  'question.answered',
-  'question.expired',
-  'approval.requested',
-  'approval.approved',
-  'approval.denied',
-  'approval.expired',
-  'notification.created',
-]);
 
 export function QueuesSurface() {
   const { workspaceId = '', projectId = '' } = useParams<{
@@ -68,7 +57,7 @@ export function QueuesSurface() {
   const handleEvent = useCallback(
     (event: SurfaceStreamEvent) => {
       if (QUEUE_EVENT_TYPES.has(event.type)) {
-        void queues.reload();
+        queues.applyEvent(event);
       }
     },
     [queues],
@@ -214,16 +203,22 @@ export function QueuesSurface() {
       ) : null}
 
       {queues.error ? (
-        <SurfaceError
-          title="Не удалось загрузить очереди"
-          message={queues.error}
-          onRetry={() => void queues.reload()}
-        />
+        <div data-testid="queues-error">
+          <SurfaceError
+            title="Не удалось загрузить очереди"
+            message={queues.error}
+            onRetry={() => void queues.reload()}
+          />
+        </div>
       ) : null}
 
       {queues.loading && !queues.queues ? <SurfaceLoading label="Загрузка очередей…" /> : null}
 
-      {activeReadable ? (
+      {queues.forbidden ? (
+        <SurfaceForbidden title="Нет доступа к очередям" permission="question.read">
+          Чтение очередей в этой роли недоступно.
+        </SurfaceForbidden>
+      ) : activeReadable ? (
         <Tabs
           items={tabs}
           activeId={activeQueue}

@@ -105,6 +105,20 @@
   --sidebar-width: 16rem;
   --surface-min-width: 32rem;
 
+  /* Размеры раскладки поверхностей: колонки, поля и прокрутка. */
+  --size-board-column-min: 15rem;
+  --size-board-column-max: 19rem;
+  --size-card-grid-min: 9rem;
+  --size-grid-min: 14rem;
+  --size-grid-min-wide: 18rem;
+  --size-label-column: 10rem;
+  --size-label-column-wide: 12rem;
+  --size-field-basis: 12rem;
+  --size-field-min: 11rem;
+  --size-badge: 1.5rem;
+  --size-scroll-box: 16rem;
+  --size-scroll-box-tall: 20rem;
+
   /* Растровые примитивы: шаг узора и толщина линии. */
   --pattern-dot-size: 4px;
   --pattern-dot-radius: 1px;

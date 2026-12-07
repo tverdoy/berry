@@ -6,6 +6,7 @@ import type {
   ToolCallStatus,
   ToolKind,
 } from '../api/types';
+import { SURFACE_KINDS } from '../api/types';
 
 /**
  * Разбор payload событий потока сессии (D11).
@@ -108,8 +109,6 @@ const QUESTION_STATUSES: readonly QuestionStatus[] = [
   'expired',
   'cancelled',
 ];
-
-const SURFACE_KINDS: readonly SurfaceKind[] = ['board', 'task', 'tools'];
 
 const SUBAGENT_STATUSES: readonly SubagentStatus[] = [
   'started',

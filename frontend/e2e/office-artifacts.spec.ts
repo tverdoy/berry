@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { APIRequestContext } from '@playwright/test';
+import type { APIRequestContext, Page } from '@playwright/test';
 
 import {
   createApiContext,
@@ -109,6 +109,75 @@ async function waitForArtifact(
   }
   throw new Error(`Артефакт «${title}» не появился`);
 }
+
+/** Маркер на окне: переживает переходы внутри приложения и исчезает при перезагрузке. */
+async function markWindow(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    (globalThis as unknown as { __berryE2eMarker?: string }).__berryE2eMarker = 'kept';
+  });
+}
+
+/** Живой ли маркер: страница не перезагружалась. */
+async function markerKept(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    return (globalThis as unknown as { __berryE2eMarker?: string }).__berryE2eMarker === 'kept';
+  });
+}
+
+test('артефакт: deep-link из ответа ассистента открывает артефакт', async ({ page }) => {
+  const { api, workspaceId, csrf } = await setupWorkspace();
+  try {
+    const projectId = await createProject(api, csrf, workspaceId, uniqueName('Проект ссылки'));
+    const taskId = await createTask(api, csrf, projectId, uniqueName('Задача ссылки'));
+    await seedModelChain(api, csrf, workspaceId, {
+      providerName: uniqueName('Фиктивный провайдер'),
+      modelIds: ['fake-gpt'],
+      supportsTools: true,
+    });
+    const sessionId = await startStep(api, csrf, taskId, 'analyst');
+
+    const title = uniqueName('Спецификация по ссылке');
+    await sendScenario(api, csrf, workspaceId, projectId, sessionId, [
+      { name: 'artifact_create', arguments: { kind: 'spec', title, content: 'Пункт 1' } },
+    ]);
+    const artifactId = await waitForArtifact(api, taskId, title);
+
+    await signInOwner(page);
+    await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/board`);
+
+    // Ассистент открывает артефакт: в переписке появляется ссылка на поверхность.
+    const assistant = page.getByTestId('office-assistant');
+    await assistant.getByTestId('composer-input').fill(
+      toolScenario([
+        {
+          name: 'open_surface',
+          arguments: {
+            surface: 'artifact',
+            params: { task_id: taskId, artifact_id: artifactId },
+          },
+        },
+      ]),
+    );
+    await assistant.getByTestId('composer-send').click();
+
+    const link = assistant.getByTestId('surface-link');
+    await expect(link).toBeVisible();
+    await expect(link).toHaveAttribute('data-surface', 'artifact');
+
+    // Переход выполняется роутером: страница не перезагружается.
+    await markWindow(page);
+    await link.getByTestId('surface-link-anchor').click();
+    await expect(page.getByTestId('artifact-surface')).toBeVisible();
+    await expect(page).toHaveURL(
+      new RegExp(
+        `/workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}/artifacts/${artifactId}$`,
+      ),
+    );
+    expect(await markerKept(page)).toBe(true);
+  } finally {
+    await api.dispose();
+  }
+});
 
 test('артефакт: спецификация открывается по deep-link и показывается текстом', async ({ page }) => {
   const { api, workspaceId, csrf } = await setupWorkspace();

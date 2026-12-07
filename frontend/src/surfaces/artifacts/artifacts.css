@@ -67,7 +67,7 @@
 }
 
 .af-meta__row dt {
-  flex: 0 0 10rem;
+  flex: 0 0 var(--size-label-column);
   color: var(--color-text-muted);
 }
 

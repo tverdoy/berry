@@ -942,10 +942,15 @@ export interface PullRequestMetadata {
   base_branch: string | null;
 }
 
-/** Поверхности проекта: доска, задача и тулзы (D14). */
-export type SurfaceKind = 'board' | 'task' | 'tools';
+/**
+ * Поверхности, которые ассистент открывает из ответа (D11, D14).
+ *
+ * Это ключи реестра поверхностей: адрес приходит из события `surface_open`,
+ * поэтому список совпадает с реестром и расширяется вместе с ним.
+ */
+export type SurfaceKind = SurfaceKey;
 
-export const SURFACE_KINDS: readonly SurfaceKind[] = ['board', 'task', 'tools'] as const;
+export const SURFACE_KINDS: readonly SurfaceKind[] = SURFACE_KEYS;
 
 /** Данные события потока surface_open: поверхность проекта и её адрес (D14). */
 export interface SurfaceOpenData {

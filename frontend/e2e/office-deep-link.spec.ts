@@ -106,6 +106,48 @@ test('deep-link из ответа ассистента открывает пов
   }
 });
 
+test('deep-link из ответа ассистента открывает очередь в правой панели', async ({ page }) => {
+  const { api, workspaceId, csrf } = await setupWorkspace();
+  try {
+    const projectId = await createProject(
+      api,
+      csrf,
+      workspaceId,
+      uniqueName('Проект очереди ссылки'),
+    );
+    await seedModelChain(api, csrf, workspaceId, {
+      providerName: uniqueName('Фиктивный провайдер'),
+      modelIds: ['fake-gpt'],
+      supportsTools: true,
+    });
+
+    await signInOwner(page);
+    await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/board`);
+
+    // Ассистент открывает очередь вопросов: в переписке появляется ссылка.
+    const assistant = page.getByTestId('office-assistant');
+    await assistant
+      .getByTestId('composer-input')
+      .fill(toolScenario([{ name: 'open_surface', arguments: { surface: 'questions' } }]));
+    await assistant.getByTestId('composer-send').click();
+
+    const link = assistant.getByTestId('surface-link');
+    await expect(link).toBeVisible();
+    await expect(link).toHaveAttribute('data-surface', 'questions');
+
+    // Переход выполняется роутером: очередь открывается в правой панели,
+    // левая панель ассистента не меняется, страница не перезагружается.
+    await markWindow(page);
+    await link.getByTestId('surface-link-anchor').click();
+    await expect(page.getByTestId('queues-surface')).toBeVisible();
+    await expect(page.getByTestId('office-assistant')).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`/queues/questions$`));
+    expect(await markerKept(page)).toBe(true);
+  } finally {
+    await api.dispose();
+  }
+});
+
 test('deep-link поверхности workspace открывает очередь в правой панели', async ({ page }) => {
   const { api, workspaceId, csrf } = await setupWorkspace();
   try {

@@ -39,7 +39,6 @@ export const DESIGN_DIR: string;
 export const SURFACES_DIR: string;
 export const TOKENS_REL: string;
 export const PATTERNS_REL: string;
-export const KNOWN_SIZE_DEBT: Record<string, string[]>;
 
 export function findColorViolations(file: string, text: string): Violation[];
 export function findSizeViolations(file: string, text: string): Violation[];

@@ -42,22 +42,6 @@ const RASTER_EXTENSIONS = new Set([
     '.ico',
 ]);
 
-/**
- * Известный долг по размерам в слоях, которые ведёт другой исполнитель.
- *
- * Пока строка с таким литералом есть в файле, нарушение считается
- * предупреждением: список уменьшается по мере перевода поверхностей
- * на токены, а новые нарушения в этих файлах уже считаются ошибкой.
- */
-export const KNOWN_SIZE_DEBT = {
-    'src/surfaces/artifacts/artifacts.css': ['10rem'],
-    'src/surfaces/board/board.css': ['15rem', '19rem'],
-    'src/surfaces/model-providers/model-providers.css': ['14rem', '18rem', '1.5rem'],
-    'src/surfaces/project-settings/settings.css': ['12rem'],
-    'src/surfaces/project-tools/project-tools.css': ['11rem', '12rem', '14rem'],
-    'src/surfaces/task/task.css': ['9rem', '16rem', '20rem'],
-};
-
 /** Имена цветов CSS: прямой цвет в значении — нарушение. */
 const NAMED_COLORS = new Set(
     (
@@ -518,12 +502,55 @@ export function checkPalette(tokensText) {
 }
 
 /**
+ * Самопроверка детекторов: подставленный цвет, размер и градиент обязаны находиться,
+ * а чистый образец на токенах — нет. Без неё проверка могла бы молчать вечно (D13).
+ *
+ * @returns {Violation[]} замечания к самой проверке
+ */
+export function selfTestDetectors() {
+    const problems = [];
+    const sample = 'src/surfaces/sample/self-test.css';
+    const problem = (snippet, message) => ({
+        file: sample,
+        line: 1,
+        kind: 'self-test',
+        snippet,
+        message,
+    });
+
+    const plantedColor = '.card {\n  color: #ff0000;\n  background: rgb(1, 2, 3);\n}\n';
+    if (findColorViolations(sample, plantedColor).length === 0) {
+        problems.push(problem('#ff0000', 'self-test: проверка не нашла подставленный цвет'));
+    }
+    const plantedSize = '.card {\n  width: 12rem;\n}\n';
+    if (findSizeViolations(sample, plantedSize).length === 0) {
+        problems.push(problem('12rem', 'self-test: проверка не нашла подставленный размер'));
+    }
+    const plantedGradient = '.card {\n  background: linear-gradient(#000, #fff);\n}\n';
+    if (findGradientViolations(sample, plantedGradient).length === 0) {
+        problems.push(problem('linear-gradient', 'self-test: проверка не нашла градиент'));
+    }
+
+    const clean = '.card {\n  color: var(--color-text);\n  width: var(--size-card);\n}\n';
+    const cleanFound =
+        findColorViolations(sample, clean).length +
+        findSizeViolations(sample, clean).length +
+        findGradientViolations(sample, clean).length;
+    if (cleanFound > 0) {
+        problems.push(
+            problem('var(--color-text)', 'self-test: проверка нашла нарушения в чистом образце'),
+        );
+    }
+    return problems;
+}
+
+/**
  * Полная проверка исходников: цвета, размеры, градиенты, палитра, растровые файлы.
  *
  * @returns {{ errors: Violation[], warnings: Violation[], palette: object }}
  */
 export function runDesignChecks() {
-    const errors = [];
+    const errors = [...selfTestDetectors()];
     const warnings = [];
 
     const files = listSourceFiles(SRC_DIR);
@@ -542,22 +569,13 @@ export function runDesignChecks() {
             }
         }
 
+        // Размеры задаются только токенами: дизайн-система и поверхности — ошибка,
+        // остальные слои (оболочка, ассистент, вход) — пока предупреждение.
         for (const violation of findSizeViolations(rel, text)) {
             if (isTokens) {
                 continue;
             }
-            if (isDesign) {
-                errors.push(violation);
-                continue;
-            }
-            const debt = KNOWN_SIZE_DEBT[rel] ?? [];
-            const literal = violation.snippet.match(LENGTH_PATTERN);
-            const value = literal ? literal[0] : violation.snippet;
-            if (isSurface && debt.includes(value)) {
-                warnings.push(violation);
-                continue;
-            }
-            if (isSurface) {
+            if (isDesign || isSurface) {
                 errors.push(violation);
                 continue;
             }

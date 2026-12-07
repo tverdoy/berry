@@ -217,6 +217,85 @@ test('очередь подтверждений: решение из очере�
   }
 });
 
+test('очередь: новый вопрос появляется без перезагрузки страницы', async ({ page }) => {
+  const { api, workspaceId, csrf } = await setupWorkspace();
+  try {
+    const projectId = await createProject(api, csrf, workspaceId, uniqueName('Проект события'));
+    const taskId = await createTask(api, csrf, projectId, uniqueName('Задача события'));
+    await seedModelChain(api, csrf, workspaceId, {
+      providerName: uniqueName('Фиктивный провайдер'),
+      modelIds: ['fake-gpt'],
+      supportsTools: true,
+    });
+    const sessionId = await startStep(api, csrf, taskId, 'analyst');
+
+    await signInOwner(page);
+    await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/queues/questions`);
+
+    const surface = page.getByTestId('queues-surface');
+    await expect(surface).toBeVisible();
+
+    // Роль задаёт вопрос человеку: событие потока меняет очередь и счётчик.
+    await markWindow(page);
+    await sendScenario(api, csrf, workspaceId, projectId, sessionId, [
+      { name: 'ask_human', arguments: { question: 'Вопрос из потока событий' } },
+    ]);
+
+    await expect(
+      surface.locator('[data-testid="queue-question-text"]', {
+        hasText: 'Вопрос из потока событий',
+      }),
+    ).toBeVisible({ timeout: 30_000 });
+    expect(await markerKept(page)).toBe(true);
+
+    // Счётчик вопросов совпадает с числом карточек: он обновлён по событию.
+    const badge = await surface.getByTestId('queue-questions-count').textContent();
+    const counted = Number(/вопросов:\s*(\d+)/.exec(badge ?? '')?.[1] ?? '-1');
+    expect(counted).toBe(await surface.getByTestId('queue-question').count());
+  } finally {
+    await api.dispose();
+  }
+});
+
+test('очередь: нет прав и ошибка запроса показываются состоянием поверхности', async ({ page }) => {
+  const { api, workspaceId, csrf } = await setupWorkspace();
+  try {
+    const projectId = await createProject(api, csrf, workspaceId, uniqueName('Проект доступа'));
+
+    // Ответ очереди подменяется: без права — состояние «нет прав», с ошибкой — повтор.
+    let status = 403;
+    await page.route(/\/api\/workspaces\/[^/]+\/queues/, async (route) => {
+      await route.fulfill({
+        status,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error: {
+            code: status === 403 ? 'permission_denied' : 'internal_error',
+            message: 'Очередь недоступна',
+          },
+        }),
+      });
+    });
+
+    await signInOwner(page);
+    await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/queues/questions`);
+
+    const surface = page.getByTestId('queues-surface');
+    await expect(surface.getByTestId('surface-forbidden')).toBeVisible();
+    await expect(surface.getByTestId('surface-forbidden-permission')).toContainText(
+      'question.read',
+    );
+
+    // Ошибка запроса показывается с возможностью повторить запрос.
+    status = 500;
+    await surface.getByTestId('queue-reload').click();
+    await expect(surface.getByTestId('queues-error')).toBeVisible();
+    await expect(surface.getByTestId('queues-error').getByTestId('surface-retry')).toBeVisible();
+  } finally {
+    await api.dispose();
+  }
+});
+
 test('очередь: переход к задаче открывает поверхность задачи', async ({ page }) => {
   const { api, workspaceId, csrf } = await setupWorkspace();
   try {
