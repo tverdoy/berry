@@ -68,6 +68,11 @@ ALLOWED_PAYLOAD_FIELDS = frozenset(
         "tool_name",
         "question_id",
         "approval_id",
+        # Подтверждение смены версии плана движка workflow: идентификаторы прогона и версии.
+        "run_id",
+        "plan_version_id",
+        # Уведомление о предложении улучшения: идентификатор IMP.
+        "imp_id",
         "kind",
         "status",
         "previous_status",
