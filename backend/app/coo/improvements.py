@@ -38,8 +38,13 @@ from app.coo.metrics import MetricSeries, read_series
 from app.coo.models import CooAnalysis, CooFinding, Improvement
 from app.core.config import get_settings
 from app.core.errors import AppError, ConflictError, ValidationError
+from app.core.logging import get_logger
 from app.events.publisher import publish
 from app.observability.metrics import record_coo_improvement
+from app.office.contracts import NOTIFICATION_IMP_PROPOSED
+from app.office.notifications import create_notifications, get_recipient_resolver
+
+log = get_logger(__name__)
 
 # Код ошибки аргументов вызова: модель получает его в результате тулза (D13).
 ERROR_INVALID_ARGUMENTS = "invalid_arguments"
@@ -514,5 +519,42 @@ async def create_improvement(
         idempotency_key=f"imp:{improvement.id}:created",
         workspace_id=workspace_id,
     )
+    await _notify_proposed(
+        session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        imp_id=improvement.id,
+    )
     record_coo_improvement(status=improvement.status)
     return improvement
+
+
+async def _notify_proposed(
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    imp_id: uuid.UUID,
+) -> None:
+    """Уведомление о предложении: участники проекта с правом `imp.triage` (D17).
+
+    Получателей выбирает резолвер офисного слоя по праву на решение. Резолвер
+    регистрируется в точке композиции: без него уведомление не создаётся, а
+    предложение остаётся на рассмотрении.
+    """
+
+    if get_recipient_resolver() is None:
+        log.warning(
+            "coo.notification_resolver_missing",
+            kind=NOTIFICATION_IMP_PROPOSED,
+            imp_id=str(imp_id),
+            workspace_id=str(workspace_id),
+        )
+        return
+    await create_notifications(
+        session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        kind=NOTIFICATION_IMP_PROPOSED,
+        imp_id=imp_id,
+    )
