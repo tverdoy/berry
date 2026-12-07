@@ -1,0 +1,74 @@
+/*
+ * Растровые примитивы berry: точечный и пиксельный узоры (D12).
+ *
+ * Примитивы заданы стилями: растровых файлов в дизайн-системе нет.
+ * Узор собран из фигур с жёсткими краями (точки, квадраты, линии), поэтому
+ * заливка остаётся плоской, а плавных переходов цвета в узорах нет.
+ * Градиентные функции здесь — способ нарисовать сетку, а не оформление:
+ * проверка запрета градиентов допускает их только в этом файле.
+ *
+ * Применение:
+ *  - `bd-pattern--dots` — пустые состояния и фон графа;
+ *  - `bd-pattern--pixels` — метки статусов;
+ *  - `bd-pattern--grid` — фон графа;
+ *  - `bd-pattern--stripes` — заголовки разделов.
+ */
+
+.bd-pattern {
+  background-repeat: repeat;
+  background-position: 0 0;
+}
+
+/* Точечный узор: регулярная сетка точек. */
+.bd-pattern--dots {
+  background-image: radial-gradient(
+    circle at var(--pattern-dot-radius) var(--pattern-dot-radius),
+    var(--color-pattern-dot) var(--pattern-dot-radius),
+    transparent var(--pattern-dot-radius)
+  );
+  background-size: var(--pattern-dot-size) var(--pattern-dot-size);
+}
+
+/* Пиксельный узор: шахматка из квадратов. */
+.bd-pattern--pixels {
+  background-image:
+    linear-gradient(90deg, var(--color-pattern-pixel) 50%, transparent 50%),
+    linear-gradient(0deg, var(--color-pattern-pixel) 50%, transparent 50%);
+  background-position:
+    0 0,
+    var(--pattern-pixel-half) var(--pattern-pixel-half);
+  background-size: var(--pattern-pixel-size) var(--pattern-pixel-size);
+}
+
+/* Сетка: фон графа. */
+.bd-pattern--grid {
+  background-image:
+    linear-gradient(
+      var(--color-pattern-grid) var(--pattern-line-width),
+      transparent var(--pattern-line-width)
+    ),
+    linear-gradient(
+      90deg,
+      var(--color-pattern-grid) var(--pattern-line-width),
+      transparent var(--pattern-line-width)
+    );
+  background-size: var(--pattern-grid-size) var(--pattern-grid-size);
+}
+
+/* Штриховка: заголовки разделов. */
+.bd-pattern--stripes {
+  background-image: repeating-linear-gradient(
+    45deg,
+    var(--color-pattern-dot) 0 var(--pattern-stripe-width),
+    transparent var(--pattern-stripe-width) var(--pattern-stripe-gap)
+  );
+}
+
+/* Штриховка чернилами: метки статусов. */
+.bd-pattern--ink-stripes {
+  background-image: repeating-linear-gradient(
+    45deg,
+    var(--color-text) 0 var(--pattern-stripe-width),
+    transparent var(--pattern-stripe-width) var(--pattern-stripe-gap)
+  );
+}

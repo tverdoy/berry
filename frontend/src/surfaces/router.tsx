@@ -1,39 +1,52 @@
-import { Link, Navigate, Route, Routes, useParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useParams } from 'react-router-dom';
 
 import { Alert } from '../design/components';
 import { BoardSurface } from './board/BoardSurface';
 import { ProjectToolsPage } from './project-tools/ProjectToolsPage';
-import { TaskSurface } from './task/TaskSurface';
+import { matchSurfacePath } from './registry';
+import { SurfaceEmpty } from './surface-state';
 
 /**
- * Роутер поверхностей проекта (D14).
+ * Роутер поверхностей проекта (D11, D14).
  *
- * Поверхность выбирается по сегменту адреса после идентификатора проекта:
- * `board` — доска, `tasks/:taskId` — задача, `tools` — настройки тулзов.
- * Корневой маршрут проекта и маршрут ассистента открывают доску, неизвестная
- * поверхность — понятное состояние вместо падения.
+ * Поверхность выбирается по реестру: путь внутри оболочки сравнивается с шаблонами
+ * реестра, а неизвестная поверхность открывает доску. Поверхности уровня workspace
+ * (очереди) рендерятся здесь же, в правой панели: левая панель ассистента не меняется.
  */
 export function SurfaceRouter() {
-  return (
-    <Routes>
-      <Route index element={<BoardRedirect />} />
-      <Route path="assistant" element={<BoardRedirect />} />
-      <Route path="board" element={<BoardSurface />} />
-      <Route path="tasks/:taskId" element={<TaskSurface />} />
-      <Route path="tools" element={<ProjectToolsPage />} />
-      <Route path="*" element={<UnknownSurface />} />
-    </Routes>
-  );
-}
-
-/** Переход на поверхность доски: корень проекта и маршрут ассистента. */
-function BoardRedirect() {
   const { workspaceId = '', projectId = '' } = useParams<{
     workspaceId: string;
     projectId: string;
   }>();
+  const location = useLocation();
 
-  return <Navigate to={`/workspaces/${workspaceId}/projects/${projectId}/board`} replace />;
+  const basePath = `/workspaces/${workspaceId}/projects/${projectId}`;
+  const shellPath = location.pathname.startsWith(basePath)
+    ? location.pathname.slice(basePath.length)
+    : location.pathname;
+
+  // Корень проекта и маршрут ассистента открывают доску.
+  if (shellPath === '' || shellPath === '/assistant') {
+    return <Navigate to={`${basePath}/board`} replace />;
+  }
+
+  // Старый адрес настроек тулзов: экран Phase 3 остаётся доступным по своим маршрутам,
+  // а разделы тулзов, репозитория и MCP живут в общей поверхности настроек.
+  if (shellPath === '/tools') {
+    return <ProjectToolsPage />;
+  }
+
+  const match = matchSurfacePath(shellPath);
+  if (!match) {
+    return <UnknownSurface basePath={basePath} />;
+  }
+
+  const Component = match.definition.component;
+  if (!Component) {
+    return <UnavailableSurface title={match.definition.title} />;
+  }
+
+  return <Component key={shellPath} />;
 }
 
 /**
@@ -42,12 +55,7 @@ function BoardRedirect() {
  * Спека `office-shell` требует для неизвестной поверхности доску, поэтому
  * состояние сообщает о ненайденной поверхности и показывает доску.
  */
-function UnknownSurface() {
-  const { workspaceId = '', projectId = '' } = useParams<{
-    workspaceId: string;
-    projectId: string;
-  }>();
-
+function UnknownSurface({ basePath }: { basePath: string }) {
   return (
     <>
       <div className="page" data-testid="unknown-surface">
@@ -55,15 +63,23 @@ function UnknownSurface() {
           Такой поверхности у проекта нет. Открыта доска.
         </Alert>
         <div className="bd-row">
-          <Link
-            className="bd-button bd-button--primary"
-            to={`/workspaces/${workspaceId}/projects/${projectId}/board`}
-          >
+          <Link className="bd-button bd-button--primary" to={`${basePath}/board`}>
             Открыть доску
           </Link>
         </div>
       </div>
       <BoardSurface />
     </>
+  );
+}
+
+/** Поверхность описана в реестре, но её экран ещё не реализован. */
+function UnavailableSurface({ title }: { title: string }) {
+  return (
+    <div className="page" data-testid="surface-unavailable">
+      <SurfaceEmpty title={title + ' пока недоступна'}>
+        Поверхность описана в реестре, но её экран ещё не реализован.
+      </SurfaceEmpty>
+    </div>
   );
 }

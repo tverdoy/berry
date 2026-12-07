@@ -1,0 +1,69 @@
+/*
+ * Очереди человека: вкладки, записи и счётчики.
+ * Все значения — CSS-переменные из tokens.css.
+ */
+
+.hq-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.hq-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.hq-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  background: var(--color-surface);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.hq-item__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.hq-item__deadline {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.hq-item__text {
+  font-size: var(--font-size-sm);
+  white-space: pre-wrap;
+}
+
+.hq-item__context {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  white-space: pre-wrap;
+}
+
+.hq-item__status {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.hq-item__link {
+  align-self: flex-start;
+  font-size: var(--font-size-sm);
+}
+
+.hq-item__answer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: var(--border-width) solid var(--color-border);
+}

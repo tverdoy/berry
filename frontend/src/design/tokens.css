@@ -1,34 +1,62 @@
 /*
- * Дизайн-токены berry. Все компоненты и поверхности используют только эти переменные,
- * чтобы тему и плотность интерфейса можно было менять в одном месте.
+ * Дизайн-токены berry: палитра 1-bit (D12).
+ *
+ * Правила палитры:
+ *  - монохромная база: поверхность, граница, текст, приглушённый текст;
+ *  - ровно один акцент (`--color-accent`) и его производные;
+ *  - границы — сплошные толщиной 1px;
+ *  - тени — плоские: смещение без размытия;
+ *  - градиенты оформления запрещены: растровые примитивы из patterns.css
+ *    собираются из жёстких геометрических фигур, а не из плавных переходов;
+ *  - тёмная тема — инверсия той же палитры: набор токенов тот же,
+ *    значения перевёрнуты по светлоте (255 - значение светлой темы);
+ *    исключение — чернила тени: в тёмной теме тень остаётся глухой серой,
+ *    иначе плоская тень на чёрном фоне не читается.
+ *
+ * Токены — единственный источник цвета и размеров (D13): компоненты и
+ * поверхности берут отсюда цвет, отступы, типографику и радиус.
  */
 
 :root {
   color-scheme: light dark;
 
-  /* Палитра: нейтральная база + один акцент. */
-  --color-bg: #fbfbfa;
+  /* Монохромная база: серые ступени и чернильный текст. */
+  --color-bg: #f2f2f2;
   --color-surface: #ffffff;
   --color-surface-raised: #ffffff;
-  --color-surface-sunken: #f3f3f1;
-  --color-border: #e4e4e0;
-  --color-border-strong: #cfcfc9;
-  --color-text: #17171a;
-  --color-text-muted: #6b6b73;
-  --color-text-subtle: #9a9aa3;
-  --color-accent: #3d5afe;
-  --color-accent-hover: #2f49d8;
-  --color-accent-soft: #eef1ff;
-  --color-success: #17795e;
-  --color-success-soft: #e6f5ef;
-  --color-warning: #a8620a;
-  --color-warning-soft: #fdf3e3;
-  --color-danger: #c0362c;
-  --color-danger-hover: #a52d25;
-  --color-danger-soft: #fdeceb;
+  --color-surface-sunken: #f2f2f2;
+  --color-border: #d4d4d4;
+  --color-border-strong: #111111;
+  --color-text: #111111;
+  --color-text-muted: #555555;
+  --color-text-subtle: #656565;
+
+  /* Единственный акцент палитры. */
+  --color-accent: #1f4bda;
+  --color-accent-hover: #16389f;
+  --color-accent-soft: #e6ecfd;
   --color-on-accent: #ffffff;
+  --color-focus: #1f4bda;
+
+  /*
+   * Состояния: монохромная шкала. Смысл состояния несёт текст, форма и узор,
+   * а не цвет (требование доступности), поэтому отдельных цветов у состояний нет.
+   */
+  --color-success: #111111;
+  --color-success-soft: #e6e6e6;
+  --color-warning: #555555;
+  --color-warning-soft: #e6e6e6;
+  --color-danger: #111111;
+  --color-danger-hover: #000000;
+  --color-danger-soft: #e6e6e6;
   --color-on-danger: #ffffff;
-  --color-focus: #3d5afe;
+
+  /* Растровые примитивы: чернила узоров. */
+  --color-pattern-dot: #d4d4d4;
+  --color-pattern-pixel: #111111;
+  --color-pattern-grid: #e6e6e6;
+  /* Плоская тень: смещение без размытия. */
+  --color-shadow: #111111;
 
   /* Типографика. */
   --font-sans: 'Inter', 'SF Pro Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
@@ -44,6 +72,7 @@
   --font-weight-regular: 400;
   --font-weight-medium: 500;
   --font-weight-semibold: 600;
+  --letter-spacing-wide: 0.04em;
 
   /* Шкала отступов (4px). */
   --space-1: 0.25rem;
@@ -54,26 +83,42 @@
   --space-6: 2rem;
   --space-8: 3rem;
 
-  /* Геометрия. */
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 16px;
+  /* Геометрия: плоские углы, сплошные границы 1px. */
+  --radius-sm: 2px;
+  --radius-md: 4px;
+  --radius-lg: 4px;
   --radius-pill: 999px;
   --border-width: 1px;
-  --border-width-accent: 3px;
+  --border-width-accent: 1px;
   --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+  --visually-hidden-size: 1px;
+  --visually-hidden-offset: -1px;
 
-  /* Тени: плоские по умолчанию, глубина только у всплывающих слоёв. */
-  --shadow-sm: 0 1px 2px rgb(16 16 20 / 6%);
-  --shadow-md: 0 8px 24px rgb(16 16 20 / 10%);
-  --shadow-lg: 0 24px 64px rgb(16 16 20 / 18%);
-
-  /* Плотность и размеры. */
+  /* Размеры элементов. */
   --control-height: 2.5rem;
   --control-padding-x: 0.875rem;
+  --size-spinner: 0.75rem;
+  --size-spinner-border: 2px;
+  --size-status-mark: 0.5rem;
   --content-max-width: 72rem;
   --sidebar-width: 16rem;
   --surface-min-width: 32rem;
+
+  /* Растровые примитивы: шаг узора и толщина линии. */
+  --pattern-dot-size: 4px;
+  --pattern-dot-radius: 1px;
+  --pattern-pixel-size: 4px;
+  --pattern-pixel-half: 2px;
+  --pattern-grid-size: 16px;
+  --pattern-line-width: 1px;
+  --pattern-stripe-width: 2px;
+  --pattern-stripe-gap: 4px;
+
+  /* Тени: плоские, без размытия. */
+  --shadow-sm: 2px 2px 0 0 var(--color-shadow);
+  --shadow-md: 4px 4px 0 0 var(--color-shadow);
+  --shadow-lg: 8px 8px 0 0 var(--color-shadow);
 
   /* Движение. */
   --duration-fast: 120ms;
@@ -81,32 +126,38 @@
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
 }
 
+/*
+ * Тёмная тема — инверсия той же палитры: набор токенов тот же,
+ * значения перевёрнуты по светлоте.
+ */
 @media (prefers-color-scheme: dark) {
   :root {
-    --color-bg: #101013;
-    --color-surface: #17171b;
-    --color-surface-raised: #1e1e23;
-    --color-surface-sunken: #0c0c0e;
-    --color-border: #2a2a30;
-    --color-border-strong: #3a3a42;
-    --color-text: #f2f2f4;
-    --color-text-muted: #a1a1ab;
-    --color-text-subtle: #6f6f7a;
-    --color-accent: #7c8cff;
-    --color-accent-hover: #98a5ff;
-    --color-accent-soft: #1c2142;
-    --color-success: #4cc39d;
-    --color-success-soft: #10261f;
-    --color-warning: #e0a458;
-    --color-warning-soft: #2b2113;
-    --color-danger: #f0706a;
-    --color-danger-hover: #db5b55;
-    --color-danger-soft: #2e1615;
-    --color-on-accent: #101013;
-    --color-on-danger: #101013;
-    --color-focus: #7c8cff;
-    --shadow-sm: 0 1px 2px rgb(0 0 0 / 40%);
-    --shadow-md: 0 8px 24px rgb(0 0 0 / 50%);
-    --shadow-lg: 0 24px 64px rgb(0 0 0 / 60%);
+    --color-bg: #0d0d0d;
+    --color-surface: #000000;
+    --color-surface-raised: #000000;
+    --color-surface-sunken: #0d0d0d;
+    --color-border: #2b2b2b;
+    --color-border-strong: #eeeeee;
+    --color-text: #eeeeee;
+    --color-text-muted: #aaaaaa;
+    --color-text-subtle: #9a9a9a;
+    --color-accent: #93a9ff;
+    --color-accent-hover: #b0c0ff;
+    --color-accent-soft: #16203c;
+    --color-on-accent: #000000;
+    --color-focus: #93a9ff;
+    --color-success: #eeeeee;
+    --color-success-soft: #191919;
+    --color-warning: #aaaaaa;
+    --color-warning-soft: #191919;
+    --color-danger: #eeeeee;
+    --color-danger-hover: #ffffff;
+    --color-danger-soft: #191919;
+    --color-on-danger: #000000;
+    --color-pattern-dot: #2b2b2b;
+    --color-pattern-pixel: #eeeeee;
+    --color-pattern-grid: #191919;
+    /* Глухая серая тень: читается на чёрном фоне и не выглядит белой подсветкой. */
+    --color-shadow: #4a4a4a;
   }
 }

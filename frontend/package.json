@@ -11,7 +11,8 @@
     "lint": "eslint .",
     "format": "prettier --check .",
     "format:write": "prettier --write .",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "check:design": "node e2e/design-system-check.mjs"
   },
   "dependencies": {
     "react": "^19.0.0",
