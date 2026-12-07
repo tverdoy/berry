@@ -121,6 +121,24 @@ def start_span(
         yield span
 
 
+# Спан попытки ноды движка workflow: в атрибутах только тип, ключ ноды и номер попытки,
+# содержимое плана, payload и промпт в спаны не попадают (D14).
+WORKFLOW_NODE_SPAN = "workflow.node"
+
+
+@contextmanager
+def start_workflow_node_span(*, node_type: str, node_key: str, attempt: int) -> Iterator[Span]:
+    with start_span(
+        WORKFLOW_NODE_SPAN,
+        attributes={
+            "workflow.node_type": node_type,
+            "workflow.node_key": node_key,
+            "workflow.attempt": attempt,
+        },
+    ) as span:
+        yield span
+
+
 def shutdown_tracing() -> None:
     global _PROVIDER
     if _PROVIDER is not None:

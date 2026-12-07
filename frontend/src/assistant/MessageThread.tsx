@@ -4,11 +4,17 @@ import type { AgentMessage, AgentUsage } from '../api/types';
 import { formatCost, formatDateTime, formatTokens } from '../app/format';
 import { AcceptanceCard } from './AcceptanceCard';
 import { ApprovalCard } from './ApprovalCard';
+import { PlanVersionCard } from './PlanVersionCard';
 import { QuestionCard } from './QuestionCard';
 import { SubagentBlock } from './SubagentBlock';
 import { SurfaceLinkCard } from './SurfaceLinkCard';
 import { ToolCallBlock } from './ToolCallBlock';
-import type { AcceptanceView, QuestionView, SurfaceLinkView } from './office-views';
+import type {
+  AcceptanceView,
+  PlanVersionView,
+  QuestionView,
+  SurfaceLinkView,
+} from './office-views';
 import type { TurnOutcome } from './use-agent-chat';
 import type { ApprovalView, SubagentView, ToolCallView } from './views';
 
@@ -29,6 +35,8 @@ export interface MessageThreadProps {
   questions: QuestionView[];
   /** Ожидающие приёмки задач проекта: карточки с решением (D6). */
   acceptances: AcceptanceView[];
+  /** Ожидающие подтверждения версий плана: карточки с решением (D7). */
+  planVersions: PlanVersionView[];
   /** Ссылки на поверхности из событий потока `surface_open` (D14). */
   surfaceLinks: SurfaceLinkView[];
   /** Право решения по подтверждению: owner и admin. */
@@ -43,6 +51,10 @@ export interface MessageThreadProps {
   submittedAcceptances: Map<string, 'approve' | 'deny'>;
   /** Приёмка, по которой сейчас отправляется решение. */
   busyAcceptanceId: string | null;
+  /** Решения по версии плана, отправленные вручную. */
+  submittedPlanVersions: Map<string, 'approve' | 'deny'>;
+  /** Версия плана, по которой сейчас отправляется решение. */
+  busyPlanVersionId: string | null;
   /** Решения, отправленные вручную: ждём события потока. */
   submittedDecisions: Map<string, 'approve' | 'deny'>;
   /** Решение, которое сейчас отправляется. */
@@ -55,6 +67,12 @@ export interface MessageThreadProps {
   onAnswer: (questionId: string, answer: string) => Promise<void>;
   /** Решение по приёмке задачи. */
   onDecideAcceptance: (
+    approvalId: string,
+    decision: 'approve' | 'deny',
+    comment: string,
+  ) => Promise<void>;
+  /** Решение по подтверждению версии плана. */
+  onDecidePlanVersion: (
     approvalId: string,
     decision: 'approve' | 'deny',
     comment: string,
@@ -80,6 +98,7 @@ type ThreadItem =
   | { kind: 'subagent'; key: string; seq: number; subagent: SubagentView }
   | { kind: 'question'; key: string; seq: number; question: QuestionView }
   | { kind: 'acceptance'; key: string; seq: number; acceptance: AcceptanceView }
+  | { kind: 'plan-version'; key: string; seq: number; planVersion: PlanVersionView }
   | { kind: 'surface'; key: string; seq: number; link: SurfaceLinkView };
 
 /** Переписка сессии: сообщения по порядку добавления, отметки сжатия и живой вывод. */
@@ -94,6 +113,7 @@ export function MessageThread({
   subagents,
   questions,
   acceptances,
+  planVersions,
   surfaceLinks,
   canDecide,
   canAnswerQuestions,
@@ -103,12 +123,15 @@ export function MessageThread({
   busyQuestionId,
   submittedAcceptances,
   busyAcceptanceId,
+  submittedPlanVersions,
+  busyPlanVersionId,
   hasMoreHistory,
   loadingHistory,
   onLoadOlder,
   onDecide,
   onAnswer,
   onDecideAcceptance,
+  onDecidePlanVersion,
   onExpandToolCall,
 }: MessageThreadProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -132,7 +155,16 @@ export function MessageThread({
     if (atBottomRef.current) {
       element.scrollTop = element.scrollHeight;
     }
-  }, [messages, toolCalls, approvals, subagents, questions, acceptances, surfaceLinks]);
+  }, [
+    messages,
+    toolCalls,
+    approvals,
+    subagents,
+    questions,
+    acceptances,
+    planVersions,
+    surfaceLinks,
+  ]);
 
   const handleScroll = () => {
     const element = scrollRef.current;
@@ -155,6 +187,7 @@ export function MessageThread({
     subagents,
     questions,
     acceptances,
+    planVersions,
     surfaceLinks,
   );
 
@@ -230,6 +263,21 @@ export function MessageThread({
               }
               busy={busyAcceptanceId === item.acceptance.id}
               onDecide={onDecideAcceptance}
+            />
+          );
+        }
+        if (item.kind === 'plan-version') {
+          return (
+            <PlanVersionCard
+              key={item.key}
+              approval={item.planVersion}
+              canDecide={canDecide}
+              submitted={
+                item.planVersion.status === 'pending' &&
+                submittedPlanVersions.has(item.planVersion.id)
+              }
+              busy={busyPlanVersionId === item.planVersion.id}
+              onDecide={onDecidePlanVersion}
             />
           );
         }
@@ -312,6 +360,7 @@ function buildTimeline(
   subagents: SubagentView[],
   questions: QuestionView[],
   acceptances: AcceptanceView[],
+  planVersions: PlanVersionView[],
   surfaceLinks: SurfaceLinkView[],
 ): ThreadItem[] {
   const items: ThreadItem[] = [];
@@ -398,6 +447,16 @@ function buildTimeline(
     });
   }
 
+  // Ожидающие подтверждения версий плана ждут человека: они идут после переписки.
+  for (const planVersion of planVersions) {
+    items.push({
+      kind: 'plan-version',
+      key: 'plan-version-' + planVersion.id,
+      seq: Number.MAX_SAFE_INTEGER,
+      planVersion,
+    });
+  }
+
   // Ссылки на поверхности приходят событиями потока: порядок — по времени события.
   for (const link of surfaceLinks) {
     items.push({
@@ -408,7 +467,7 @@ function buildTimeline(
     });
   }
 
-  // Стабильный порядок карточек без номера: вопросы, приёмки, ссылки.
+  // Стабильный порядок карточек без номера: вопросы, приёмки, версии плана, ссылки.
   return items
     .map((item, index) => ({ item, index }))
     .sort((left, right) => {

@@ -124,11 +124,10 @@ def _task_block(*, task_title: str | None, task_description: str) -> str:
 def _handoff_block(handoff: HandoffInput) -> str:
     """Входной handoff: отправитель, получатель, сводка и payload."""
 
-    lines = [
-        f"{HANDOFF_HEADING}:",
-        f"От роли: {handoff.from_role}",
-        f"Получатель: {handoff.to_role}",
-    ]
+    lines = [f"{HANDOFF_HEADING}:"]
+    if handoff.from_role:
+        lines.append(f"От роли: {handoff.from_role}")
+    lines.append(f"Получатель: {handoff.to_role}")
     summary = _mask_text(handoff.summary.strip())
     if summary:
         lines.append(f"Сводка: {summary}")

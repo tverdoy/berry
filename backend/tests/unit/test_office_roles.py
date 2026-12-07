@@ -33,6 +33,7 @@ EXPECTED_TOOLS: dict[str, frozenset[str]] = {
             "artifact_create",
             "artifact_list",
             "open_surface",
+            "workflow_plan",
         }
     ),
     "analyst": frozenset(

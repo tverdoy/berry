@@ -73,6 +73,8 @@ TOOL_GIT_COMMIT = "git_commit"
 TOOL_GIT_PUSH = "git_push"
 TOOL_GIT_OPEN_PR = "git_open_pr"
 TOOL_SUBAGENT_SPAWN = "subagent_spawn"
+# Тулз планирования движка: имя записано строкой, слой тулзов подключает реализацию (D1).
+TOOL_WORKFLOW_PLAN = "workflow_plan"
 
 
 class HandoffPayload(BaseModel):
@@ -293,7 +295,9 @@ ROLES: Mapping[str, RoleDefinition] = MappingProxyType(
                 "Каждая часть передаётся отдельным handoff с payload по контракту получателя: "
                 "в payload клади цель, объём и ограничения, а не пересказ всей задачи.\n"
                 "Ты отвечаешь за результат целиком: собираешь ответы ролей, снимаешь "
-                "недостающее через ask_human и возвращаешь CEO итог задачи."
+                "недостающее через ask_human и возвращаешь CEO итог задачи.\n"
+                "План задачи сохраняешь тулзом workflow_plan: ноды, рёбра и лимиты. План "
+                "меняется только новой версией, а во время прогона её подтверждает человек."
             ),
             tool_names=frozenset(
                 {
@@ -303,6 +307,7 @@ ROLES: Mapping[str, RoleDefinition] = MappingProxyType(
                     OFFICE_TOOL_ARTIFACT_CREATE,
                     OFFICE_TOOL_ARTIFACT_LIST,
                     OFFICE_TOOL_OPEN_SURFACE,
+                    TOOL_WORKFLOW_PLAN,
                 }
             ),
             allow_mcp=False,

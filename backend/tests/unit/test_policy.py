@@ -52,6 +52,9 @@ SPEC_MATRIX: dict[Action, set[Role]] = {
     Action.ARTIFACT_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
     Action.NOTIFICATION_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
     Action.NOTIFICATION_WRITE: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    # Phase 5 (D14): чтение — всем ролям, запись — owner, admin и member.
+    Action.WORKFLOW_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    Action.WORKFLOW_WRITE: {Role.OWNER, Role.ADMIN, Role.MEMBER},
 }
 
 READ_ACTIONS = {
@@ -70,6 +73,7 @@ READ_ACTIONS = {
     Action.ROLE_READ,
     Action.ARTIFACT_READ,
     Action.NOTIFICATION_READ,
+    Action.WORKFLOW_READ,
 }
 
 # Отметка своих уведомлений прочитанными — личное состояние участника, поэтому она
@@ -190,6 +194,30 @@ def test_office_token_scopes() -> None:
     assert not scope_allows(frozenset({"tasks:read"}), Action.TASK_WRITE)
     assert not scope_allows(frozenset({"questions:read"}), Action.QUESTION_ANSWER)
     assert scope_allows(frozenset({"tasks:write"}), Action.TASK_CREATE)
+
+
+def test_workflow_read_is_open_to_every_role() -> None:
+    """Чтение плана, версий, прогона и попыток доступно всем ролям (D14)."""
+
+    for role in Role:
+        assert role_allows(role, Action.WORKFLOW_READ)
+
+
+def test_workflow_write_belongs_to_owner_admin_and_member() -> None:
+    """Создание версии, перезапуск прогона и изменение бюджета — owner, admin и member."""
+
+    for role in (Role.OWNER, Role.ADMIN, Role.MEMBER):
+        assert role_allows(role, Action.WORKFLOW_WRITE)
+    assert not role_allows(Role.VIEWER, Action.WORKFLOW_WRITE)
+
+
+def test_workflow_token_scopes() -> None:
+    assert ACTION_SCOPES[Action.WORKFLOW_READ] == "workflows:read"
+    assert ACTION_SCOPES[Action.WORKFLOW_WRITE] == "workflows:write"
+    # Область чтения не даёт права на изменение: области не взаимозаменяемы.
+    assert not scope_allows(frozenset({"workflows:read"}), Action.WORKFLOW_WRITE)
+    assert scope_allows(frozenset({"workflows:write"}), Action.WORKFLOW_WRITE)
+    assert scope_allows(frozenset({"workflows:read"}), Action.WORKFLOW_READ)
 
 
 def test_repository_read_scope_is_separate_from_write() -> None:

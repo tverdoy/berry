@@ -34,6 +34,7 @@ from app.api.routes import (
     tasks,
     tokens,
     tools,
+    workflow,
     workspaces,
 )
 from app.api.transactions import TransactionalRoute
@@ -157,6 +158,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Маршруты офиса (Phase 4): заглушки заменяются задачами 3.5, 4.2, 6.2, 7.3 и группой 2.
     app.include_router(tasks.router, prefix="/api")
     app.include_router(questions.router, prefix="/api")
+    # Маршруты плана задачи (Phase 5): чтение плана и сохранение новой версии.
+    app.include_router(workflow.router, prefix="/api")
     app.include_router(artifacts.router, prefix="/api")
     app.include_router(roles.router, prefix="/api")
     app.include_router(notifications.router, prefix="/api")

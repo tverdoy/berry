@@ -1,16 +1,17 @@
 """Маршруты общей очереди подтверждений: список и решение (D6, D13).
 
-Подтверждение — единая сущность с видами `tool_call` и `task_acceptance`. Очередь
-общая для workspace участника: `GET /approvals` отдаёт подтверждения с фильтрами по
-статусу, виду и проекту, а `POST /approvals/{approval_id}/decide` принимает решение
-по подтверждению любого вида.
+Подтверждение — единая сущность с видами `tool_call`, `task_acceptance` и
+`plan_change`. Очередь общая для workspace участника: `GET /approvals` отдаёт
+подтверждения с фильтрами по статусу, виду и проекту, а
+`POST /approvals/{approval_id}/decide` принимает решение по подтверждению любого вида.
 
 Обработчики тонкие: право проверяет policy-слой (`authorize`) до доменной операции,
 решение принимает сервис подтверждений (`app.office.approvals`), изменяющий запрос
 требует CSRF, а транзакция коммитится до ответа клиенту.
 
 Пути заданы без префикса workspace: workspace и проект подтверждения берутся из его
-сессии. Подтверждение чужого workspace не раскрывается: policy-слой отвечает 404,
+сессии, а у подтверждения версии плана — из его задачи: сессии у него нет (D7).
+Подтверждение чужого workspace не раскрывается: policy-слой отвечает 404,
 недостаточная роль или область токена — 403 с событием отказа.
 """
 
@@ -22,19 +23,26 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.models import AgentSession
 from app.api.deps import get_actor, require_csrf
 from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
-from app.core.errors import NotFoundError, ValidationError
+from app.core.errors import ConflictError, NotFoundError, ValidationError
 from app.identity.models import Membership, Project
 from app.identity.policy import Action, ActorContext, authorize
 from app.office.approvals import DECISIONS, decide_approval
-from app.office.contracts import APPROVAL_KINDS, APPROVAL_STATUSES
-from app.office.models import Approval
+from app.office.contracts import (
+    APPROVAL_EXPIRED,
+    APPROVAL_KIND_PLAN_CHANGE,
+    APPROVAL_KINDS,
+    APPROVAL_STATUSES,
+)
+from app.office.models import Approval, Task
+from app.workflow.models import WorkflowVersion
+from app.workflow.plans import decide_version, expire_version
 
 router = APIRouter(route_class=TransactionalRoute, tags=["office"])
 
@@ -63,10 +71,14 @@ class ApprovalQueueItem(BaseModel):
     decided_by: uuid.UUID | None
     comment: str | None
     project_id: uuid.UUID
-    session_id: uuid.UUID
-    turn_id: uuid.UUID
+    # Сессия и ход есть у вызова тулза и приёмки; подтверждение версии плана их не имеет (D7).
+    session_id: uuid.UUID | None
+    turn_id: uuid.UUID | None
     tool_call_id: uuid.UUID | None
     arguments: dict[str, Any] | None
+    # Прогон и версия плана: они есть только у подтверждения вида plan_change (D7).
+    run_id: uuid.UUID | None
+    plan_version_id: uuid.UUID | None
 
 
 class ApprovalListResponse(BaseModel):
@@ -103,6 +115,8 @@ def _queue_item(approval: Approval, *, project_id: uuid.UUID) -> ApprovalQueueIt
         turn_id=approval.turn_id,
         tool_call_id=approval.tool_call_id,
         arguments=approval.arguments,
+        run_id=approval.run_id,
+        plan_version_id=approval.plan_version_id,
     )
 
 
@@ -134,23 +148,32 @@ async def _authorized_workspace_ids(
     return workspace_ids
 
 
-async def _approval_and_session(
+async def _approval_context(
     session: AsyncSession, *, approval_id: uuid.UUID
-) -> tuple[Approval, AgentSession]:
-    """Подтверждение с его сессией: workspace и проект нужны policy-слою.
+) -> tuple[Approval, uuid.UUID, uuid.UUID]:
+    """Подтверждение с его workspace и проектом: они нужны policy-слою.
 
     Права на подтверждение ещё нет, поэтому ищем его по идентификатору: чужое
     подтверждение не раскрывается, policy-слой отвечает 404, когда участник не состоит
     в workspace сессии или не имеет доступа к её проекту.
+
+    Вызов тулза и приёмка ссылаются на сессию агента, подтверждение версии плана — на
+    задачу: сессии у него нет, его может создать человек (D7).
     """
 
     approval = await session.get(Approval, approval_id)
     if approval is None:
         raise NotFoundError("Запрос подтверждения не найден")
-    agent_session = await session.get(AgentSession, approval.session_id)
-    if agent_session is None:
-        raise NotFoundError("Запрос подтверждения не найден")
-    return approval, agent_session
+    if approval.session_id is not None:
+        agent_session = await session.get(AgentSession, approval.session_id)
+        if agent_session is None:
+            raise NotFoundError("Запрос подтверждения не найден")
+        return approval, agent_session.workspace_id, agent_session.project_id
+    if approval.task_id is not None:
+        task = await session.get(Task, approval.task_id)
+        if task is not None:
+            return approval, task.workspace_id, task.project_id
+    raise NotFoundError("Запрос подтверждения не найден")
 
 
 @router.get("/approvals", response_model=ApprovalListResponse)
@@ -173,8 +196,12 @@ async def list_approvals_endpoint(
     if kind is not None and kind not in APPROVAL_KINDS:
         raise ValidationError(f"Недопустимый вид подтверждения: {kind}")
 
-    stmt = select(Approval, AgentSession.project_id).join(
-        AgentSession, AgentSession.id == Approval.session_id
+    # Подтверждение версии плана не ссылается на сессию агента: его workspace и проект
+    # берутся из задачи, поэтому соединение с сессией — внешнее (D7).
+    stmt = (
+        select(Approval, func.coalesce(AgentSession.project_id, Task.project_id))
+        .outerjoin(AgentSession, AgentSession.id == Approval.session_id)
+        .outerjoin(Task, Task.id == Approval.task_id)
     )
     if project_id is not None:
         project = await session.get(Project, project_id)
@@ -188,12 +215,25 @@ async def list_approvals_endpoint(
             project_id=project_id,
         )
         stmt = stmt.where(
-            AgentSession.workspace_id == project.workspace_id,
-            AgentSession.project_id == project_id,
+            or_(
+                and_(
+                    AgentSession.workspace_id == project.workspace_id,
+                    AgentSession.project_id == project_id,
+                ),
+                and_(
+                    Task.workspace_id == project.workspace_id,
+                    Task.project_id == project_id,
+                ),
+            )
         )
     else:
         workspace_ids = await _authorized_workspace_ids(session, actor, Action.APPROVAL_READ)
-        stmt = stmt.where(AgentSession.workspace_id.in_(workspace_ids))
+        stmt = stmt.where(
+            or_(
+                AgentSession.workspace_id.in_(workspace_ids),
+                Task.workspace_id.in_(workspace_ids),
+            )
+        )
     if status != STATUS_ALL:
         stmt = stmt.where(Approval.status == status)
     if kind is not None:
@@ -217,24 +257,87 @@ async def decide_approval_endpoint(
 
     Повторное решение и истёкший срок — 409, недопустимое решение — 400,
     подтверждение чужого workspace — 404, недостаточная роль или область токена — 403.
+    Решение по подтверждению версии плана переводит саму версию: подтверждение делает её
+    активной, отклонение или истёкший срок — отклонённой (D7).
     """
 
-    approval, agent_session = await _approval_and_session(session, approval_id=approval_id)
+    approval, workspace_id, project_id = await _approval_context(session, approval_id=approval_id)
     await authorize(
         session,
         actor,
         Action.APPROVAL_DECIDE,
-        workspace_id=agent_session.workspace_id,
-        project_id=agent_session.project_id,
+        workspace_id=workspace_id,
+        project_id=project_id,
     )
     if payload.decision not in DECISIONS:
         raise ValidationError(f"Недопустимое решение по запросу подтверждения: {payload.decision}")
-    decided = await decide_approval(
+    try:
+        decided = await decide_approval(
+            session,
+            workspace_id=workspace_id,
+            approval=approval,
+            decision=payload.decision,
+            decided_by=actor.user_id,
+            comment=payload.comment,
+        )
+    except ConflictError:
+        # Истёкший срок: версия плана отклоняется, а решение не принимается. Переходы
+        # фиксируются до ответа: откат запроса их бы отменил (D7).
+        await _reject_expired_version(session, workspace_id=workspace_id, approval=approval)
+        raise
+    if approval.kind == APPROVAL_KIND_PLAN_CHANGE:
+        await _decide_plan_version(
+            session,
+            workspace_id=workspace_id,
+            approval=decided,
+            decision=payload.decision,
+            decided_by=actor.user_id,
+        )
+    return _queue_item(decided, project_id=project_id)
+
+
+async def _decide_plan_version(
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    approval: Approval,
+    decision: str,
+    decided_by: uuid.UUID,
+) -> None:
+    """Решение по версии плана: версия становится активной или отклонённой (D7)."""
+
+    if approval.plan_version_id is None:
+        return
+    version = await session.get(WorkflowVersion, approval.plan_version_id)
+    if version is None:
+        return
+    await decide_version(
         session,
-        workspace_id=agent_session.workspace_id,
-        approval=approval,
-        decision=payload.decision,
-        decided_by=actor.user_id,
-        comment=payload.comment,
+        workspace_id=workspace_id,
+        version=version,
+        decision=decision,
+        decided_by=decided_by,
     )
-    return _queue_item(decided, project_id=agent_session.project_id)
+
+
+async def _reject_expired_version(
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    approval: Approval,
+) -> None:
+    """Истёкший срок подтверждения версии: версия отклоняется (D7).
+
+    Прогон продолжает исполнять прежнюю версию: переход прогона делает движок.
+    """
+
+    if approval.kind != APPROVAL_KIND_PLAN_CHANGE or approval.status != APPROVAL_EXPIRED:
+        return
+    if approval.plan_version_id is None:
+        return
+    version = await session.get(WorkflowVersion, approval.plan_version_id)
+    if version is None:
+        return
+    await expire_version(session, workspace_id=workspace_id, version=version)
+    # Коммит до ответа: иначе откат запроса отменил бы и решение по сроку, и статус версии.
+    await session.commit()

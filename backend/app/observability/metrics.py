@@ -210,6 +210,34 @@ OFFICE_ARTIFACTS = Counter(
     "Артефакты задач по виду",
     ("kind",),
 )
+# Phase 5: движок workflow — прогоны, попытки нод, переходы rework и бюджет (D14).
+# Содержимое планов, значения payload попыток и сообщения в метрики не попадают.
+WORKFLOW_RUNS = Counter(
+    "workflow_runs_total",
+    "Прогоны планов по результату",
+    ("result",),
+)
+WORKFLOW_NODE_ATTEMPTS = Counter(
+    "workflow_node_attempts_total",
+    "Попытки нод по типу и результату",
+    ("node_type", "result"),
+)
+WORKFLOW_NODE_DURATION = Histogram(
+    "workflow_node_duration_seconds",
+    "Длительность попытки ноды",
+    ("node_type",),
+    buckets=(0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0),
+)
+WORKFLOW_REWORK = Counter(
+    "workflow_rework_total",
+    "Переходы по рёбрам rework и human_reject",
+    ("node_key",),
+)
+WORKFLOW_BUDGET_EXHAUSTED = Counter(
+    "workflow_budget_exhausted_total",
+    "Остановки прогона из-за бюджета или лимита",
+    ("reason",),
+)
 SANDBOX_RUNS = Counter(
     "sandbox_runs_total",
     "Запуски песочницы",
@@ -361,6 +389,23 @@ def record_approval(*, kind: str, result: str, wait_seconds: float) -> None:
 
 def record_office_artifact(*, kind: str) -> None:
     OFFICE_ARTIFACTS.labels(kind=kind).inc()
+
+
+def record_workflow_run(*, result: str) -> None:
+    WORKFLOW_RUNS.labels(result=result).inc()
+
+
+def record_workflow_node_attempt(*, node_type: str, result: str, duration: float) -> None:
+    WORKFLOW_NODE_ATTEMPTS.labels(node_type=node_type, result=result).inc()
+    WORKFLOW_NODE_DURATION.labels(node_type=node_type).observe(duration)
+
+
+def record_workflow_rework(*, node_key: str) -> None:
+    WORKFLOW_REWORK.labels(node_key=node_key).inc()
+
+
+def record_workflow_budget_exhausted(*, reason: str) -> None:
+    WORKFLOW_BUDGET_EXHAUSTED.labels(reason=reason).inc()
 
 
 def record_sandbox_run(*, result: str, duration: float) -> None:

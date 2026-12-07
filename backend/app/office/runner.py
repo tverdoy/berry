@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from opentelemetry.trace import Span
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.models import TURN_CANCELLED, TURN_SUCCEEDED, AgentSession, AgentTurn
@@ -168,6 +168,7 @@ async def finish_step_turn(
         turn_succeeded=succeeded,
         handoff_created=succeeded and await _handoff_created(session, step=step),
         acceptance_approved=succeeded and await _acceptance_approved(session, step=step),
+        run_started=succeeded and await _run_started(session, step=step),
         error_code=turn.error_code or TURN_FAILED_FALLBACK,
     )
 
@@ -373,14 +374,39 @@ async def _acceptance_approved(session: AsyncSession, *, step: TaskStep) -> bool
     return result.scalar_one_or_none() is not None
 
 
-def _handoff_input(step: TaskStep | None) -> HandoffInput | None:
-    """Входной handoff шага: отправитель, получатель, сводка и payload (D3, D4)."""
+async def _run_started(session: AsyncSession, *, step: TaskStep) -> bool:
+    """Шаг запустил прогон workflow: задача остаётся в работе (office-runner).
 
-    if step is None or not step.from_role:
+    Прогон ищется по таблицам движка: офис не импортирует слой движка (D1). Шаг
+    попытки прогона движок ведёт сам, поэтому он прогоном не считается.
+    """
+
+    if step.attempt_id is not None:
+        return False
+    result = await session.execute(
+        text(
+            "SELECT run.id FROM workflow_runs AS run "
+            "WHERE run.task_id = :task_id AND run.finished_at IS NULL LIMIT 1"
+        ),
+        {"task_id": step.task_id},
+    )
+    return result.scalar_one_or_none() is not None
+
+
+def _handoff_input(step: TaskStep | None) -> HandoffInput | None:
+    """Входной handoff шага: отправитель, получатель, сводка и payload (D3, D4).
+
+    Шаг попытки прогона несёт входной payload ноды без отправителя: payload попадает
+    в промпт, а отправитель пуст (D8).
+    """
+
+    if step is None:
         return None
     summary, payload = split_handoff_input(step.input_payload)
+    if not step.from_role and not payload:
+        return None
     return HandoffInput(
-        from_role=step.from_role,
+        from_role=step.from_role or "",
         to_role=step.role_key,
         summary=summary,
         payload=payload,

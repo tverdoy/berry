@@ -529,3 +529,45 @@
     height: 50vh;
   }
 }
+
+/* Карточка подтверждения версии плана в переписке. */
+
+.assistant-plan-version {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.assistant-plan-version__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.assistant-plan-version__title {
+  font-weight: var(--font-weight-semibold);
+}
+
+.assistant-plan-version__summary {
+  font-size: var(--font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.assistant-plan-version__deadline,
+.assistant-plan-version__decided,
+.assistant-plan-version__readonly {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.assistant-plan-version__actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}

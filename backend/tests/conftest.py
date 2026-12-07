@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import subprocess
 import uuid
+import warnings
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import app.agent  # регистрация типов событий agent runtime и провайдеров
 import app.identity
-import app.office  # noqa: F401 - регистрация типов событий офиса и таблиц Phase 4
+import app.office  # регистрация типов событий офиса и таблиц Phase 4
+import app.workflow  # noqa: F401 - регистрация типов событий движка и таблиц Phase 5
 import pytest
 import pytest_asyncio
 import sqlalchemy.ext.asyncio as sa_asyncio
@@ -22,6 +25,7 @@ from app.events.registry import EventDefinition, register, unregister
 from app.identity.models import Project, User, Workspace
 from pydantic import BaseModel, Field
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -29,10 +33,36 @@ from sqlalchemy.ext.asyncio import (
 )
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-TEST_DATABASE_URL = os.environ.get(
-    "BERRY_TEST_DATABASE_URL",
-    "postgresql+asyncpg://berry:berry@localhost:5433/berry_test",
-)
+DEFAULT_TEST_DATABASE_URL = "postgresql+asyncpg://berry:berry@localhost:5433/berry_test"
+# Явно заданный BERRY_TEST_DATABASE_URL — общая БД: её не создают и не удаляют.
+EXPLICIT_TEST_DATABASE_URL = os.environ.get("BERRY_TEST_DATABASE_URL")
+
+
+def _admin_database_url() -> str:
+    """Служебная БД `postgres` того же сервера: создание и удаление БД прогона."""
+
+    return (
+        make_url(TEST_DATABASE_URL).set(database="postgres").render_as_string(hide_password=False)
+    )
+
+
+def _database_url_for(name: str) -> str:
+    """URL тестовой БД с заданным именем: параметры подключения берутся из дефолта."""
+
+    return (
+        make_url(DEFAULT_TEST_DATABASE_URL).set(database=name).render_as_string(hide_password=False)
+    )
+
+
+if EXPLICIT_TEST_DATABASE_URL is not None:
+    TEST_DATABASE_URL = EXPLICIT_TEST_DATABASE_URL
+    # None — БД не изолируется: поведение полностью прежнее.
+    ISOLATED_TEST_DATABASE: str | None = None
+else:
+    # Отдельная БД на прогон: параллельные прогоны pytest не делят таблицы,
+    # поэтому TRUNCATE и блокировки одного прогона не ломают другой.
+    ISOLATED_TEST_DATABASE = f"berry_test_{os.getpid()}"
+    TEST_DATABASE_URL = _database_url_for(ISOLATED_TEST_DATABASE)
 
 # Настройки должны быть установлены до первого вызова get_settings().
 os.environ["BERRY_DATABASE_URL"] = TEST_DATABASE_URL
@@ -53,7 +83,8 @@ TRUNCATE_TABLES = (
     "provider_models, model_providers, agent_usage, agent_stream_events, agent_messages, "
     "agent_turns, agent_sessions, agent_tool_calls, approvals, project_tool_policies, "
     "sandbox_runs, project_repositories, pull_requests, mcp_servers, tasks, task_steps, "
-    "task_comments, questions, artifacts, notifications"
+    "task_comments, questions, artifacts, notifications, workflow_plans, workflow_versions, "
+    "workflow_runs, node_attempts"
 )
 
 
@@ -95,10 +126,35 @@ TEST_DEFINITIONS = (
 )
 
 
-@pytest.fixture(scope="session", autouse=True)
-def apply_migrations() -> None:
-    """Применяет миграции к тестовой БД один раз за прогон."""
+async def _recreate_database(name: str) -> None:
+    """Создаёт чистую БД прогона: одноимённая БД от прошлого запуска удаляется."""
 
+    engine = sa_asyncio.create_async_engine(_admin_database_url(), isolation_level="AUTOCOMMIT")
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+            await conn.execute(text(f'CREATE DATABASE "{name}"'))
+    finally:
+        await engine.dispose()
+
+
+async def _drop_database(name: str) -> None:
+    """Удаляет БД прогона вместе с оставшимися подключениями."""
+
+    engine = sa_asyncio.create_async_engine(_admin_database_url(), isolation_level="AUTOCOMMIT")
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+    finally:
+        await engine.dispose()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def apply_migrations() -> Iterator[None]:
+    """Готовит тестовую БД один раз за прогон: создаёт, накатывает миграции, удаляет."""
+
+    if ISOLATED_TEST_DATABASE is not None:
+        asyncio.run(_recreate_database(ISOLATED_TEST_DATABASE))
     alembic = shutil.which("alembic")
     assert alembic is not None, "alembic не найден в PATH: запускайте тесты через uv run pytest"
     subprocess.run(  # noqa: S603 - запуск alembic из виртуального окружения тестов
@@ -108,6 +164,17 @@ def apply_migrations() -> None:
         check=True,
         capture_output=True,
     )
+    try:
+        yield
+    finally:
+        if ISOLATED_TEST_DATABASE is not None:
+            try:
+                asyncio.run(_drop_database(ISOLATED_TEST_DATABASE))
+            except Exception as error:  # уборка не должна ломать итог прогона
+                warnings.warn(
+                    f"Не удалось удалить тестовую БД {ISOLATED_TEST_DATABASE}: {error}",
+                    stacklevel=2,
+                )
 
 
 @pytest.fixture

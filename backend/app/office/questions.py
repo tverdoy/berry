@@ -70,6 +70,7 @@ from app.office.events import (
 from app.office.models import Question, Task, TaskStep
 from app.office.notifications import create_notifications, get_recipient_resolver
 from app.office.tasks import OfficeConflictError, OfficeValidationError, change_task_status
+from app.office.workflow_signals import signal_advance
 from app.tools.contracts import QuestionExpired, ToolCancelled
 from app.worker.pool import WAIT_KIND_QUESTION, waiting_slot
 
@@ -286,6 +287,7 @@ async def answer_question(
             )
         ),
     )
+    await signal_advance(session, task_id=stored.task_id)
     await _resume_step(session, workspace_id=stored.workspace_id, step_id=stored.step_id)
     return stored
 

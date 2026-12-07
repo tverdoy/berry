@@ -61,6 +61,7 @@ from app.office.events import (
 )
 from app.office.models import Approval, Artifact, Question, Task, TaskComment, TaskStep
 from app.office.notifications import create_notifications, get_recipient_resolver
+from app.office.workflow_signals import signal_cancel, task_run
 
 log = get_logger(__name__)
 
@@ -444,6 +445,12 @@ async def cancel_task(
     if task.status in TASK_FINAL_STATUSES:
         raise OfficeConflictError(f"Задача в итоговом статусе {task.status}: отмена запрещена")
 
+    # Прогон задачи: отменяет его движок по задаче очереди, а завершённый прогон
+    # отменить нельзя — 409, и прогон не меняется (D10).
+    run = await task_run(session, task_id=task.id)
+    if run is not None and run.finished:
+        raise OfficeConflictError("Прогон задачи уже завершён: отмена запрещена")
+
     # Локальный импорт: `app.office.steps` импортирует этот модуль, и прямой импорт
     # вверху создал бы цикл. Шов отмены хода остаётся в одном месте — здесь.
     from app.office.steps import cancel_step
@@ -494,6 +501,9 @@ async def cancel_task(
         workspace_id=workspace_id,
     )
     record_office_task(result=TASK_RESULT_CANCELLED)
+    if run is not None:
+        # Прогон отменяет движок: сигнал ставится в той же транзакции (D10).
+        await signal_cancel(session, task_id=task.id, run_id=run.id)
     return task
 
 

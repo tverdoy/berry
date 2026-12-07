@@ -53,6 +53,7 @@ PERIODIC_JOBS: dict[str, int] = {
     # Отставание миграций: метрика и алерт (D8).
     "worker.migration_check": 60,
     "office.recover": 60,
+    "workflow.recover": 30,
 }
 
 _handlers: dict[str, JobHandler] = {}

@@ -41,6 +41,13 @@ from app.tools.wiring import turn_wiring
 from app.worker.migrations_check import pending_migrations
 from app.worker.models import Job
 from app.worker.queue import register_handler
+from app.workflow import recover as workflow_recover  # noqa: F401 - регистрация обработчика
+from app.workflow.engine import (
+    WORKFLOW_ADVANCE_JOB,
+    WORKFLOW_NODE_JOB,
+    workflow_advance_handler,
+    workflow_node_handler,
+)
 
 log = get_logger(__name__)
 
@@ -217,9 +224,11 @@ async def _lost_turn_ids(session: AsyncSession, *, now: datetime) -> list[uuid.U
             AgentTurn.status != TURN_RUNNING,
         )
     )
+    # Выбирается идентификатор хода, а не `Approval.turn_id`: у подтверждения версии плана
+    # хода может не быть, а внутреннее соединение такие строки отбрасывает (D7).
     pending_approvals = (
-        select(Approval.turn_id)
-        .join(AgentTurn, AgentTurn.id == Approval.turn_id)
+        select(AgentTurn.id)
+        .join(Approval, Approval.turn_id == AgentTurn.id)
         .where(Approval.status == APPROVAL_PENDING, AgentTurn.status != TURN_RUNNING)
     )
     orphaned_runs = select(SandboxRun.turn_id).where(
@@ -253,3 +262,5 @@ register_handler("sandbox.cleanup", sandbox_cleanup_handler)
 register_handler("sandbox.daemon_check", sandbox_daemon_check_handler)
 register_handler("worker.migration_check", migration_check_handler)
 register_handler(RECOVER_JOB, office_recover_handler)
+register_handler(WORKFLOW_NODE_JOB, workflow_node_handler)
+register_handler(WORKFLOW_ADVANCE_JOB, workflow_advance_handler)

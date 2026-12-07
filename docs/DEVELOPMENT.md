@@ -182,6 +182,17 @@ Makefile             команды разработки
 | `BERRY_OFFICE_QUESTION_TIMEOUT_SECONDS` | `600` | сколько ход ждёт ответа человека на вопрос роли; действует минимум из настройки и дедлайна хода |
 | `BERRY_OFFICE_QUESTION_POLL_SECONDS` | `1` | интервал опроса ответа на вопрос внутри хода |
 | `BERRY_OFFICE_ACCEPTANCE_TIMEOUT_SECONDS` | `3600` | сколько ход ждёт решения по приёмке задачи; действует минимум из настройки и дедлайна хода |
+| `BERRY_WORKFLOW_BUDGET_COST_USD` | `5` | бюджет прогона по стоимости; план может только снизить его |
+| `BERRY_WORKFLOW_BUDGET_TOKENS` | `2000000` | бюджет прогона по токенам; план может только снизить его |
+| `BERRY_WORKFLOW_MAX_ITERATIONS` | `50` | предельное число попыток прогона; достижение лимита завершает прогон кодом `iteration_limit_reached` |
+| `BERRY_WORKFLOW_MAX_REWORK` | `5` | предельное число переходов по рёбрам `rework` и `human_reject`; достижение лимита завершает прогон кодом `rework_limit_reached` |
+| `BERRY_WORKFLOW_MAX_NODES` | `20` | предельное число нод плана; превышение отклоняет план проблемой `plan_too_large` |
+| `BERRY_WORKFLOW_NODE_TIMEOUT_SECONDS` | `1800` | срок попытки ноды; истечение завершает попытку кодом `node_timeout` |
+| `BERRY_WORKFLOW_LEASE_SECONDS` | `60` | срок lease попытки ноды; истёкший lease означает потерю исполнителя (`executor_lost`) |
+| `BERRY_WORKFLOW_HEARTBEAT_SECONDS` | `15` | интервал продления lease работающей попытки |
+| `BERRY_WORKFLOW_MAX_ATTEMPTS` | `3` | предельное число попыток ноды по умолчанию; нода может задать меньше |
+| `BERRY_WORKFLOW_BREAKER_THRESHOLD` | `3` | сколько одинаковых кодов отказа подряд открывают circuit breaker (`circuit_breaker_open`) |
+| `BERRY_WORKFLOW_PLAN_APPROVAL_TIMEOUT_SECONDS` | `3600` | срок ожидания решения по новой версии плана; истечение переводит версию в `rejected` |
 
 Приоритет источников: переменные окружения выше `.env`; из двух файлов (`backend/.env` и `.env` в корне)
 приоритет у корневого.

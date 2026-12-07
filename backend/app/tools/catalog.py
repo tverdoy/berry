@@ -13,6 +13,9 @@
 песочница им не нужна, режим по умолчанию — `allowed`, а человек подтверждает
 результат отдельно — решениями офиса.
 
+Каталог включает и тулз планирования движка `workflow_plan`: его спека живёт в
+`app.workflow.tools.plan`, слой тулзов подключает её к каталогу (D1).
+
 Во всех схемах параметров `additionalProperties` выключен: лишний аргумент не
 проходит схему и даёт модели ошибку `invalid_arguments` (D3).
 """
@@ -27,6 +30,7 @@ from app.tools.contracts import (
     TOOL_MODE_APPROVAL_REQUIRED,
     ToolSpec,
 )
+from app.workflow.tools.plan import WORKFLOW_PLAN_SPEC
 
 # Файловые тулзы работают с рабочей копией песочницы: она берётся из менеджера
 # песочницы, поэтому песочница им нужна (D5).
@@ -350,6 +354,13 @@ HANDOFF_SPEC = ToolSpec(
                 "type": "string",
                 "description": "Краткое описание передачи.",
             },
+            "outcome": {
+                "type": "string",
+                "enum": ["success", "rework", "failure"],
+                "description": (
+                    "Исход работы роли: в прогоне обязателен, вне прогона не учитывается."
+                ),
+            },
             "task_id": {
                 "type": "string",
                 "description": (
@@ -537,4 +548,6 @@ BUILTIN_SPECS: tuple[ToolSpec, ...] = (
     ARTIFACT_CREATE_SPEC,
     ARTIFACT_LIST_SPEC,
     OPEN_SURFACE_SPEC,
+    # Тулз планирования движка: он живёт в слое workflow, спека — вместе с ним (D1).
+    WORKFLOW_PLAN_SPEC,
 )

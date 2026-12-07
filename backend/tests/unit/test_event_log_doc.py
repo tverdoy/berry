@@ -8,6 +8,7 @@ from app.agent.events import DEFINITIONS as AGENT_DEFINITIONS
 from app.identity.events import DEFINITIONS as IDENTITY_DEFINITIONS
 from app.office.events import DEFINITIONS as OFFICE_DEFINITIONS
 from app.tools.events import DEFINITIONS as TOOLS_DEFINITIONS
+from app.workflow.events import DEFINITIONS as WORKFLOW_DEFINITIONS
 
 EVENT_LOG_DOC = Path(__file__).resolve().parents[3] / "docs" / "EVENT_LOG.md"
 
@@ -20,6 +21,7 @@ def test_event_log_doc_lists_every_registered_type() -> None:
         *AGENT_DEFINITIONS,
         *TOOLS_DEFINITIONS,
         *OFFICE_DEFINITIONS,
+        *WORKFLOW_DEFINITIONS,
     )
 
     for definition in definitions:

@@ -119,6 +119,11 @@ docker compose -f deploy/compose.yaml logs api | grep "<correlation_id>"
 | `office_questions_total` | `result` | вопросы ролей человеку по результату (`answered`, `expired`, `cancelled`) |
 | `office_question_wait_seconds` | — | сколько ход ждал ответа человека на вопрос |
 | `office_artifacts_total` | `kind` | артефакты задач по виду (`spec`, `report`, `diff`, `pull_request`, `link`, `file`) |
+| `workflow_runs_total` | `result` | прогоны планов по результату (`completed`, `failed`, `cancelled`) |
+| `workflow_node_attempts_total` | `node_type`, `result` | попытки нод по типу и результату (`succeeded`, `failed`, `cancelled`) |
+| `workflow_node_duration_seconds` | `node_type` | длительность попытки ноды |
+| `workflow_rework_total` | `node_key` | переходы по рёбрам `rework` и `human_reject` |
+| `workflow_budget_exhausted_total` | `reason` | остановки прогона из-за бюджета или лимита (`budget_exhausted`, `iteration_limit_reached`, `rework_limit_reached`, `circuit_breaker_open`) |
 | `worker_active_turns` | — | активные ходы воркера: занятые слоты активного пула |
 | `worker_waiting_turns` | — | ходы, ожидающие подтверждения, вопроса или приёмки |
 | `worker_waiting_pool_saturated_total` | — | насыщения пула ожидания: ход остался в активном пуле |
@@ -145,6 +150,10 @@ docker compose -f deploy/compose.yaml logs api | grep "<correlation_id>"
 `kind` различает встроенные тулзы (`builtin`), привязки MCP (`mcp`) и саб-агентов
 (`subagent`). Содержимое файлов, вывод команд, аргументы вызовов и секреты в метрики, логи
 и спаны не попадают.
+
+Попытка ноды движка пишет span `workflow.node`: в атрибутах только тип ноды, её ключ и номер
+попытки. Содержимое плана, значения payload попыток, сообщения и промпты в метрики, логи и
+спаны не попадают.
 
 Примеры запросов:
 
@@ -225,11 +234,19 @@ curl -s -b cookies.txt localhost:8000/api/diagnostics/<correlation_id>
   `agent` — в ограниченном пуле задач asyncio по `BERRY_AGENT_MAX_CONCURRENT_TURNS` (4).
   У каждого хода свой lease и heartbeat, поэтому долгий вызов модели не задерживает ни
   другие ходы, ни проекции и удержание.
-- Периодические задачи: `projection.catch_up` (каждые 5 с), `office.recover` (раз в минуту),
-  `event_log.apply_retention`, `agent.cleanup_stream` и `sandbox.cleanup` (раз в час).
+- Периодические задачи: `projection.catch_up` (каждые 5 с), `workflow.recover` (раз в 30 секунд),
+  `office.recover` (раз в минуту), `event_log.apply_retention`, `agent.cleanup_stream` и
+  `sandbox.cleanup` (раз в час).
 - `office.recover` закрывает шаги задач, чей ход уже завершён или потерял исполнителя, а шаг
   остался активным: шаг переходит в итог по итогу хода, задача — в `blocked` с уведомлением
   участникам. Шаг с живым исполнителем, шаг без хода и шаг в итоговом состоянии не трогаются.
+- `workflow.recover` возвращает прогон к жизни после падения воркера или потери сигнала:
+  попытка с истёкшим lease переходит в `failed` с кодом `executor_lost`, попытка с истёкшим
+  сроком ноды — с кодом `node_timeout`, попытка с завершённым ходом закрывается по итогу хода,
+  прогон без активной попытки и без задачи `workflow.advance` снова получает эту задачу, а
+  истёкшие вопросы и подтверждения нод без модели закрываются по сроку. Выбор ребра, ретраи и
+  лимиты остаются за движком: периодическая задача только закрывает зависшие записи и
+  доставляет сигнал, поэтому повторный прогон безопасен.
 - `sandbox.cleanup` убирает песочницы, оставшиеся после падения воркера: контейнеры с меткой
   `berry.sandbox=true` и рабочие копии записей, чей ход завершён или старше
   `BERRY_SANDBOX_ORPHAN_HOURS` (6 ч); открытые вызовы тулзов и запросы approval таких ходов

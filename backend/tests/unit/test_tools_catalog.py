@@ -50,6 +50,7 @@ EXPECTED_TOOLS = (
     "artifact_create",
     "artifact_list",
     "open_surface",
+    "workflow_plan",
 )
 
 # Тулзы офиса: задачи, handoff, вопросы, приёмка, артефакты и поверхности (D7).
@@ -89,6 +90,7 @@ REQUIRED_ARGUMENTS = {
     "artifact_create": ("kind", "title"),
     "artifact_list": (),
     "open_surface": ("surface",),
+    "workflow_plan": ("plan",),
 }
 
 # Значения по умолчанию из таблицы аргументов design.md (D3).
@@ -301,6 +303,28 @@ def test_artifact_kind_enum_matches_office_contract() -> None:
 
     properties = _spec("artifact_create").parameters.get("properties", {})
     assert properties["kind"].get("enum") == list(ARTIFACT_KINDS)
+
+
+def test_planning_tool_is_allowed_and_needs_no_sandbox() -> None:
+    """Тулз планирования движка: режим allowed, песочница не нужна (D6)."""
+
+    spec = _spec("workflow_plan")
+    assert spec.kind == TOOL_KIND_BUILTIN
+    assert spec.default_mode == TOOL_MODE_ALLOWED
+    assert spec.approval_mandatory is False
+    assert spec.requires_sandbox is False
+    assert spec.description.strip()
+
+
+def test_planning_tool_takes_plan_and_summary() -> None:
+    """Аргументы тулза планирования: план и необязательное описание изменений (D7)."""
+
+    spec = _spec("workflow_plan")
+    properties = spec.parameters["properties"]
+    assert set(properties) == {"plan", "summary"}
+    assert properties["plan"]["type"] == "object"
+    assert set(properties["plan"]["properties"]) == {"start", "nodes", "edges", "limits"}
+    assert properties["summary"]["type"] == "string"
 
 
 async def test_project_policy_disables_office_tool() -> None:

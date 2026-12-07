@@ -72,6 +72,7 @@ from app.office.tasks import (
     TurnCanceller,
     change_task_status,
 )
+from app.office.workflow_signals import signal_advance
 
 # Итоговые статусы шага: те, что не входят в активные (D3).
 STEP_FINAL_STATUSES: tuple[str, ...] = tuple(
@@ -267,6 +268,7 @@ async def finish_step(
         result=status,
         duration=duration_ms / 1000 if duration_ms is not None else 0.0,
     )
+    await _signal_run_advance(session, task_id=step.task_id, step=step)
     return step
 
 
@@ -278,13 +280,15 @@ async def finish_step_by_turn(
     turn_succeeded: bool,
     handoff_created: bool = False,
     acceptance_approved: bool = False,
+    run_started: bool = False,
     error_code: str | None = None,
     now: datetime | None = None,
 ) -> TaskStep:
     """Завершает шаг по итогу хода роли (D3).
 
-    Ход с handoff или принятой приёмкой — `succeeded`; успешный ход без них —
-    `failed` с кодом `no_handoff`; отказ хода — `failed` с кодом причины хода.
+    Ход с handoff, принятой приёмкой или запуском прогона workflow — `succeeded`;
+    успешный ход без них — `failed` с кодом `no_handoff`; отказ хода — `failed`
+    с кодом причины хода.
     Отказ шага переводит задачу в `blocked` (уведомление о блокировке — задача 4.1).
     Перевод задачи в `done` при принятой приёмке делает сервис приёмки (задача 5.1).
 
@@ -297,7 +301,7 @@ async def finish_step_by_turn(
         # конец хода не меняет итог и не публикует второе событие завершения (D3).
         return step
 
-    if turn_succeeded and (handoff_created or acceptance_approved):
+    if turn_succeeded and (handoff_created or acceptance_approved or run_started):
         status = STEP_SUCCEEDED
         code: str | None = None
     elif turn_succeeded:
@@ -494,6 +498,20 @@ async def _change_active_status(
         workspace_id=workspace_id,
     )
     return step
+
+
+async def _signal_run_advance(session: AsyncSession, *, task_id: uuid.UUID, step: TaskStep) -> None:
+    """Сигнал движку о завершении шага: прогон задачи продолжается (D10).
+
+    Сигнал ставит только шаг, который вёл офис: шаг попытки закрывает сам движок,
+    и он же ставит `workflow.advance` (D1, D10). Отменённый шаг сигнала не даёт —
+    прогон отменяется задачей `workflow.cancel_run`, иначе отменённая задача получила
+    бы новую попытку.
+    """
+
+    if step.attempt_id is not None or step.status == STEP_CANCELLED:
+        return
+    await signal_advance(session, task_id=task_id)
 
 
 async def _task_steps(session: AsyncSession, *, task_id: uuid.UUID) -> list[TaskStep]:

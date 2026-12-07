@@ -131,6 +131,9 @@ export const TOKEN_SCOPES = [
   'repositories:write',
   'mcp:read',
   'mcp:write',
+  // Phase 5: планы, версии, прогоны, попытки и бюджет движка (D14).
+  'workflows:read',
+  'workflows:write',
 ] as const;
 
 export type TokenScope = (typeof TOKEN_SCOPES)[number];
@@ -678,10 +681,14 @@ export interface QuestionList {
   questions: ProjectQuestion[];
 }
 
-/** Вид подтверждения: вызов тулза или приёмка задачи (D6). */
-export type ApprovalKind = 'tool_call' | 'task_acceptance';
+/** Вид подтверждения: вызов тулза, приёмка задачи или смена версии плана (D6, D7). */
+export type ApprovalKind = 'tool_call' | 'task_acceptance' | 'plan_change';
 
-export const APPROVAL_KINDS: readonly ApprovalKind[] = ['tool_call', 'task_acceptance'] as const;
+export const APPROVAL_KINDS: readonly ApprovalKind[] = [
+  'tool_call',
+  'task_acceptance',
+  'plan_change',
+] as const;
 
 /** Подтверждение в карточке задачи. */
 export interface Approval {
@@ -697,15 +704,25 @@ export interface Approval {
   decided_at: string | null;
   decided_by: string | null;
   comment: string | null;
+  /** Версия плана, которую подтверждает запрос: только у вида `plan_change` (D7). */
+  plan_version_id?: string | null;
+  /** Прогон, во время которого создана версия плана: только у вида `plan_change` (D7). */
+  run_id?: string | null;
 }
 
 /** Подтверждение в общей очереди: поля вида зависят от kind (D6, D13). */
 export interface ApprovalQueueItem extends Approval {
   project_id: string;
-  session_id: string;
-  turn_id: string;
+  /** Сессия подтверждения: у вида `plan_change` её может не быть (D7). */
+  session_id: string | null;
+  /** Ход подтверждения: у вида `plan_change` его может не быть (D7). */
+  turn_id: string | null;
   tool_call_id: string | null;
   arguments: Record<string, unknown> | string | null;
+  /** Версия плана, которую подтверждает запрос: только у вида `plan_change` (D7). */
+  plan_version_id: string | null;
+  /** Прогон, во время которого создана версия плана: только у вида `plan_change` (D7). */
+  run_id: string | null;
 }
 
 export interface ApprovalQueue {
@@ -904,4 +921,253 @@ export const NOTIFICATION_KIND_LABELS: Record<NotificationKind, string> = {
   acceptance_requested: 'запрошена приёмка',
   task_blocked: 'задача заблокирована',
   task_done: 'задача готова',
+};
+
+/* Phase 5: движок workflow — планы, версии, прогоны, попытки и бюджет (D12, D14, D15). */
+
+/** Тип ноды плана: роль, приёмка человеком, проверка без модели или вопрос человеку (D3). */
+export type WorkflowNodeType = 'agent' | 'human_approval' | 'gate' | 'question';
+
+export const WORKFLOW_NODE_TYPES: readonly WorkflowNodeType[] = [
+  'agent',
+  'human_approval',
+  'gate',
+  'question',
+] as const;
+
+/** Условие ребра плана: исход попытки ноды (D4). */
+export type WorkflowEdgeCondition = 'success' | 'rework' | 'failure' | 'human_reject';
+
+export const WORKFLOW_EDGE_CONDITIONS: readonly WorkflowEdgeCondition[] = [
+  'success',
+  'rework',
+  'failure',
+  'human_reject',
+] as const;
+
+/** Статус версии плана: подтверждение человека переводит версию в `active` (D7). */
+export type WorkflowVersionStatus = 'pending_approval' | 'active' | 'superseded' | 'rejected';
+
+export const WORKFLOW_VERSION_STATUSES: readonly WorkflowVersionStatus[] = [
+  'pending_approval',
+  'active',
+  'superseded',
+  'rejected',
+] as const;
+
+/** Статус прогона плана на задаче (D10). */
+export type WorkflowRunStatus = 'running' | 'waiting_human' | 'completed' | 'failed' | 'cancelled';
+
+export const WORKFLOW_RUN_STATUSES: readonly WorkflowRunStatus[] = [
+  'running',
+  'waiting_human',
+  'completed',
+  'failed',
+  'cancelled',
+] as const;
+
+/** Статус попытки ноды (D8). */
+export type WorkflowAttemptStatus =
+  'queued' | 'running' | 'waiting_human' | 'succeeded' | 'failed' | 'cancelled';
+
+export const WORKFLOW_ATTEMPT_STATUSES: readonly WorkflowAttemptStatus[] = [
+  'queued',
+  'running',
+  'waiting_human',
+  'succeeded',
+  'failed',
+  'cancelled',
+] as const;
+
+/** Исход попытки ноды: условие ребра, по которому выбирается следующая нода (D4). */
+export type WorkflowAttemptOutcome = 'success' | 'rework' | 'failure' | 'human_reject';
+
+export const WORKFLOW_ATTEMPT_OUTCOMES: readonly WorkflowAttemptOutcome[] = [
+  'success',
+  'rework',
+  'failure',
+  'human_reject',
+] as const;
+
+/** Проверка ноды типа `gate`: вид проверки, вид артефакта и минимальное число (D3, D9). */
+export interface WorkflowGateCheck {
+  kind: 'artifact_exists' | 'artifact_count_min';
+  artifact_kind?: string | null;
+  min_count?: number | null;
+}
+
+/**
+ * Нода плана: общие поля и параметры типа.
+ *
+ * Параметры типа необязательны в клиентском типе: план приходит как JSON, и
+ * лишние поля конкретной ноды не обязаны присутствовать (D2, D3).
+ */
+export interface WorkflowPlanNode {
+  key: string;
+  type: WorkflowNodeType;
+  title: string;
+  max_attempts?: number | null;
+  /** Роль ноды типа `agent`. */
+  role?: string | null;
+  /** Вопрос ноды типа `question`. */
+  question?: string | null;
+  /** Контекст ноды типа `question`. */
+  context?: string | null;
+  /** Проверки ноды типа `gate`. */
+  checks?: WorkflowGateCheck[] | null;
+}
+
+/** Ребро плана: переход из ноды в ноду по условию исхода (D4). */
+export interface WorkflowPlanEdge {
+  from_key: string;
+  to_key: string;
+  condition: WorkflowEdgeCondition;
+}
+
+/** Лимиты плана и прогона: план может только снизить лимиты настроек (D12). */
+export interface WorkflowLimits {
+  cost_usd?: number | null;
+  tokens?: number | null;
+  max_iterations?: number | null;
+  max_rework?: number | null;
+}
+
+/** Определение версии плана: стартовая нода, ноды, рёбра и лимиты (D2). */
+export interface WorkflowPlanDefinition {
+  start: string;
+  nodes: WorkflowPlanNode[];
+  edges: WorkflowPlanEdge[];
+  limits: WorkflowLimits;
+}
+
+/** План задачи: у задачи не больше одного плана (D2). */
+export interface WorkflowPlan {
+  id: string;
+  task_id: string;
+  created_at: string;
+}
+
+/** Версия плана: неизменяемый документ нод, рёбер и лимитов (D2, D7). */
+export interface WorkflowVersion {
+  id: string;
+  version: number;
+  status: WorkflowVersionStatus;
+  definition: WorkflowPlanDefinition;
+  created_at: string;
+  decided_at: string | null;
+  approval_id: string | null;
+  created_by_step_id: string | null;
+  created_by_user_id: string | null;
+}
+
+/** Ответ чтения плана: активная версия и история версий (D15). */
+export interface WorkflowPlanResponse {
+  plan: WorkflowPlan;
+  active_version: WorkflowVersion | null;
+  versions: WorkflowVersion[];
+}
+
+/** Прогон плана на задаче: статус, текущая нода, счётчики и расход (D10, D12). */
+export interface WorkflowRun {
+  id: string;
+  task_id: string;
+  plan_id: string;
+  version_id: string;
+  status: WorkflowRunStatus;
+  current_node_key: string | null;
+  iterations: number;
+  rework_count: number;
+  /** Накопленный расход по стоимости: точная сумма приходит строкой. */
+  spent_cost_usd: number | string;
+  spent_tokens: number;
+  limits: WorkflowLimits;
+  error_code: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+/** Попытка ноды: номер попытки, статус, исход и ссылки на шаг и ход (D8). */
+export interface WorkflowAttempt {
+  id: string;
+  node_key: string;
+  node_type: WorkflowNodeType;
+  role_key: string | null;
+  attempt_number: number;
+  status: WorkflowAttemptStatus;
+  outcome: WorkflowAttemptOutcome | null;
+  error_code: string | null;
+  step_id: string | null;
+  session_id: string | null;
+  turn_id: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+/** Ответ чтения прогона: прогон и его попытки (D15). */
+export interface WorkflowRunResponse {
+  run: WorkflowRun;
+  attempts: WorkflowAttempt[];
+}
+
+/** Ответ изменения бюджета: обновлённый прогон (D12). */
+export interface WorkflowBudgetResponse {
+  run: WorkflowRun;
+}
+
+/** Человекочитаемые названия видов подтверждения. */
+export const APPROVAL_KIND_LABELS: Record<ApprovalKind, string> = {
+  tool_call: 'вызов тулза',
+  task_acceptance: 'приёмка задачи',
+  plan_change: 'версия плана',
+};
+
+/** Человекочитаемые названия типов нод плана. */
+export const WORKFLOW_NODE_TYPE_LABELS: Record<WorkflowNodeType, string> = {
+  agent: 'роль',
+  human_approval: 'приёмка',
+  gate: 'проверка',
+  question: 'вопрос',
+};
+
+/** Человекочитаемые названия условий рёбер плана. */
+export const WORKFLOW_EDGE_CONDITION_LABELS: Record<WorkflowEdgeCondition, string> = {
+  success: 'успех',
+  rework: 'доработка',
+  failure: 'отказ',
+  human_reject: 'отклонение человеком',
+};
+
+/** Человекочитаемые названия статусов версии плана. */
+export const WORKFLOW_VERSION_STATUS_LABELS: Record<WorkflowVersionStatus, string> = {
+  pending_approval: 'ждёт подтверждения',
+  active: 'активная',
+  superseded: 'заменена',
+  rejected: 'отклонена',
+};
+
+/** Человекочитаемые названия статусов прогона. */
+export const WORKFLOW_RUN_STATUS_LABELS: Record<WorkflowRunStatus, string> = {
+  running: 'выполняется',
+  waiting_human: 'ждёт человека',
+  completed: 'завершён',
+  failed: 'ошибка',
+  cancelled: 'отменён',
+};
+
+/** Человекочитаемые названия статусов попытки ноды. */
+export const WORKFLOW_ATTEMPT_STATUS_LABELS: Record<WorkflowAttemptStatus, string> = {
+  queued: 'в очереди',
+  running: 'выполняется',
+  waiting_human: 'ждёт человека',
+  succeeded: 'успешно',
+  failed: 'ошибка',
+  cancelled: 'отменён',
+};
+
+/** Человекочитаемые названия исходов попытки ноды. */
+export const WORKFLOW_ATTEMPT_OUTCOME_LABELS: Record<WorkflowAttemptOutcome, string> = {
+  success: 'успех',
+  rework: 'доработка',
+  failure: 'отказ',
+  human_reject: 'отклонение человеком',
 };
