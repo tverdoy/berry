@@ -11,6 +11,7 @@ import asyncio
 import socket
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -27,14 +28,20 @@ from app.agent.models import (
     TURN_SUCCEEDED,
 )
 from app.agent.runtime import execute_turn
+from app.agent.sessions import create_role_session
+from app.agent.turns import send_message
+from app.coo.models import CooAnalysis, CooFinding, Improvement
+from app.coo.tools.imp_create import ImpCreateTool
 from app.core.config import get_settings
 from app.office.artifacts import create_artifact
 from app.office.contracts import ERROR_INVALID_SURFACE
+from app.office.roles import ROLE_COO
 from app.office.tasks import create_task
 from app.office.tools.open_surface import OpenSurfaceTool
-from app.tools.catalog import OPEN_SURFACE_SPEC, TASK_CREATE_SPEC
+from app.tools.catalog import IMP_CREATE_SPEC, OPEN_SURFACE_SPEC, TASK_CREATE_SPEC
 from app.tools.contracts import (
     TOOL_CALL_FAILED,
+    TOOL_CALL_SUCCEEDED,
     TOOL_MODE_ALLOWED,
     ToolBinding,
     ToolResult,
@@ -53,6 +60,7 @@ from tests.agent_helpers import (
     read_messages,
     read_stream_events,
     read_turn,
+    seed_model_chain,
     stream_text,
 )
 
@@ -505,3 +513,123 @@ async def test_fake_provider_unknown_surface_is_rejected(
     ]
     events = await read_stream_events(db_session, setup.session_id)
     assert [event for event in events if event.type == STREAM_SURFACE_OPEN] == []
+
+
+# Контекст хода COO: агрегаты окна и сводка находок.
+COO_FINDING_LINE = (
+    "- kind=rework_spike | severity=warning | subject_type=project "
+    "| subject_id={project_id} | metric_key=rework_rate "
+    "| observed=0.5 | baseline=0.1 | threshold=0.25 | tentative=False"
+)
+COO_CONTEXT = (
+    "Анализ COO по проекту {project_id}.\n"
+    "Окно: 2026-11-23T00:00:00+00:00 — 2026-12-07T00:00:00+00:00.\n"
+    "Проекция метрик: consistency=current, base_seq=42, lag_events=0.\n"
+    "\n"
+    "Агрегаты метрик окна (metric_key, dimension, count, sum, mean, p50, p90):\n"
+    "- rework_rate |  | count=20 | sum=10 | mean=0.5 | p50=- | p90=-\n"
+    "\n"
+    "Находки (1):\n"
+    f"{COO_FINDING_LINE}\n"
+    "\n"
+    "Оформи предложение улучшения через тулз imp_create: перечисли находки этого анализа.\n"
+)
+
+
+async def test_fake_provider_coo_scenario_creates_improvement(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+    fake_provider_url: str,
+) -> None:
+    """Сценарий COO вызывает `imp_create`: предложение создаётся с доказательствами (D13).
+
+    Контекст хода несёт агрегаты и находки, а идентификатор находки приходит
+    переопределением в метке: провайдер не знает базу.
+    """
+
+    await seed_model_chain(
+        db_session,
+        workspace_id=workspace_id,
+        models=[ModelSpec(base_url=fake_provider_url, supports_tools=True)],
+        api_key=DEFAULT_API_KEY,
+    )
+    analysis = CooAnalysis(
+        workspace_id=workspace_id,
+        project_id=project_id,
+        window_start=datetime(2026, 11, 23, tzinfo=UTC),
+        window_end=datetime(2026, 12, 7, tzinfo=UTC),
+        status="succeeded",
+        findings_count=1,
+        trigger="manual",
+    )
+    db_session.add(analysis)
+    await db_session.flush()
+    finding = CooFinding(
+        workspace_id=workspace_id,
+        project_id=project_id,
+        analysis_id=analysis.id,
+        kind="rework_spike",
+        severity="warning",
+        subject_type="project",
+        subject_id=str(project_id),
+        metric_key="rework_rate",
+        observed_value=0.5,
+        baseline_value=0.1,
+        threshold=0.25,
+    )
+    db_session.add(finding)
+    await db_session.flush()
+    finding_id = str(finding.id)
+    task = await create_task(
+        db_session, workspace_id=workspace_id, project_id=project_id, title="Задача офиса"
+    )
+    agent_session = await create_role_session(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        role_key=ROLE_COO,
+        task_id=task.id,
+    )
+    await db_session.flush()
+    content = (
+        COO_CONTEXT.format(project_id=project_id)
+        + '\n[office:coo_imp_create {"finding_ids": ["'
+        + finding_id
+        + '"]}]'
+    )
+    sent = await send_message(db_session, agent_session=agent_session, content=content)
+    turn = sent.turn
+    await db_session.commit()
+
+    registry = TurnToolRegistry(
+        {"imp_create": ToolBinding(spec=IMP_CREATE_SPEC, builtin=ImpCreateTool())},
+        {"imp_create": TOOL_MODE_ALLOWED},
+    )
+    result = await execute_turn(
+        turn_id=turn.id,
+        job_id=turn.job_id,
+        registry=registry,
+        executor_factory=lambda scope: TurnToolExecutor(scope=scope),
+    )
+
+    assert result == TURN_SUCCEEDED
+    calls = await _tool_calls(db_session, agent_session.id)
+    assert [(call.name, call.status) for call in calls] == [("imp_create", TOOL_CALL_SUCCEEDED)]
+
+    db_session.expire_all()
+    improvements = list(
+        (await db_session.execute(select(Improvement).where(Improvement.project_id == project_id)))
+        .scalars()
+        .all()
+    )
+    assert len(improvements) == 1
+    improvement = improvements[0]
+    assert improvement.status == "proposed"
+    assert improvement.severity == "warning"
+    assert improvement.finding_ids == [finding_id]
+    evidence = improvement.evidence
+    assert evidence["findings_count"] == 1
+    assert evidence["findings"][0]["observed_value"] == 0.5
+    assert evidence["findings"][0]["threshold"] == 0.25

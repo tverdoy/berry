@@ -26,6 +26,7 @@ from app.agent.models import (
 from app.agent.providers import create_model, create_provider
 from app.agent.sessions import create_role_session, create_session
 from app.agent.turns import send_message
+from app.coo.models import Improvement
 from app.core.db import session_scope
 from app.events.models import Event, WorkspaceActivity
 from app.identity.models import Project, User, Workspace
@@ -309,6 +310,18 @@ class Harness:
             model_ids=model_ids,
         )
 
+    async def assign_models(self, models: Sequence[EvalModel]) -> None:
+        """Назначает цепочку моделей workspace: без неё ход не создаётся.
+
+        Сценарий, который готовит ход сам (например, анализ COO), назначает модели
+        без готового хода ассистента.
+        """
+
+        if self.workspace_id is None:
+            raise RuntimeError("Harness.setup() не вызван")
+        async with session_scope() as session:
+            await self._assign_models(session, models)
+
     async def prepare_turn(
         self,
         *,
@@ -489,6 +502,19 @@ class Harness:
         async with session_scope() as session:
             result = await session.execute(
                 select(Question).where(Question.turn_id == turn_id).order_by(Question.asked_at)
+            )
+            return list(result.scalars().all())
+
+    async def improvements(self) -> list[Improvement]:
+        """Предложения улучшения проекта прогона по порядку создания."""
+
+        if self.project_id is None:
+            raise RuntimeError("Harness.setup() не вызван")
+        async with session_scope() as session:
+            result = await session.execute(
+                select(Improvement)
+                .where(Improvement.project_id == self.project_id)
+                .order_by(Improvement.created_at)
             )
             return list(result.scalars().all())
 

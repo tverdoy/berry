@@ -8,8 +8,10 @@ import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
+from app.agent.messages import add_message
 from app.agent.models import (
     MESSAGE_ROLE_ASSISTANT,
     MESSAGE_ROLE_SUMMARY,
@@ -25,10 +27,22 @@ from app.agent.models import (
     TURN_CANCELLED,
     TURN_FAILED,
     TURN_SUCCEEDED,
+    AgentSession,
     AgentTurn,
 )
 from app.agent.runtime import execute_turn
 from app.agent.turns import request_cancel
+from app.coo.analysis import run_analysis
+from app.coo.contracts import (
+    ANALYSIS_SUCCEEDED,
+    FINDING_KIND_REWORK_SPIKE,
+    IMP_PROPOSED,
+    METRIC_REWORK_RATE,
+    SEVERITY_WARNING,
+    TRIGGER_MANUAL,
+)
+from app.coo.events import IMP_CREATED
+from app.coo.models import CooMetricBucket
 from app.core.config import Settings, get_settings
 from app.core.db import session_scope
 from app.office.approvals import DECISION_APPROVE, DECISION_DENY
@@ -838,6 +852,177 @@ async def step_requests_acceptance_and_closes_on_approval(harness: Harness) -> N
     )
 
 
+# Окно анализа COO: базовое окно без аномалии и окно анализа со всплеском rework.
+COO_NOW = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
+COO_BASELINE_DAY = datetime(2026, 11, 10, tzinfo=UTC)
+COO_WINDOW_DAY = datetime(2026, 12, 6, tzinfo=UTC)
+# Доля rework: в базовом окне 0.1, в окне анализа 0.5 при пороге 0.25.
+COO_BASELINE_COUNT = 20
+COO_BASELINE_SUM = 2.0
+COO_WINDOW_COUNT = 20
+COO_WINDOW_SUM = 10.0
+
+
+def _close(value: object, expected: float) -> bool:
+    """Число близко к ожидаемому: доли и агрегаты считаются с округлением."""
+
+    if not isinstance(value, int | float):
+        return False
+    return abs(float(value) - expected) < 1e-9
+
+
+async def _seed_rework_buckets(harness: Harness) -> None:
+    """Корзины метрик: базовое окно без аномалии, окно анализа со всплеском rework."""
+
+    async with session_scope() as session:
+        session.add(
+            CooMetricBucket(
+                workspace_id=harness.workspace_id,
+                project_id=harness.project_id,
+                bucket_start=COO_BASELINE_DAY,
+                metric_key=METRIC_REWORK_RATE,
+                dimension="",
+                count=COO_BASELINE_COUNT,
+                sum_value=COO_BASELINE_SUM,
+            )
+        )
+        session.add(
+            CooMetricBucket(
+                workspace_id=harness.workspace_id,
+                project_id=harness.project_id,
+                bucket_start=COO_WINDOW_DAY,
+                metric_key=METRIC_REWORK_RATE,
+                dimension="",
+                count=COO_WINDOW_COUNT,
+                sum_value=COO_WINDOW_SUM,
+            )
+        )
+
+
+async def coo_analysis_finds_anomaly_and_creates_improvement(harness: Harness) -> None:
+    """Анализ COO находит аномалию, а роль `coo` заводит IMP с доказательствами (D6, D13).
+
+    Провайдер не знает базу, поэтому идентификатор находки ход получает переопределением
+    в метке сценария: слой COO кладёт в контекст сводки находок без идентификаторов.
+    """
+
+    if harness.workspace_id is None or harness.project_id is None:
+        raise AssertionError("Прогон без workspace и проекта")
+
+    await harness.assign_models([_tool_model(harness)])
+    await _seed_rework_buckets(harness)
+
+    async with session_scope() as session:
+        outcome = await run_analysis(
+            session,
+            workspace_id=harness.workspace_id,
+            project_id=harness.project_id,
+            trigger=TRIGGER_MANUAL,
+            now=COO_NOW,
+        )
+        analysis_status = outcome.analysis.status
+        findings = outcome.findings
+        finding_kind = findings[0].kind if findings else ""
+        observed = findings[0].observed_value if findings else None
+        threshold = findings[0].threshold if findings else None
+        finding_id = str(findings[0].id) if findings else ""
+        session_id = outcome.session_id
+        turn_id = outcome.turn_id
+
+    _expect(analysis_status == ANALYSIS_SUCCEEDED, f"Статус анализа: {analysis_status}")
+    _expect(len(findings) == 1, f"Находок анализа: {len(findings)}, ожидалась одна")
+    _expect(finding_kind == FINDING_KIND_REWORK_SPIKE, f"Вид находки: {finding_kind}")
+    _expect(_close(observed, 0.5), f"Наблюдаемое значение находки: {observed}")
+    _expect(_close(threshold, 0.25), f"Порог находки: {threshold}")
+    if session_id is None or turn_id is None:
+        raise AssertionError("Анализ не запустил ход роли COO")
+
+    # Провайдер не знает базу: идентификатор находки ходу передаётся меткой сценария.
+    async with session_scope() as session:
+        agent_session = await session.get(AgentSession, session_id)
+        if agent_session is None:
+            raise AssertionError("Сессия роли COO не найдена")
+        await add_message(
+            session,
+            agent_session=agent_session,
+            role=MESSAGE_ROLE_USER,
+            content=f'[office:coo_imp_create {{"finding_ids": ["{finding_id}"]}}]',
+            turn_id=turn_id,
+        )
+
+    row = await harness.turn(turn_id)
+    if row.job_id is None:
+        raise AssertionError("Ход анализа без задачи в очереди")
+    coo_turn = EvalTurn(session_id=session_id, turn_id=turn_id, job_id=row.job_id)
+    driver = EvalSandboxDriver()
+    with _sandbox_root() as root:
+        result = await _run_with_tools(coo_turn, driver=driver, sandbox_root=root)
+    _expect(result == TURN_SUCCEEDED, f"Ход анализа завершился со статусом {result}")
+
+    improvements = await harness.improvements()
+    _expect(
+        len(improvements) == 1,
+        f"Предложений улучшения: {len(improvements)}, ожидалось одно",
+    )
+    improvement = improvements[0]
+    _expect(improvement.status == IMP_PROPOSED, f"Статус предложения: {improvement.status}")
+    _expect(
+        improvement.severity == SEVERITY_WARNING,
+        f"Серьёзность предложения: {improvement.severity}",
+    )
+    _expect(
+        improvement.finding_ids == [finding_id],
+        f"Ссылки предложения на находки: {improvement.finding_ids}",
+    )
+
+    evidence = improvement.evidence
+    _expect(
+        evidence.get("findings_count") == 1,
+        f"Находок в доказательствах: {evidence.get('findings_count')}",
+    )
+    _expect(
+        evidence.get("severity") == SEVERITY_WARNING,
+        f"Серьёзность в доказательствах: {evidence.get('severity')}",
+    )
+    finding_evidence = evidence.get("findings") or []
+    _expect(
+        len(finding_evidence) == 1,
+        f"Находок в доказательствах: {len(finding_evidence)}, ожидалась одна",
+    )
+    if finding_evidence:
+        item = finding_evidence[0]
+        _expect(
+            item.get("finding_id") == finding_id,
+            f"Находка в доказательствах: {item.get('finding_id')}",
+        )
+        _expect(
+            _close(item.get("observed_value"), 0.5),
+            f"Наблюдаемое значение в доказательствах: {item.get('observed_value')}",
+        )
+        _expect(
+            _close(item.get("baseline_value"), 0.1),
+            f"Базовое значение в доказательствах: {item.get('baseline_value')}",
+        )
+        _expect(
+            _close(item.get("threshold"), 0.25),
+            f"Порог в доказательствах: {item.get('threshold')}",
+        )
+    metrics = evidence.get("metrics") or []
+    _expect(len(metrics) == 1, f"Агрегатов в доказательствах: {len(metrics)}, ожидался один")
+    if metrics:
+        _expect(
+            metrics[0].get("metric_key") == METRIC_REWORK_RATE,
+            f"Метрика в доказательствах: {metrics[0].get('metric_key')}",
+        )
+        _expect(
+            metrics[0].get("count") == COO_WINDOW_COUNT,
+            f"Наблюдений в доказательствах: {metrics[0].get('count')}",
+        )
+
+    types = [event.type for event in await harness.events()]
+    _expect(IMP_CREATED in types, "Событие imp.created не опубликовано")
+
+
 CASES: tuple[Case, ...] = (
     Case(
         "stream_matches_message",
@@ -947,6 +1132,12 @@ CASES: tuple[Case, ...] = (
         "step_requests_acceptance_and_closes_on_approval",
         "роль запрашивает приёмку, подтверждение закрывает задачу и шаг",
         step_requests_acceptance_and_closes_on_approval,
+        fake_only=True,
+    ),
+    Case(
+        "coo_analysis_finds_anomaly_and_creates_improvement",
+        "анализ COO находит аномалию и заводит IMP с доказательствами",
+        coo_analysis_finds_anomaly_and_creates_improvement,
         fake_only=True,
     ),
 )
