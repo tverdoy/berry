@@ -43,17 +43,19 @@
 
 Альтернативы: новый пакет `app/surfaces` — параллельная сущность со своей моделью; чтение таблиц напрямую в маршруте — обход слоёв и обход правил проекций; импорт `app.workflow` в `app.office` — цикл импортов.
 
-### D2. Поток поверхностей — один SSE-канал поверх журнала событий
+### D2. Поток поверхностей — расширение существующего SSE-канала журнала событий
 
-Новый маршрут `GET /workspaces/{workspace_id}/stream`: отдаёт события журнала workspace в порядке `seq`, поддерживает курсор и возобновление (`cursor=0` — с начала), принимает сужение до проекта (`project_id`) и heartbeat. Событие в потоке — это тип, `seq`, время и payload существующего доменного события.
+Второго канала Phase 6 не заводит: поток поверхностей — это существующий маршрут `GET /api/events/stream`, расширенный сужением до проекта (`project_id`) и персональной раздачей `notification.created` только получателю. Курсор остаётся прежним — параметр `after_seq` и заголовок `Last-Event-ID`; `after_seq=0` означает чтение с начала. Право на поток — существующее `events.read` с областью `events:read`; новое действие `surface.read` относится только к реестру поверхностей и маршруту `GET /projects/{pid}/surfaces`. Событие в потоке — это тип, `seq`, время и payload существующего доменного события.
+
+Клиент потока — отдельный модуль `frontend/src/surfaces/stream-client.ts` поверх того же транспортного контракта (`after_seq`, заголовок `Last-Event-ID`, возобновление с последнего курсора): существующий `frontend/src/assistant/stream-client.ts` привязан к кадрам хода агента (`turnId`, `AgentStreamEventType`), а поток поверхностей отдаёт доменные события журнала (`seq`, `type`, `payload`).
 
 Почему: журнал — источник истины, а все нужные поверхности (граф, очереди, уведомления, статусы задач) меняются по доменным событиям. Один канал вместо SSE на каждую сущность, и новых типов событий не нужно.
 
-Альтернативы: отдельный SSE на задачу, очередь и workspace — несколько каналов, дублирование доставки и сложные правила подписки; WebSocket — новая зависимость и протокол поверх HTTP-инфраструктуры; опрос API раз в N секунд — задержка, «плинг» и нагрузка, которую Phase 6 как раз убирает.
+Альтернативы: отдельный маршрут поверхностей поверх того же журнала — второй канал с тем же контрактом, две реализации доставки и рассинхрон курсоров; SSE на задачу, очередь и workspace — несколько каналов, дублирование доставки и сложные правила подписки; WebSocket — новая зависимость и протокол поверх HTTP-инфраструктуры; опрос API раз в N секунд — задержка, «плинг» и нагрузка, которую Phase 6 как раз убирает.
 
 ### D3. Новых типов событий Phase 6 не заводит
 
-Поток отдаёт существующие события журнала: `task.status_changed`, `workflow.attempt_started`, `workflow.attempt_finished`, `workflow.run_started`, `workflow.run_finished`, `workflow.budget_changed`, `workflow.limits_reached`, `question.asked`, `question.answered`, `approval.requested`, `approval.approved`, `approval.denied`, `approval.expired`, `artifact.created`, `notification.created`.
+Поток отдаёт существующие события журнала: `task.status_changed`, `task.step_resumed`, `workflow.attempt_started`, `workflow.attempt_finished`, `workflow.run_started`, `workflow.run_finished`, `workflow.budget_changed`, `workflow.limits_reached`, `question.asked`, `question.answered`, `approval.requested`, `approval.approved`, `approval.denied`, `approval.expired`, `artifact.created`, `notification.created`.
 
 Почему: по правилам Phase 4 (D11) и Phase 5 (D14) payload этих событий содержит только идентификаторы, статусы, коды, счётчики и суммы. Значит, тексты задач, вопросов, ответов, payload handoff и содержимое артефактов в поток, логи, метрики и спаны не попадают — это наследуется, а не проверяется заново.
 
@@ -61,7 +63,7 @@
 
 ### D4. Сужение потока до проекта
 
-Событие принадлежит проекту, если его payload содержит `project_id` проекта или если `task_id` события указывает на задачу этого проекта; сервер разрешает принадлежность одним запросом к журналу. События `notification.created` доставляются только своему получателю.
+Сужение — параметр `project_id` существующего маршрута `GET /api/events/stream`. Событие принадлежит проекту, если его payload содержит `project_id` проекта или если `task_id` события указывает на задачу этого проекта; сервер разрешает принадлежность одним запросом к журналу. События `notification.created` доставляются только своему получателю — персональная раздача в маршруте, а не фильтр клиента.
 
 Почему: граф и поверхность задачи не должны получать события чужих проектов, а workspace-поток должен оставаться пригодным для очередей. Уведомления — личные данные участника, а не проекта.
 
@@ -95,13 +97,15 @@
 
 `POST /questions/{question_id}/answer` и `POST /approvals/{approval_id}/decide` возвращают не только запись, но и обновлённые статусы шага, задачи и прогона (при наличии прогона). Сигнал движку `workflow.advance` ставит Phase 5 (её D10) — Phase 6 движок не трогает.
 
+Маршруты подтверждений Phase 6 реализует в новом виде: `GET /approvals` с фильтрами `status`, `kind`, `project_id` и `POST /approvals/{approval_id}/decide`. Пока задача 5.3 Phase 4 не выполнена, действуют старые маршруты `POST /workspaces/{wid}/projects/{pid}/approvals/{id}/approve` и `POST /workspaces/{wid}/projects/{pid}/approvals/{id}/deny`; Phase 6 реализуется после архивации Phase 4 и Phase 5 и целится в новые маршруты.
+
 Почему: критерий фазы — «ответы и апрувы доходят до движка без перезагрузки». Без состояния в ответе панель обновлялась бы только по потоку, а с потоком и без ответа — окно рассинхрона между кликом и подтверждением.
 
 Альтернативы: обновлять только по потоку — медленнее и без гарантии; оптимистичное обновление на клиенте — риск показать «готово» там, где решение ещё не принято.
 
 ### D9. Настройки — одна поверхность с разделами поверх существующих маршрутов
 
-Поверхность настроек проекта имеет разделы `tools`, `repository`, `mcp`, `roles`, `models` и читает существующие маршруты: `GET /projects/{pid}/tools`, `GET` и `PUT /projects/{pid}/repository`, `GET` и `POST`/`PATCH`/`DELETE` маршруты `/projects/{pid}/mcp-servers`, `GET /projects/{pid}/roles`, `GET` и `PUT /projects/{pid}/roles/{role_key}/assignment`, `GET` и `PUT /projects/{pid}/model-assignments`, `GET /workspaces/{wid}/model-assignments`, `GET /workspaces/{wid}/providers`. Агрегата с новым контрактом нет.
+Поверхность настроек проекта имеет разделы `tools`, `repository`, `mcp`, `roles`, `models` и читает существующие маршруты: `GET /workspaces/{wid}/projects/{pid}/tools`, `GET` и `PUT /workspaces/{wid}/projects/{pid}/repository`, `GET` и `POST`/`PATCH`/`DELETE` маршруты `/workspaces/{wid}/projects/{pid}/mcp-servers`, `GET` и `PUT /workspaces/{wid}/projects/{pid}/model-assignments`, `GET /projects/{pid}/roles`, `GET` и `PUT /projects/{pid}/roles/{role_key}/assignment`, `GET /workspaces/{wid}/model-assignments`, `GET /workspaces/{wid}/providers`. Агрегата с новым контрактом нет.
 
 Почему: «расширение настроек поверх `project-tools` Phase 3» — это про оболочку настроек и навигацию, а не про новые сущности; права и проверки остаются у существующих маршрутов, а не дублируются в агрегате.
 
@@ -141,7 +145,7 @@ Phase 6 даёт настройку роли — назначение цепоч
 
 ### D14. Права и области
 
-Новое действие `surface.read` (все роли workspace) и область `surfaces:read` — для потока поверхностей. Очереди читаются по `question.read` и `approval.read`, действие человека — по `question.answer` и `approval.decide`; граф — по `workflow.read`; артефакты — по `artifact.read`; разделы настроек — по `tool.read`, `repository.read`, `mcp.read`, `role.read`, `provider.read`, а изменения — по `tool.manage`, `repository.manage`, `mcp.manage`, `provider.manage`.
+Новое действие `surface.read` (все роли workspace) и область `surfaces:read` — только для реестра поверхностей и маршрута `GET /projects/{pid}/surfaces`. Поток поверхностей — расширение существующего `GET /api/events/stream`, поэтому право на него остаётся существующим `events.read` с областью `events:read`. Очереди читаются по `question.read` и `approval.read`, действие человека — по `question.answer` и `approval.decide`; граф — по `workflow.read`; артефакты — по `artifact.read`; разделы настроек — по `tool.read`, `repository.read`, `mcp.read`, `role.read`, `provider.read`, а изменения — по `tool.manage`, `repository.manage`, `mcp.manage`, `provider.manage`.
 
 Почему: одна проверка прав в policy-слое, ни одно действие не проверяет право в обработчике; новые области не плодят старые.
 
@@ -187,22 +191,23 @@ Phase 6 даёт настройку роли — назначение цепоч
 
 ### Новые маршруты
 
-- `GET /workspaces/{workspace_id}/stream` — SSE потока поверхностей. Параметры: `cursor` (по умолчанию 0 — с начала), `project_id` (необязательное сужение), `keepalive_seconds` — серверная настройка. Событие: `id` (номер `seq`), `type` (тип доменного события), `occurred_at`, `payload`. Право — `surface.read`, область токена — `surfaces:read`.
 - `GET /workspaces/{workspace_id}/queues` — очереди человека. Параметры: `project_id`, `kind` (для подтверждений), `limit` (по умолчанию `BERRY_SURFACE_QUEUE_LIMIT`). Ответ: `questions[]`, `approvals[]`, `counts` (по видам). Право — `question.read` и `approval.read`.
+- `GET /projects/{project_id}/surfaces` — реестр поверхностей проекта. Право — `surface.read`, область токена — `surfaces:read`.
 
 ### Изменённые маршруты
 
+- `GET /api/events/stream` — расширение существующего SSE-канала журнала: добавлен параметр сужения `project_id` и персональная раздача `notification.created` только получателю. Курсор — существующий `after_seq` и заголовок `Last-Event-ID`; `after_seq=0` — чтение с начала. Событие: `id` (номер `seq`), `type` (тип доменного события), `occurred_at`, `payload`. Право — существующее `events.read`, область токена — `events:read`.
 - `GET /artifacts/{artifact_id}` — добавлены `size_bytes` и `truncated`.
 - `POST /questions/{question_id}/answer` — добавлены `task` и `run`.
 - `POST /approvals/{approval_id}/decide` — добавлены `task` и `run`.
 
 ### Маршруты Phase 2–5, которые Phase 6 использует без изменений
 
-`GET /tasks/{task_id}/workflow`, `GET /tasks/{task_id}/workflow/run`, `GET /projects/{pid}/roles`, `GET` и `PUT /projects/{pid}/roles/{role_key}/assignment`, `GET` и `PUT /projects/{pid}/model-assignments`, `GET /workspaces/{wid}/model-assignments`, `GET /workspaces/{wid}/providers`, `GET /projects/{pid}/tools`, `PUT /projects/{pid}/tools/{tool}`, `GET` и `PUT /projects/{pid}/repository`, маршруты `/projects/{pid}/mcp-servers`, `GET /notifications`, `GET /notifications/unread-count`, `POST /notifications/{id}/read`.
+`GET /tasks/{task_id}/workflow`, `GET /tasks/{task_id}/workflow/run`, `GET /projects/{pid}/roles`, `GET` и `PUT /projects/{pid}/roles/{role_key}/assignment`, `GET` и `PUT /workspaces/{wid}/projects/{pid}/model-assignments`, `GET /workspaces/{wid}/model-assignments`, `GET /workspaces/{wid}/providers`, `GET /workspaces/{wid}/projects/{pid}/tools`, `PUT /workspaces/{wid}/projects/{pid}/tools/{tool}`, `GET` и `PUT /workspaces/{wid}/projects/{pid}/repository`, маршруты `/workspaces/{wid}/projects/{pid}/mcp-servers`, `GET /notifications`, `GET /notifications/unread-count`, `POST /notifications/{id}/read`.
 
 ### События
 
-Новых типов событий нет (D3). Поток доставляет существующие типы Phase 4 и Phase 5. Правила payload, установленные этими фазами, действуют и здесь: только идентификаторы, статусы, роли, коды, счётчики, суммы и длины.
+Новых типов событий нет (D3). Поток доставляет существующие типы Phase 4 и Phase 5, включая `task.step_resumed` — возврат шага из `waiting_human` в `running`. Правила payload, установленные этими фазами, действуют и здесь: только идентификаторы, статусы, роли, коды, счётчики, суммы и длины.
 
 ## Риски и как гасим
 
@@ -222,7 +227,10 @@ Phase 6 даёт настройку роли — назначение цепоч
 - Попытка ноды (Phase 5) различает статусы `queued`, `running`, `waiting_human`, `succeeded`, `failed`, `cancelled` и хранит код отказа.
 - Сигнал движку при ответе на вопрос и при решении по подтверждению уже ставится Phase 5 (её D10): Phase 6 не добавляет сигналов и не меняет движок.
 - Подтверждения (Phase 4, Phase 5) хранятся в одной таблице `approvals` с видами `tool_call`, `task_acceptance`, `plan_change`; различение видов в очереди опирается на это поле.
-- События потока сессии агента (Phase 4) остаются отдельным каналом: Phase 6 добавляет второй канал — поток поверхностей — и не переносит события хода.
+- События потока сессии агента (Phase 4) остаются отдельным каналом: Phase 6 не добавляет второго канала, а расширяет существующий `GET /api/events/stream` сужением по проекту и персональной раздачей `notification.created`; события хода не переносятся.
+- Курсор потока журнала — существующий `after_seq` с заголовком `Last-Event-ID`; `after_seq=0` означает чтение с начала. Phase 6 не вводит параметр `cursor` и не меняет имя параметра.
+- Право на поток поверхностей — существующее `events.read` (область `events:read`); действие `surface.read` (область `surfaces:read`) относится только к реестру поверхностей и маршруту `GET /projects/{pid}/surfaces`.
+- Подтверждения Phase 4 до задачи 5.3 доступны по старым маршрутам `POST /workspaces/{wid}/projects/{pid}/approvals/{id}/approve` и `POST /workspaces/{wid}/projects/{pid}/approvals/{id}/deny`; после 5.3 — `GET /approvals` с фильтрами `status`, `kind`, `project_id` и `POST /approvals/{approval_id}/decide`. Phase 6 реализуется после архивации Phase 4 и Phase 5 и целится в новые маршруты.
 - Тулз `open_surface` (Phase 4) принимает `surface` и `params` и возвращает `invalid_surface`; Phase 6 расширяет допустимый набор поверхностей и добавляет в `params` идентификатор артефакта.
 - Каталог ролей (Phase 4) остаётся кодом; маршруты `GET /projects/{pid}/roles` и `PUT /projects/{pid}/roles/{role_key}/assignment` дают каталог с эффективной цепочкой и областью назначения.
 

@@ -3,11 +3,11 @@
 ## 1. Контракты, конфигурация, миграция и события
 
 - [ ] 1.1 Добавить настройки `BERRY_SANDBOX_DOCKER_MODE`, `BERRY_SANDBOX_DOCKER_HOST`, `BERRY_SANDBOX_DOCKER_CERT_PATH` и `BERRY_AGENT_MAX_CONCURRENT_WAITING_TURNS` в `backend/app/core/config.py`, описать их в `docs/DEVELOPMENT.md` и `deploy/.env.example`; проверить `tests/unit/test_config_validation.py` и `tests/unit/test_development_doc.py`
-- [ ] 1.2 Создать миграцию `0014_hardening` со столбцом `sandbox_runs.docker_mode` и значением `unknown` для существующих строк; проверить `uv run alembic upgrade head`, `uv run alembic downgrade -1`, `uv run alembic check` и integration-тестом значение существующих строк
+- [ ] 1.2 Создать миграцию `0016_hardening` со столбцом `sandbox_runs.docker_mode` и значением `unknown` для существующих строк; проверить `uv run alembic upgrade head`, `uv run alembic downgrade -1`, `uv run alembic check` и integration-тестом значение существующих строк; номер миграции определяется порядком мерджа (Phase 7 занимает `0014`–`0015`) и перепроверяется перед реализацией
 - [ ] 1.3 Реализовать проверку конфигурации: production запрещает режимы `local_rootful` и `proxy`, режим `rootless` запрещает `BERRY_SANDBOX_UID` и `BERRY_SANDBOX_GID` равные 0; проверить `tests/unit/test_config_validation.py`
-- [ ] 1.4 Добавить поле `docker_mode` в payload события `sandbox.run_started` и в запись `sandbox_runs`; проверить `tests/unit/test_tools_events.py` и `tests/unit/test_events_registry.py`
+- [ ] 1.4 Добавить поле `docker_mode` в payload события `sandbox.run_started` как новую `schema_version` 2 (реестр `backend/app/events/registry.py` регистрирует версию 2 рядом с версией 1), в запись `sandbox_runs` и в `docs/EVENT_LOG.md`; чтение журнала и проекции понимают обе версии, история не переписывается; проверить `tests/unit/test_tools_events.py` и `tests/unit/test_events_registry.py`, а также тестом, что обе версии payload принимаются и события версии 1 не переписываются
 - [ ] 1.5 Добавить метрики `sandbox_daemon_reachable`, `sandbox_daemon_info{mode}`, `worker_active_turns`, `worker_waiting_turns`, `worker_waiting_pool_saturated_total`, `worker_turn_wait_seconds{kind}`, `backup_last_success_timestamp_seconds`, `backup_last_duration_seconds` и `restore_check_failures_total` в `backend/app/observability/metrics.py`; проверить `tests/unit/test_metrics_tools.py` и наличие серий в ответе `/metrics`
-- [ ] 1.6 Добавить режим песочницы в span песочницы и описать новое поле события в `docs/EVENT_LOG.md`; проверить `tests/unit/test_event_log_doc.py` и unit-тестом содержимого span
+- [ ] 1.6 Добавить режим песочницы в span песочницы и описать новую `schema_version` 2 события `sandbox.run_started` с полем `docker_mode` в `docs/EVENT_LOG.md`; проверить `tests/unit/test_event_log_doc.py` и unit-тестом содержимого span
 
 ## 2. Режимы запуска песочницы
 

@@ -5,7 +5,7 @@
 См. `proposal.md` — Why. Что важно для подхода:
 
 - В репозитории есть событийный журнал с проекциями и снапшотами (`app/events/`), слой офиса `app/office/` (задачи, шаги, handoff, вопросы, подтверждения, артефакты, уведомления) и слой движка `app/workflow/` (планы, версии, прогоны, попытки, бюджет). Phase 4 и Phase 5 в работе: разделы 2–11 их `tasks.md` не закрыты, контракты событий и моделей ещё могут измениться.
-- События Phase 4 и Phase 5 уже несут всё нужное для метрик: `workflow.attempt_finished` — `node_type`, `node_key`, `outcome`, `error_code`, `duration_ms`; `workflow.run_finished` — `spent_cost_usd`, `spent_tokens`, `iterations`, `rework_count`, `error_code`; `task.step_finished` — `role_key`, `status`, `error_code`, `duration_ms`; `question.asked` и `question.answered`; `approval.requested`, `approval.approved`, `approval.denied`.
+- События Phase 4 и Phase 5 уже несут всё нужное для метрик: `workflow.attempt_finished` — `node_type`, `node_key`, `outcome`, `error_code`, `duration_ms`, `task_id`, `run_id`, `attempt_number`; `workflow.run_finished` — `spent_cost_usd`, `spent_tokens`, `iterations`, `rework_count`, `error_code`, `task_id`, `run_id`; `workflow.run_started` — `task_id`, `run_id`; `task.step_finished` — `role_key`, `status`, `error_code`, `duration_ms`; `question.asked` и `question.answered`; `approval.requested`, `approval.approved`, `approval.denied` — в событиях вопросов и подтверждений есть `task_id` и `project_id`.
 - Чтение проекции может отставать от журнала: маршрут активности уже отдаёт `consistency: current|eventual` и `lag_events`. Для COO это не деталь, а условие доверия к выводу.
 - Политика удержания удаляет события класса `default` старше `BERRY_EVENT_RETENTION_DAYS` (90 дней) и класса `audit` старше `BERRY_AUDIT_RETENTION_DAYS` (365 дней); класс задан `CheckConstraint` в таблице `events`.
 - Таблица `agent_usage` — состояние, а не журнал: политика удержания её не трогает. Событие `agent.usage_recorded` живёт в журнале и подчиняется 90-дневному сроку.
@@ -57,9 +57,9 @@
 |---|---|---|
 | `cycle_time` | `workflow.attempt_finished.duration_ms` | `node_type`, `node_key` |
 | `step_cycle_time` | `task.step_finished.duration_ms` | `role_key` |
-| `rework_rate` | исходы `workflow.attempt_finished.outcome` | окно, задача |
-| `human_wait` | интервалы `question.asked` → `question.answered` и `approval.requested` → `approval.approved`/`approval.denied` по времени событий | вид ожидания, роль |
-| `task_cost` | `workflow.run_finished.spent_cost_usd`; для задач без прогона — сумма `agent_usage.cost` по сессиям ролей задачи | задача |
+| `rework_rate` | исходы `workflow.attempt_finished.outcome` | окно, задача (`task_id`) |
+| `human_wait` | интервалы `question.asked` → `question.answered` и `approval.requested` → `approval.approved`/`approval.denied` по времени событий | вид ожидания, роль, задача (`task_id`), проект (`project_id`) |
+| `task_cost` | `workflow.run_finished.spent_cost_usd` (прогон связан с задачей через `task_id` в `workflow.run_finished` и `workflow.run_started`); для задач без прогона — сумма `agent_usage.cost` по сессиям ролей задачи | задача |
 | `failure_reason` | `workflow.attempt_finished.error_code` и `task.step_finished.error_code` | код отказа |
 
 Почему: журнал — единственный источник истины и единственное место, где сохраняется история (перезапуски прогона, смены версий плана, отменённые задачи). Агрегаты по таблицам теряют историю и не воспроизводятся.
@@ -149,7 +149,7 @@
 
 ### D10. Срок хранения событий для метрик — решение открытого вопроса
 
-Вводится третий класс удержания `metrics` с отдельным сроком `BERRY_COO_EVENT_RETENTION_DAYS` (по умолчанию 365 дней). В нём живут события, из которых строится проекция метрик: `workflow.run_finished`, `workflow.attempt_finished`, `task.step_finished`, `question.asked`, `question.answered`, `approval.requested`, `approval.approved`, `approval.denied`, а также сводка `coo.analysis_finished`. Реализация: расширение `CheckConstraint events_retention_class` (миграция `0015`), допустимое значение `metrics` в `EventDefinition.retention_class` и отдельная ветка в политике удержания.
+Вводится третий класс удержания `metrics` с отдельным сроком `BERRY_COO_EVENT_RETENTION_DAYS` (по умолчанию 365 дней). В нём живут события, из которых строится проекция метрик: `workflow.run_finished`, `workflow.attempt_finished`, `task.step_finished`, `question.asked`, `question.answered`, `approval.requested`, `approval.approved`, `approval.denied`, а также сводка `coo.analysis_finished`. Реализация: расширение `CheckConstraint events_retention_class` (миграция `0015`), допустимое значение `metrics` в `EventDefinition.retention_class` (`backend/app/events/registry.py`) и отдельная ветка в политике удержания (`backend/app/events/retention.py`).
 
 Событие `agent.usage_recorded` остаётся в классе `default` (90 дней): стоимость задачи берётся из агрегата прогона `workflow.run_finished.spent_cost_usd`, а для задач без прогона — из таблицы состояния `agent_usage`, которую политика удержания не трогает. Поэтому 90 дней для `agent.usage_recorded` достаточно, а годовой горизонт метрик обеспечивается событиями попыток и прогонов.
 
@@ -231,9 +231,9 @@
 
 ### D17. Уведомление о новом предложении
 
-Вид уведомления `imp_proposed`; получатели — участники проекта с правом `imp.triage`; уведомление ведёт к карточке IMP. Вид добавляется в `app/office/contracts.py` без миграции — колонка вида строковая.
+Вид уведомления `imp_proposed`; получатели — участники проекта с правом `imp.triage`; уведомление ведёт к карточке IMP. Вид добавляется в `app/office/contracts.py` и в перечень `NOTIFICATION_KINDS`, а колонка вида ограничена CHECK-констрейнтом `notifications_kind` в таблице `notifications` — поэтому вид требует миграции: расширение констрейнта значением `imp_proposed` входит в состав миграции `0014_coo` (DROP и CREATE `notifications_kind` с новым списком значений). Откат `0014_coo` возвращает констрейнт к прежнему списку.
 
-Почему: «ничего не висит молча»: предложение COO ждёт человека, пока он о нём не знает, не существует.
+Почему: «ничего не висит молча»: предложение COO ждёт человека, пока он о нём не знает, не существует. Ограничение вида — часть схемы, а не соглашение в коде, поэтому новый вид без миграции не записать.
 
 Альтернативы: только счётчик в дашборде (человек не узнает), email-уведомления (в продукте нет почты), уведомление автору задачи только (триаж не адресат).
 
@@ -252,7 +252,8 @@
 - `coo_findings`: `id`, `workspace_id`, `project_id`, `analysis_id`, `kind`, `severity`, `status` (`open`, `converted`, `dismissed`), `subject_type`, `subject_id`, `task_id` (nullable), `run_id` (nullable), `metric_key`, `observed_value`, `baseline_value`, `threshold`, `evidence` (JSONB), `tentative` (bool), `detected_at`; уникальность `(project_id, kind, subject_type, subject_id, metric_key)`.
 - `improvements`: `id`, `workspace_id`, `project_id`, `title`, `summary`, `problem`, `status`, `severity`, `finding_ids` (JSONB), `evidence` (JSONB), `task_id` (nullable), `result_task_id` (nullable), `created_by_session_id`, `created_by_user_id`, `decided_by`, `decided_at`, `decision_comment`, `created_at`, `updated_at`; частичный уникальный индекс на открытые IMP по проекту и теме.
 - `tasks`: столбец `imp_id` (nullable, soft-ссылка без внешнего ключа — как `task_steps.attempt_id`).
-- `events`: `retention_class` получает значение `metrics`.
+- `events`: `retention_class` получает значение `metrics` — расширение CHECK `events_retention_class` (миграция `0015_event_retention_metrics`) и новое значение в `RetentionClass` в `backend/app/events/registry.py`.
+- `notifications`: CHECK `notifications_kind` расширяется значением `imp_proposed` — в составе миграции `0014_coo`.
 
 Ссылки между таблицами намеренно soft: слой офиса не импортирует слой COO, а цикл внешних ключей Alembic не сверяет.
 
@@ -270,8 +271,8 @@ app/coo/
   improvements.py  IMP: создание, доказательства, решение, конвертация
   analysis.py      запуск анализа: агрегаты, находки, сессия и ход роли COO
   tools/           тулз imp_create поверх контракта app/tools
-app/events/        класс удержания metrics, проекция метрик
-app/office/        вид уведомления imp_proposed, набор роли coo, создание задачи из IMP
+app/events/        класс удержания metrics (registry.py, retention.py), проекция метрик
+app/office/        вид уведомления imp_proposed (contracts.py, notifications.py), набор роли coo, создание задачи из IMP
 app/agent/         сессия роли coo и ход анализа
 app/tools/         каталог и сборка imp_create
 app/worker/        периодическая задача coo.analyze
@@ -302,28 +303,32 @@ app/worker/        периодическая задача coo.analyze
 
 ## Migration Plan
 
-1. `0014_coo`: таблицы `coo_metric_buckets`, `coo_analyses`, `coo_findings`, `improvements`, столбец `tasks.imp_id`, частичные уникальные индексы.
+1. `0014_coo`: таблицы `coo_metric_buckets`, `coo_analyses`, `coo_findings`, `improvements`, столбец `tasks.imp_id`, частичные уникальные индексы, расширение `CheckConstraint notifications_kind` значением `imp_proposed`.
 2. `0015_event_retention_metrics`: расширение `CheckConstraint events_retention_class` значением `metrics`.
-3. Откат: `alembic downgrade -1` дважды; таблицы COO пусты, ограничение `events_retention_class` возвращается к прежнему виду, столбец `tasks.imp_id` удаляется.
-4. Приложение: регистрация событий COO, проекция метрик, периодическая задача `coo.analyze`, метрики и span, маршруты API.
-5. Совместимость: офис и движок работают без слоя COO; слой COO включается постепенно — сначала метрики, потом детекция, потом IMP.
+3. Откат: `alembic downgrade -1` дважды; таблицы COO пусты, ограничения `events_retention_class` и `notifications_kind` возвращаются к прежнему виду, столбец `tasks.imp_id` удаляется.
+4. Номера миграций (`0014_coo`, `0015_event_retention_metrics`) зафиксированы для текущего порядка мерджа: Phase 4 занимает `0010`–`0011`, Phase 5 — `0012`–`0013`, Phase 8 — с `0016`. Номер определяется порядком мерджа и MUST быть перепроверен перед реализацией: при смене порядка номера меняются, порядок миграций и их обратимость сохраняются.
+5. Приложение: регистрация событий COO, проекция метрик, периодическая задача `coo.analyze`, метрики и span, маршруты API.
+6. Совместимость: офис и движок работают без слоя COO; слой COO включается постепенно — сначала метрики, потом детекция, потом IMP.
 
 ## Допущения по контрактам Phase 4 и Phase 5
 
 Phase 4 и Phase 5 в работе, поэтому контракты могут измениться. Ниже — явные допущения, на которых построен план; каждое сверяется с фактической реализацией перед выполнением соответствующей задачи.
 
-- A1. Событие `workflow.attempt_finished` содержит `node_type`, `node_key`, `outcome`, `error_code` и `duration_ms` — источник cycle time, rework и причин провалов. Если состав payload изменится, список читаемых полей обновляется в `app/coo/projection.py`.
-- A2. Событие `workflow.run_finished` содержит `spent_cost_usd`, `spent_tokens`, `iterations`, `rework_count` и `error_code` — источник стоимости и итогов прогона.
+- A1. Событие `workflow.attempt_finished` содержит `node_type`, `node_key`, `outcome`, `error_code`, `duration_ms`, `task_id`, `run_id` и `attempt_number` — источник cycle time по типам нод, rework rate и причин провалов. Если состав payload изменится, список читаемых полей обновляется в `app/coo/projection.py`.
+- A2. Событие `workflow.run_finished` содержит `spent_cost_usd`, `spent_tokens`, `iterations`, `rework_count`, `error_code`, `task_id` и `run_id` — источник стоимости задачи и итогов прогона.
 - A3. Событие `task.step_finished` содержит `role_key`, `status`, `error_code` и `duration_ms` — cycle time по ролям для задач без прогона.
 - A4. Вопрос и решение по подтверждению парятся по `entity_id`; время ожидания считается по `occurred_at` событий. Если в payload появятся явные `asked_at` и `answered_at`, читаются они.
-- A5. Подтверждения различаются видом `kind` (`tool_call`, `task_acceptance`, `plan_change`); в метрике ожидания человека учитываются `task_acceptance` и `plan_change`, `tool_call` не учитывается.
-- A6. Сессия роли хранит `task_id` и `step_id`, а `agent_usage` — таблица состояния; стоимость задачи без прогона считается по сессиям ролей задачи.
-- A7. Таблица `tasks` в Phase 4 не имеет колонки источника — добавляется `imp_id` (nullable, soft-ссылка).
-- A8. Вид уведомления в Phase 4 — строковое значение без ограничения; добавляется `imp_proposed` без миграции.
-- A9. Каталог ролей Phase 4 задаёт набор тулзов строкой; роль `coo` пополняется строкой `imp_create` без изменения структуры каталога.
-- A10. Права и области в Phase 4 и Phase 5 заданы в `app/identity/policy.py` и сверяются с `docs/ACCESS.md` тестом; новые действия добавляются в тот же словарь.
-- A11. Проекции событий в `app/events/projections.py` умеют снапшот и пересборку; проекция метрик использует тот же механизм и пишет позицию в `projection_checkpoints`.
-- A12. План Phase 5 допускает ноды типов `agent`, `human_approval`, `gate`, `question`; разрез метрик по `node_type` не зашивает список типов.
+- A5. События вопросов и подтверждений содержат `task_id` и `project_id` — по ним метрика ожидания человека привязывается к задаче и проекту, а корзина проекции (`coo_metric_buckets`) заполняется без дополнительного поиска по таблицам.
+- A6. Событие `workflow.run_started` содержит `task_id` и `run_id` — ими прогон связывается с задачей, иначе стоимость прогона нельзя отнести к задаче без чтения таблицы прогонов.
+- A7. Проект события для корзины определяется по `project_id` в payload, а при его отсутствии — по `task_id` через таблицу задач. Отсутствие обоих полей делает событие непригодным для метрик по проекту и фиксируется как пропуск при построении проекции.
+- A8. Подтверждения различаются видом `kind` (`tool_call`, `task_acceptance`, `plan_change`); в метрике ожидания человека учитываются `task_acceptance` и `plan_change`, `tool_call` не учитывается.
+- A9. Сессия роли хранит `task_id` и `step_id`, а `agent_usage` — таблица состояния; стоимость задачи без прогона считается по сессиям ролей задачи.
+- A10. Таблица `tasks` в Phase 4 не имеет колонки источника — добавляется `imp_id` (nullable, soft-ссылка).
+- A11. Вид уведомления в Phase 4 ограничен CHECK-констрейнтом `notifications_kind` по списку `NOTIFICATION_KINDS` (`backend/app/office/contracts.py`, констрейнт — `backend/app/office/models.py`); добавление `imp_proposed` требует миграции, расширяющей этот констрейнт (входит в состав `0014_coo`).
+- A12. Каталог ролей Phase 4 задаёт набор тулзов строкой; роль `coo` пополняется строкой `imp_create` без изменения структуры каталога.
+- A13. Права и области в Phase 4 и Phase 5 заданы в `app/identity/policy.py` и сверяются с `docs/ACCESS.md` тестом; новые действия добавляются в тот же словарь.
+- A14. Проекции событий в `app/events/projections.py` умеют снапшот и пересборку; проекция метрик использует тот же механизм и пишет позицию в `projection_checkpoints`.
+- A15. План Phase 5 допускает ноды типов `agent`, `human_approval`, `gate`, `question`; разрез метрик по `node_type` не зашивает список типов.
 
 ## Open Questions
 
