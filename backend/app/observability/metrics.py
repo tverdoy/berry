@@ -241,6 +241,19 @@ GIT_PULL_REQUESTS = Counter(
     "Открытые pull request'ы агента",
     ("result",),
 )
+# Phase 6: поток поверхностей и очереди человека (D15).
+# Метка type — тип доменного события, метка kind — вид записи очереди. Payload события
+# в метрики не попадает: только тип и вид, без идентификаторов и текстов.
+SURFACE_STREAM_EVENTS = Counter(
+    "surface_stream_events_total",
+    "События, доставленные в поток поверхностей",
+    ("type",),
+)
+SURFACE_QUEUE_ITEMS = Counter(
+    "surface_queue_items_total",
+    "Записи очередей человека по виду и результату",
+    ("kind", "result"),
+)
 
 # Служебные значения метки tool: имена MCP-серверов и их тулзов не раскрываются.
 TOOL_LABEL_MCP = "mcp"
@@ -314,6 +327,18 @@ def record_subagent(*, result: str) -> None:
 
 def record_pull_request(*, result: str) -> None:
     GIT_PULL_REQUESTS.labels(result=result).inc()
+
+
+def record_surface_stream_event(*, event_type: str) -> None:
+    """Счётчик доставленных событий потока: метка — тип доменного события (D15)."""
+
+    SURFACE_STREAM_EVENTS.labels(type=event_type).inc()
+
+
+def record_surface_queue_item(*, kind: str, result: str) -> None:
+    """Счётчик показанных записей очереди: вид записи и результат показа (D15)."""
+
+    SURFACE_QUEUE_ITEMS.labels(kind=kind, result=result).inc()
 
 
 def render_metrics() -> tuple[bytes, str]:

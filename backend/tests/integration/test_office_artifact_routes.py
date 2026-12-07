@@ -11,8 +11,15 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from app.core.config import get_settings
 from app.office.artifacts import create_artifact
-from app.office.contracts import ARTIFACT_LINK, ARTIFACT_REPORT, ARTIFACT_SPEC
+from app.office.contracts import (
+    ARTIFACT_DIFF,
+    ARTIFACT_LINK,
+    ARTIFACT_PULL_REQUEST,
+    ARTIFACT_REPORT,
+    ARTIFACT_SPEC,
+)
 from app.office.models import Task
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -217,6 +224,114 @@ async def test_single_artifact_returns_its_fields(
     assert body["url"] is None
     assert body["metadata"] == {"language": "ru"}
     assert body["created_at"]
+
+
+async def test_large_artifact_content_is_truncated(
+    client_factory: ClientFactory,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Большое содержимое обрезается до предела, ответ содержит размер и признак усечения (D6)."""
+
+    monkeypatch.setattr(get_settings(), "surface_artifact_max_bytes", 16)
+    team = await create_team(client_factory, roles=())
+    project_id = await _create_project(team)
+    task_id = await _create_task(team, project_id)
+    content = "Секретное содержимое: " + "x" * 200
+    artifact_id = await _create_artifact(db_session, team, task_id=task_id, content=content)
+
+    response = await team.owner.client.get(f"/api/artifacts/{artifact_id}")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["truncated"] is True
+    assert body["size"] == len(content.encode("utf-8"))
+    assert body["size_bytes"] == body["size"]
+    assert len(body["content"].encode("utf-8")) <= 16
+    assert body["content"] != content
+
+
+async def test_small_artifact_keeps_content_and_reports_size(
+    client_factory: ClientFactory, db_session: AsyncSession
+) -> None:
+    """Малый артефакт отдаётся как раньше: содержимое целиком, усечения нет (D6)."""
+
+    team = await create_team(client_factory, roles=())
+    project_id = await _create_project(team)
+    task_id = await _create_task(team, project_id)
+    artifact_id = await _create_artifact(db_session, team, task_id=task_id)
+
+    response = await team.owner.client.get(f"/api/artifacts/{artifact_id}")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["content"] == CONTENT
+    assert body["truncated"] is False
+    assert body["size"] == len(CONTENT.encode("utf-8"))
+    assert body["size_bytes"] == body["size"]
+
+
+async def test_diff_artifact_returns_line_counts(
+    client_factory: ClientFactory, db_session: AsyncSession
+) -> None:
+    """Метаданные diff содержат число добавленных и удалённых строк (D6)."""
+
+    team = await create_team(client_factory, roles=())
+    project_id = await _create_project(team)
+    task_id = await _create_task(team, project_id)
+    diff = "--- a/file.txt\n+++ b/file.txt\n@@ -1 +1,2 @@\n было\n+ стало\n- лишнее\n"
+    artifact_id = await _create_artifact(
+        db_session,
+        team,
+        task_id=task_id,
+        kind=ARTIFACT_DIFF,
+        title="Diff задачи",
+        content=diff,
+    )
+
+    response = await team.owner.client.get(f"/api/artifacts/{artifact_id}")
+
+    assert response.status_code == 200, response.text
+    metadata = response.json()["metadata"]
+    assert metadata["added_lines"] == 1
+    assert metadata["removed_lines"] == 1
+
+
+async def test_pull_request_artifact_returns_view_metadata(
+    client_factory: ClientFactory, db_session: AsyncSession
+) -> None:
+    """Метаданные pull request содержат провайдера, репозиторий, номер, адрес и ветки (D6)."""
+
+    team = await create_team(client_factory, roles=())
+    project_id = await _create_project(team)
+    task_id = await _create_task(team, project_id)
+    artifact_id = await _create_artifact(
+        db_session,
+        team,
+        task_id=task_id,
+        kind=ARTIFACT_PULL_REQUEST,
+        title="Pull request задачи",
+        content="Описание изменения",
+        url="https://example.test/pull/42",
+        metadata={
+            "provider": "github",
+            "repository": "berry/berry",
+            "number": 42,
+            "head_branch": "feature/e2e",
+            "base_branch": "trunk",
+        },
+    )
+
+    response = await team.owner.client.get(f"/api/artifacts/{artifact_id}")
+
+    assert response.status_code == 200, response.text
+    metadata = response.json()["metadata"]
+    assert metadata["provider"] == "github"
+    assert metadata["repository"] == "berry/berry"
+    assert metadata["number"] == 42
+    assert metadata["url"] == "https://example.test/pull/42"
+    assert metadata["head_branch"] == "feature/e2e"
+    assert metadata["base_branch"] == "trunk"
 
 
 async def test_artifact_with_url_has_no_content(

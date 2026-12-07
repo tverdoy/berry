@@ -29,8 +29,10 @@ from app.api.routes import (
     projects,
     providers,
     questions,
+    queues,
     repositories,
     roles,
+    surfaces,
     tasks,
     tokens,
     tools,
@@ -160,6 +162,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(artifacts.router, prefix="/api")
     app.include_router(roles.router, prefix="/api")
     app.include_router(notifications.router, prefix="/api")
+    # Реестр поверхностей проекта (Phase 6): ключи, маршруты, права и параметры.
+    app.include_router(surfaces.router, prefix="/api")
+    # Очереди человека workspace (Phase 6): вопросы и подтверждения одним ответом.
+    app.include_router(queues.router, prefix="/api")
     app.include_router(repositories.router, prefix="/api")
     app.include_router(mcp_servers.router, prefix="/api")
     app.include_router(tokens.router, prefix="/api")

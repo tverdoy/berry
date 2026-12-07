@@ -58,6 +58,7 @@ policy-слой (`app/identity/policy.py`); обработчики роли не
 | `artifact.read` | ✓ | ✓ | ✓ | ✓ | `artifacts:read` |
 | `notification.read` | ✓ | ✓ | ✓ | ✓ | `notifications:read` |
 | `notification.write` | ✓ | ✓ | ✓ | ✓ | `notifications:write` |
+| `surface.read` | ✓ | ✓ | ✓ | ✓ | `surfaces:read` |
 
 Правила, которые не выражаются таблицей:
 
@@ -86,6 +87,12 @@ policy-слой (`app/identity/policy.py`); обработчики роли не
 (`question.answer`) и отметка своих уведомлений прочитанными (`notification.write`) доступны
 owner, admin и member. Участник видит только свои уведомления. Приёмка задачи решается
 существующим правом `approval.decide`.
+
+Поверхности интерфейса (Phase 6): чтение реестра поверхностей проекта и списка
+поверхностей (`surface.read`) доступно всем ролям. Область `surfaces:read` относится
+только к реестру: право на поток поверхностей остаётся прежним — `events.read` с
+областью `events:read`. Отказ в доступе к реестру публикует событие
+`identity.access_denied` с действием `surface.read`.
 
 ### Области прав personal access token (Phase 3)
 
@@ -124,6 +131,17 @@ owner, admin и member. Участник видит только свои уве
 Токен с областью `tasks:read` читает задачи проекта, но не создаёт их и не комментирует: для
 изменения нужна область `tasks:write`. Токен с областью `questions:read` видит вопросы ролей,
 но не отвечает на них: для ответа нужна область `questions:write`.
+
+### Области прав personal access token (Phase 6)
+
+| Действие | Область токена |
+|---|---|
+| `surface.read` | `surfaces:read` |
+
+Область `surfaces:read` открывает только реестр поверхностей проекта
+(`GET /projects/{project_id}/surfaces`). Поток поверхностей читается прежним правом
+`events.read` и областью `events:read`: токен с областью `surfaces:read` поток не
+открывает.
 
 ## Аутентификация
 

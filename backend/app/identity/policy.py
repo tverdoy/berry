@@ -59,6 +59,8 @@ class Action(StrEnum):
     ARTIFACT_READ = "artifact.read"
     NOTIFICATION_READ = "notification.read"
     NOTIFICATION_WRITE = "notification.write"
+    # Phase 6: чтение реестра поверхностей интерфейса (D14).
+    SURFACE_READ = "surface.read"
 
 
 _ALL_ROLES = frozenset(Role)
@@ -108,6 +110,8 @@ ROLE_PERMISSIONS: dict[Action, frozenset[Role]] = {
     Action.ARTIFACT_READ: _ALL_ROLES,
     Action.NOTIFICATION_READ: _ALL_ROLES,
     Action.NOTIFICATION_WRITE: _ALL_ROLES,
+    # Реестр поверхностей проекта читают все роли workspace (D14).
+    Action.SURFACE_READ: _ALL_ROLES,
 }
 
 # Область прав personal access token, требуемая для действия.
@@ -147,6 +151,7 @@ ACTION_SCOPES: dict[Action, str] = {
     Action.ARTIFACT_READ: "artifacts:read",
     Action.NOTIFICATION_READ: "notifications:read",
     Action.NOTIFICATION_WRITE: "notifications:write",
+    Action.SURFACE_READ: "surfaces:read",
 }
 
 TOKEN_SCOPES: frozenset[str] = frozenset(ACTION_SCOPES.values())

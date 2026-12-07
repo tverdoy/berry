@@ -23,6 +23,8 @@ from app.observability.metrics import (
     record_sandbox_exec,
     record_sandbox_run,
     record_subagent,
+    record_surface_queue_item,
+    record_surface_stream_event,
     record_tool_call,
     render_metrics,
     tool_metric_label,
@@ -52,7 +54,13 @@ OFFICE_SERIES = (
     "office_artifacts_total",
 )
 
-ALL_SERIES = (*PHASE_THREE_SERIES, *OFFICE_SERIES)
+# Phase 6: поток поверхностей и очереди человека.
+SURFACE_SERIES = (
+    "surface_stream_events_total",
+    "surface_queue_items_total",
+)
+
+ALL_SERIES = (*PHASE_THREE_SERIES, *OFFICE_SERIES, *SURFACE_SERIES)
 
 
 def _record_all() -> None:
@@ -70,6 +78,8 @@ def _record_all() -> None:
     record_office_step(role="developer", result="succeeded", duration=12.0)
     record_office_question(result="answered", wait_seconds=30.0)
     record_office_artifact(kind="report")
+    record_surface_stream_event(event_type="task.status_changed")
+    record_surface_queue_item(kind="question", result="shown")
 
 
 def test_metrics_expose_phase_three_and_office_series() -> None:
@@ -103,6 +113,8 @@ def test_series_carry_expected_labels() -> None:
     assert "office_approval_wait_seconds_count" in text
     assert "office_question_wait_seconds_count" in text
     assert "office_step_duration_seconds_count" in text
+    assert 'surface_stream_events_total{type="task.status_changed"}' in text
+    assert 'surface_queue_items_total{kind="question",result="shown"}' in text
 
 
 def test_tool_label_hides_mcp_server_and_tool_names() -> None:

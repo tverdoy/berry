@@ -121,6 +121,22 @@ def start_span(
         yield span
 
 
+# Phase 6: доставка события в поток поверхностей (D15).
+SURFACE_STREAM_SPAN = "surface.stream"
+
+
+@contextmanager
+def surface_stream_span(*, event_type: str) -> Iterator[Span]:
+    """Спан доставки события потока поверхностей: только тип события (D15).
+
+    Payload события в атрибуты не попадает: в спанах остаются тип и служебные
+    значения, а тексты задач, вопросов, ответов и содержимое артефактов — нет.
+    """
+
+    with start_span(SURFACE_STREAM_SPAN, attributes={"surface.event_type": event_type}) as span:
+        yield span
+
+
 def shutdown_tracing() -> None:
     global _PROVIDER
     if _PROVIDER is not None:
