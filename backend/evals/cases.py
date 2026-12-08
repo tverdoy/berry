@@ -1035,6 +1035,7 @@ async def coo_analysis_finds_anomaly_and_creates_improvement(harness: Harness) -
     types = [event.type for event in await harness.events()]
     _expect(IMP_CREATED in types, "Событие imp.created не опубликовано")
 
+
 # План eval-прогона: анализ, реализация, проверка, доработка, решение человека и приёмка.
 # Ноды без модели (вопрос и приёмка) проверяют переходы по рёбрам, а ребро rework
 # возвращает задачу в работу.

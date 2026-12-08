@@ -258,6 +258,7 @@ class CooContext:
     aggregates: tuple[CooAggregate, ...]
     findings: tuple[CooFinding, ...]
 
+
 # Исходы работы роли в прогоне: их объявляет handoff (D5).
 HANDOFF_OUTCOMES = ("success", "rework", "failure")
 
@@ -501,7 +502,6 @@ OFFICE_SCENARIOS: dict[str, tuple[ToolSpec, ...]] = {
             },
         ),
     ),
-
     # План прогона: роль team_lead сохраняет версию плана, а первая версия запускает прогон.
     "workflow_plan": (
         ToolSpec(
@@ -554,7 +554,6 @@ MODEL_OFFICE_SCENARIOS: dict[str, tuple[str, ...]] = {
     "fake-office-developer-pr": ("developer_work", "handoff_developer_tester"),
     # Ход COO: контекст анализа собирает офис, меток в нём нет.
     COO_MODEL_SCENARIO: (COO_SCENARIO,),
-
     # Сценарии прогона: план роли team_lead и handoff с исходом.
     "fake-office-workflow-plan": ("workflow_plan",),
     # Отправитель handoff задаёт роль, которой назначена модель, поэтому payload
@@ -562,7 +561,7 @@ MODEL_OFFICE_SCENARIOS: dict[str, tuple[str, ...]] = {
     "fake-office-handoff-developer-success": ("handoff_analyst_developer_success",),
     "fake-office-handoff-tester-success": ("handoff_developer_tester_success",),
     "fake-office-handoff-developer-rework": ("handoff_tester_developer_rework",),
-    "fake-office-handoff-team-lead-success": ("handoff_tester_team_lead_success",)
+    "fake-office-handoff-team-lead-success": ("handoff_tester_team_lead_success",),
 }
 
 
