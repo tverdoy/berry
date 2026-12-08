@@ -317,11 +317,19 @@
   в ветке `feat/office-hardening` заблокированы: движок workflow Phase 5
   (`feat/office-workflow-engine`) не является её предком и в этой ветке отсутствует. В
   интеграционной ветке `feat/office-integration` движок слит, поэтому блокировка снята и
-  задачи ждут только dev-стека и браузерных e2e.
+  задачи ждут только dev-стека и браузерных e2e. Реализация слита туда же (merge `2d65d0f`):
+  спека `frontend/e2e/office-scenario.spec.ts`, раннер `backend/scripts/e2e_scenario.py`,
+  задание `e2e-scenario` в `.github/workflows/ci.yml` и требование сценария в задании
+  `upgrade-path`. Остаются прогон в CI и отметка задач в
+  `openspec/changes/office-hardening/tasks.md`.
 - Phase 7 (COO): change `office-coo`, ветка `feat/office-coo` — открытые задачи 1.9 (списки
   таблиц в фикстурах), 6.1–6.6 (поверхности COO и IMP и переход из уведомления), 7.1–7.3
   (сценарии фиктивного провайдера, eval-кейс анализа, e2e-сценарий Phase 7) и 8.1 (полный
-  прогон проверок). Разделы 8.2 и 8.3 закрыты.
+  прогон проверок). Разделы 8.2 и 8.3 закрыты. Задачи 7.1–7.3 реализованы в ветке
+  `feat/office-integration-coo` и слиты в интеграционную ветку (merge `bddd466`): сценарий
+  `coo_imp_create` в фиктивном провайдере, eval-кейс анализа с IMP, e2e-спеки
+  `frontend/e2e/office-coo.spec.ts` и `frontend/e2e/office-coo-scenario.spec.ts`, фикс гонки
+  повторного анализа и уведомление `imp_proposed` при создании IMP.
 - Слияние и архивация change `office-workflow-engine` и `office-surfaces` — отдельная работа:
   в интеграционной ветке их код уже есть, но change не архивированы.
 - Phase 5 (workflow engine): все задачи change `office-workflow-engine` закрыты (1.1–10.3),
