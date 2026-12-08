@@ -142,6 +142,53 @@
   (63 добавленных и 10 изменённых требований, 9 новых capability);
   `openspec validate --specs --strict` проходит (21 спека).
 
+## Phase 5 — workflow engine (change `office-workflow-engine`, ветка `feat/office-workflow-engine`)
+
+- Работа ведётся в отдельном worktree `.worktrees/office-workflow-engine`: в основном дереве
+  ветка `feat/office-core` с чужими незакоммиченными правками.
+- Слияние с `feat/office-core` (merge `897720e`): единственный конфликт `backend/app/tools/models.py`
+  разрешён переносом `plan_version_id` в `app.office.models.Approval` (внешний ключ по имени
+  таблицы: офис не импортирует движок, D1).
+- Проверки после слияния: `ruff`, `mypy app tests --platform linux`, `alembic check`,
+  `openspec validate office-workflow-engine --strict` — чисто; unit — 730 passed и 34 failed,
+  integration — 627 passed, 5 failed и 4 skipped. Все падения — POSIX-only проверки песочницы
+  и MCP на Windows, новых падений слияние не дало.
+- Поля событий и подтверждение версии плана (коммит `ec95b6b`): `run_id` в событиях прогона,
+  `attempt_number` вместо `attempt` в событиях попытки, `project_id`, `run_id` и `plan_version_id`
+  в событиях `approval.*`; миграция `0014_approvals_plan_run` — `approvals.run_id`, необязательные
+  `session_id` и `turn_id` у вида `plan_change`, ограничения `approvals_session_required` и
+  `approvals_plan_change_links`; интеграционный тест видов — `tests/integration/test_approvals_kinds.py`.
+- Ход шага без задачи в очереди (5.1, `d72c18e`) и пропуск шагов попыток активного прогона в
+  `office.recover` (5.7, `aa488fa`): активность прогона определяется по
+  `workflow_runs.finished_at` без импорта `app.workflow` (D1).
+- Волна 1 закрыта и запушена: планы, подтверждение версии и маршруты плана (2.4–2.7, 6.3,
+  `0d0ee51`); прогоны, попытки, бюджет, лимиты и circuit breaker (3.1–3.4, 3.6, 4.1, 4.3–4.6,
+  7.1–7.5, `dc548b9`); фронтенд планов и прогона (8.1–8.5, `5f952b7`); маршруты прогона и
+  разделы `docs/WORKFLOW.md` (3.7, `15a79c2`).
+- Бюджет прогона: ключ в теле `PUT /tasks/{task_id}/workflow/budget` означает «применить»,
+  отсутствующий ключ — «не менять», явный `null` — «снять лимит»; снятый лимит хранится в
+  `run.limits` как `None` и настройкой не подставляется.
+- Волна 2 и 3 закрыты и запушены: движок в воркере и handoff по плану (4.2, 5.2–5.4, 6.1, 6.2,
+  6.4), сигналы офиса и отмена прогона (3.5, 5.5), `workflow.recover` и снятие лимита (5.6),
+  e2e блоков плана и прогона (8.1–8.5), автозапуск прогона при активации первой версии плана,
+  handoff в ноду без модели.
+- Раздел 9 закрыт: фиктивный провайдер получил сценарий плана и handoff с исходом, eval-набор —
+  три сценария workflow, e2e-спека `frontend/e2e/office-workflow-run.spec.ts` прогнана на чистой
+  установке (задача от CEO до приёмки с доработкой, потеря исполнителя, исчерпание бюджета).
+- Ревью безопасности (10.2) дало FAIL без утечек; все находки устранены: `tokens` и
+  `spent_tokens` в `TOKEN_COUNTER_KEYS` (счётчики бюджета в событиях), вызов
+  `start_workflow_node_span` в задаче `workflow.node`, чеклист `docs/SECURITY.md` (пункты 117–124),
+  404 для подтверждения смены версии чужого workspace, тест отсутствия содержимого плана и
+  payload в событиях, метриках, логах и спанах
+  (`tests/integration/test_workflow_observability.py`).
+- Сквозные проверки (10.1): `ruff check`, `ruff format --check`, `mypy app tests --platform linux`,
+  `alembic check`, `openspec validate office-workflow-engine --strict`,
+  `openspec validate --specs --strict`, `pnpm typecheck`, `pnpm lint` и prettier — чисто. Полный прогон
+  `pytest tests/unit tests/integration`: 1531 passed, 40 failed, 5 skipped; eval — 19 из 20. Все падения —
+  POSIX-only проверки Phase 3 (песочница, файловые тулзы, MCP stdio) и дефолты песочницы, перекрытые
+  локальным `.env`; падений Phase 5 нет. Сценарий из `docs/WORKFLOW.md` воспроизведён на чистой
+  установке (10.3).
+
 ## Phase 6 — office surfaces (change `office-surfaces`, ветка `feat/office-surfaces`)
 
 - Change создан: proposal, дизайн с 17 решениями (D1–D17), дельта-спеки по 11 capability,
@@ -206,7 +253,7 @@
   `tests/integration/test_coo_imp_routes.py::test_list_hides_improvements_of_restricted_project` и
   `tests/integration/test_coo_imp_routes.py::test_explicit_grant_opens_restricted_project_improvements`.
 - Чеклист `docs/SECURITY.md` пополнен пунктами 108–116 (в интеграционной ветке Phase 8
-  занимает 86–97, Phase 6 — 98–107); `docs/EVENT_LOG.md`, `docs/ACCESS.md`,
+  занимает 86–97, Phase 6 — 98–107, Phase 5 — 117–124); `docs/EVENT_LOG.md`, `docs/ACCESS.md`,
   `docs/OPERATIONS.md`, `docs/DEVELOPMENT.md`, `docs/ARCHITECTURE.md` и `docs/OFFICE.md` синхронизированы с кодом;
   `docs/COO.md` — документ слоя.
 - Миграции на чистой базе: `alembic upgrade head` до `0016_event_retention_metrics`,
@@ -266,14 +313,15 @@
   (`feat/office-workflow-engine`) не является её предком и в этой ветке отсутствует. В
   интеграционной ветке `feat/office-integration` движок слит, поэтому блокировка снята и
   задачи ждут только dev-стека и браузерных e2e.
-- Phase 5 (workflow engine): change `office-workflow-engine`, ветка
-  `feat/office-workflow-engine` — сведение с `feat/office-core` и закрытие разделов 2–10.
 - Phase 7 (COO): change `office-coo`, ветка `feat/office-coo` — открытые задачи 1.9 (списки
   таблиц в фикстурах), 6.1–6.6 (поверхности COO и IMP и переход из уведомления), 7.1–7.3
   (сценарии фиктивного провайдера, eval-кейс анализа, e2e-сценарий Phase 7) и 8.1 (полный
   прогон проверок). Разделы 8.2 и 8.3 закрыты.
 - Слияние и архивация change `office-workflow-engine` и `office-surfaces` — отдельная работа:
   в интеграционной ветке их код уже есть, но change не архивированы.
+- Phase 5 (workflow engine): все задачи change `office-workflow-engine` закрыты (1.1–10.3),
+  ветка `feat/office-workflow-engine` запушена; PR и мердж в `trunk` — за человеком,
+  архивация change — после ревью и зелёного CI.
 - Мердж ветки `chore/archive-office-tools-sandbox` в `trunk`.
 - Phase 6 (office surfaces): change `office-surfaces`, ветка `feat/office-surfaces` — раздел 5
   (граф) ждёт реализации экрана графа, движок Phase 5 уже слит; проверки 1.7, 3.4, 4.5,
@@ -295,6 +343,7 @@
 7. Закрыть Phase 7 (COO): фронтенд, фиктивный провайдер, eval и e2e, сквозные проверки.
 8. Слить и заархивировать change `office-workflow-engine` и `office-surfaces`.
 9. Держать `AGENTS.md` и `memory-bank/` в синхроте с реальным состоянием репо.
+
 ## Известные ограничения
 
 - Полный набор e2e требует пустой БД (`make e2e`): без сброса сценарии с фиксированными
@@ -323,6 +372,9 @@
     содержимого в файл `.git` рабочей копии отклоняется `PermissionError`;
   - `test_tools_wiring.py::test_turn_runs_tools_and_subagent_and_stops_sandbox` — `fs_read`
     падает из-за `dir_fd`.
+- Локальный `.env` в worktree задаёт `BERRY_SANDBOX_ROOT` и `BERRY_SANDBOX_HOST_ROOT`, поэтому
+  `tests/unit/test_config_validation.py::test_phase_three_defaults_match_design` падает на дефолтах
+  песочницы: `Settings()` читает `.env` и `../.env`. В CI файла нет, и тест проходит.
 - `make lint` на Windows: `mypy app tests` без `--platform linux` падает на `os.mkfifo` в
   `tests/unit/test_sandbox_paths.py`; с `--platform linux` — без ошибок.
 - `gh` на машине разработки не установлен: PR открывается вручную.

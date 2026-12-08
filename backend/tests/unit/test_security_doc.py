@@ -37,6 +37,13 @@ PHASE_SIX_REFERENCES: tuple[str, ...] = (
     "tests/integration/test_mcp_service.py::test_secrets_are_encrypted_and_names_stay_open",
 )
 
+# Change Phase 5: движок workflow. Шапка документа перечисляет фазовые ревью.
+PHASE_FIVE_CHANGE = "office-workflow-engine"
+# Признаки пункта чеклиста о движке workflow: план, прогон, попытка, бюджет.
+WORKFLOW_ITEM_WORDS = ("workflow", "план", "прогон", "попытк", "бюджет")
+# Минимум пунктов о движке workflow в чеклисте.
+WORKFLOW_ITEMS_MIN = 4
+
 
 def _checklist_rows(text: str) -> list[str]:
     """Строки таблицы чеклиста: начинаются с номера и содержат ссылки на тесты."""
@@ -64,6 +71,18 @@ def _risk_blocks(section: str) -> list[str]:
         elif blocks:
             blocks[-1] = f"{blocks[-1]} {line.strip()}"
     return blocks
+
+def _item_text(row: str) -> str:
+    """Текст пункта чеклиста: второй столбец таблицы."""
+
+    columns = row.split("|")
+    return columns[2].strip() if len(columns) > 2 else ""
+
+
+def _header(text: str) -> str:
+    """Шапка документа: текст до первого раздела."""
+
+    return text.split("\n## ", 1)[0]
 
 
 def test_every_checklist_item_is_closed() -> None:
@@ -134,3 +153,29 @@ def test_phase_eight_security_review_needs_human_confirmation() -> None:
     section = _section(text, RESIDUAL_RISKS_HEADING)
 
     assert "подтверждает человек" in section
+
+def test_header_names_phase_five() -> None:
+    """Шапка перечисляет Phase 5 и change движка workflow."""
+
+    header = _header(SECURITY_DOC.read_text(encoding="utf-8"))
+
+    assert "Phase 5" in header
+    assert PHASE_FIVE_CHANGE in header
+
+
+def test_checklist_covers_workflow_items() -> None:
+    """Чеклист содержит пункты о движке workflow: плане, прогоне, попытке, бюджете."""
+
+    rows = _checklist_rows(SECURITY_DOC.read_text(encoding="utf-8"))
+    items = [_item_text(row).lower() for row in rows]
+    workflow_items = [item for item in items if any(word in item for word in WORKFLOW_ITEM_WORDS)]
+
+    assert len(workflow_items) >= WORKFLOW_ITEMS_MIN, workflow_items
+
+
+def test_phase_five_residual_risks_are_documented() -> None:
+    """Раздел остаточных рисков Phase 5 на месте."""
+
+    text = SECURITY_DOC.read_text(encoding="utf-8")
+
+    assert "## Остаточные риски Phase 5" in text

@@ -38,7 +38,12 @@ from app.office.contracts import ERROR_INVALID_SURFACE
 from app.office.roles import ROLE_COO
 from app.office.tasks import create_task
 from app.office.tools.open_surface import OpenSurfaceTool
-from app.tools.catalog import IMP_CREATE_SPEC, OPEN_SURFACE_SPEC, TASK_CREATE_SPEC
+from app.tools.catalog import (
+    HANDOFF_SPEC,
+    IMP_CREATE_SPEC,
+    OPEN_SURFACE_SPEC,
+    TASK_CREATE_SPEC,
+)
 from app.tools.contracts import (
     TOOL_CALL_FAILED,
     TOOL_CALL_SUCCEEDED,
@@ -50,6 +55,7 @@ from app.tools.contracts import (
 from app.tools.executor import TurnToolExecutor
 from app.tools.models import AgentToolCall
 from app.tools.registry import TurnToolRegistry
+from app.workflow.tools.plan import WORKFLOW_PLAN_SPEC
 from scripts.fake_provider import ANSWER_PREFIX, DEFAULT_API_KEY, create_app
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -289,6 +295,34 @@ class _StubTaskCreateTool:
         return ToolResult(content="Задача создана")
 
 
+class _StubHandoffTool:
+    """Заглушка handoff: провайдер отдаёт вызов с исходом, исполнитель его записывает."""
+
+    name = "handoff"
+    spec = HANDOFF_SPEC
+
+    def __init__(self) -> None:
+        self.arguments: dict[str, Any] = {}
+
+    async def execute(self, arguments: dict[str, Any], ctx: ToolRunContext) -> ToolResult:
+        self.arguments = arguments
+        return ToolResult(content="Передача принята")
+
+
+class _StubPlanTool:
+    """Заглушка планирования: провайдер отдаёт вызов с планом, исполнитель его записывает."""
+
+    name = "workflow_plan"
+    spec = WORKFLOW_PLAN_SPEC
+
+    def __init__(self) -> None:
+        self.arguments: dict[str, Any] = {}
+
+    async def execute(self, arguments: dict[str, Any], ctx: ToolRunContext) -> ToolResult:
+        self.arguments = arguments
+        return ToolResult(content="План сохранён")
+
+
 async def test_fake_provider_office_scenario_runs_tool_call(
     db_session: AsyncSession,
     workspace_id: uuid.UUID,
@@ -322,6 +356,89 @@ async def test_fake_provider_office_scenario_runs_tool_call(
     events = await read_stream_events(db_session, setup.session_id)
     started = [event for event in events if event.type == STREAM_TOOL_CALL_STARTED]
     assert [event.data["name"] for event in started] == ["task_create"]
+
+
+async def test_fake_provider_serves_handoff_with_outcome(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+    fake_provider_url: str,
+) -> None:
+    """Модель сценария прогона отдаёт handoff с исходом: аргументы доходят до тулза."""
+
+    setup = await prepare_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        models=[
+            ModelSpec(
+                base_url=fake_provider_url,
+                model_id="fake-office-handoff-developer-rework",
+                supports_tools=True,
+            )
+        ],
+        content="Передай задачу разработчику",
+        api_key=DEFAULT_API_KEY,
+    )
+    handoff = _StubHandoffTool()
+    registry = TurnToolRegistry(
+        {"handoff": ToolBinding(spec=HANDOFF_SPEC, builtin=handoff)},
+        {"handoff": TOOL_MODE_ALLOWED},
+    )
+
+    result = await execute_turn(
+        turn_id=setup.turn_id,
+        job_id=setup.job_id,
+        registry=registry,
+        executor_factory=lambda scope: TurnToolExecutor(scope=scope),
+    )
+
+    assert result == TURN_SUCCEEDED
+    assert handoff.arguments["outcome"] == "rework"
+    assert handoff.arguments["to_role"] == "developer"
+    assert handoff.arguments["payload"]["defects"]
+
+
+async def test_fake_provider_serves_plan_tool_call(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+    fake_provider_url: str,
+) -> None:
+    """Модель планирования отдаёт вызов workflow_plan: план проходит схему тулза."""
+
+    setup = await prepare_turn(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        models=[
+            ModelSpec(
+                base_url=fake_provider_url,
+                model_id="fake-office-workflow-plan",
+                supports_tools=True,
+            )
+        ],
+        content="Составь план задачи",
+        api_key=DEFAULT_API_KEY,
+    )
+    plan = _StubPlanTool()
+    registry = TurnToolRegistry(
+        {"workflow_plan": ToolBinding(spec=WORKFLOW_PLAN_SPEC, builtin=plan)},
+        {"workflow_plan": TOOL_MODE_ALLOWED},
+    )
+
+    result = await execute_turn(
+        turn_id=setup.turn_id,
+        job_id=setup.job_id,
+        registry=registry,
+        executor_factory=lambda scope: TurnToolExecutor(scope=scope),
+    )
+
+    assert result == TURN_SUCCEEDED
+    assert plan.arguments["plan"]["start"] == "dev"
+    assert plan.arguments["plan"]["nodes"][-1]["type"] == "human_approval"
 
 
 def _surface_registry() -> TurnToolRegistry:

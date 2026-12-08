@@ -23,6 +23,10 @@ SENSITIVE_KEY_PATTERN = re.compile(
 # маскировал бы `input_tokens` и `output_tokens` в событии `agent.usage_recorded`,
 # логах и метриках (D10, D12). Список явный: числовой одноразовый код под именем
 # `token` по-прежнему маскируется.
+# `tokens` и `spent_tokens` — лимит и накопленный расход прогона workflow в событиях
+# `workflow.run_finished`, `workflow.budget_changed` и `workflow.budget_exhausted`:
+# без них сумма и порог теряются (D12, D14). Значение по шаблонам секретов всё равно
+# маскируется, а имена `token`, `access_token` и `refresh_token` остаются секретами.
 TOKEN_COUNTER_KEYS = frozenset(
     {
         "input_tokens",
@@ -34,6 +38,8 @@ TOKEN_COUNTER_KEYS = frozenset(
         "reasoning_tokens",
         "cache_read_tokens",
         "cache_write_tokens",
+        "tokens",
+        "spent_tokens",
     }
 )
 

@@ -76,17 +76,22 @@
 
 ## 9. Фиктивный провайдер, eval и e2e
 
-- [ ] 9.1 Научить `backend/scripts/fake_provider.py` сценариям планирования Team Lead и handoff с исходом; проверить `tests/unit/test_fake_provider_scenario.py` и `tests/integration/test_fake_provider.py`
-- [ ] 9.2 Дополнить eval-набор сценариями: план analyst → developer → tester → human approve, rework и отказ с ретраем; проверить `make eval`
-- [ ] 9.3 Добавить e2e-сценарий Phase 5 в `frontend/e2e/` (задача от CEO до приёмки, rework, потеря исполнителя, исчерпание бюджета) и проверить `pnpm test:e2e` на dev-стеке
+- [x] 9.1 Научить `backend/scripts/fake_provider.py` сценариям планирования Team Lead и handoff с исходом; проверить `tests/unit/test_fake_provider_scenario.py` и `tests/integration/test_fake_provider.py`
+- [x] 9.2 Дополнить eval-набор сценариями: план analyst → developer → tester → human approve, rework и отказ с ретраем; проверить `make eval`
+- [x] 9.3 Добавить e2e-сценарий Phase 5 в `frontend/e2e/` (задача от CEO до приёмки, rework, потеря исполнителя, исчерпание бюджета) и проверить `pnpm test:e2e` на dev-стеке
 
 ## 10. Сквозные проверки
 
-- [ ] 10.1 Прогнать весь набор проверок (`make lint`, `make test`, `make eval`, `uv run alembic check`, `openspec validate office-workflow-engine --strict`, `openspec validate --specs --strict`) и устранить расхождения
-- [ ] 10.2 Провести ревью безопасности Phase 5 (содержимое планов, payload попыток и описания изменений вне событий, логов, метрик и спанов; права и области токенов; границы workspace в маршрутах планов и прогонов), пополнить чеклист `docs/SECURITY.md` со ссылками на тесты и проверить `tests/unit/test_security_doc.py`
-- [ ] 10.3 Синхронизировать `memory-bank/activeContext.md` и `memory-bank/progress.md` с результатом Phase 5 и проверить, что сценарий из `docs/WORKFLOW.md` воспроизводится на чистой установке
+- [x] 10.1 Прогнать весь набор проверок (`make lint`, `make test`, `make eval`, `uv run alembic check`, `openspec validate office-workflow-engine --strict`, `openspec validate --specs --strict`) и устранить расхождения
+- [x] 10.2 Провести ревью безопасности Phase 5 (содержимое планов, payload попыток и описания изменений вне событий, логов, метрик и спанов; права и области токенов; границы workspace в маршрутах планов и прогонов), пополнить чеклист `docs/SECURITY.md` со ссылками на тесты и проверить `tests/unit/test_security_doc.py`
+- [x] 10.3 Синхронизировать `memory-bank/activeContext.md` и `memory-bank/progress.md` с результатом Phase 5 и проверить, что сценарий из `docs/WORKFLOW.md` воспроизводится на чистой установке
 
 ## Уточнения реализации
+
+- Ревью безопасности Phase 5 (задача 10.2) дало вердикт FAIL без утечек; находки устранены: счётчики бюджета в событиях (Н-1), span попытки ноды (Н-2), чеклист `docs/SECURITY.md` (Н-3, пункты 86–93), 404 для подтверждения смены версии чужого workspace (З-1), тест отсутствия содержимого плана и payload в событиях, метриках, логах и спанах (З-2).
+- Редакция секретов: `tokens` и `spent_tokens` добавлены в `TOKEN_COUNTER_KEYS` — лимит и накопленный расход прогона остаются в событиях `workflow.budget_changed`, `workflow.budget_exhausted` и `workflow.run_finished`; имена `token`, `access_token` и `refresh_token` по-прежнему маскируются.
+- Спан `workflow.node` создаёт задача `workflow.node` вокруг исполнения хода; в атрибутах только тип ноды, её ключ и номер попытки.
+- Сквозные проверки (задача 10.1) на Windows: `ruff check`, `ruff format --check`, `mypy app tests --platform linux`, `alembic check`, `openspec validate office-workflow-engine --strict`, `openspec validate --specs --strict`, `pnpm typecheck`, `pnpm lint` и prettier — чисто; полный прогон `pytest tests/unit tests/integration` — 1531 passed, 40 failed, 5 skipped; eval — 19 из 20. Все 40 падений — POSIX-only проверки Phase 3 (песочница, файловые тулзы, MCP stdio) и дефолты песочницы, перекрытые локальным `.env` (`BERRY_SANDBOX_ROOT`, `BERRY_SANDBOX_HOST_ROOT`); падений Phase 5 нет. `make lint` на Windows требует `--platform linux` (предложена правка `Makefile`).
 
 - Миграция `0014_approvals_plan_run`: столбец `approvals.run_id`, необязательные `session_id` и `turn_id` у вида `plan_change`, ограничения `approvals_session_required` и `approvals_plan_change_links`.
 - Поля событий: `run_id` в `workflow.run_started`, `workflow.run_finished` и `workflow.run_cancelled`; `attempt_number` вместо `attempt` в `workflow.attempt_started` и `workflow.attempt_finished`; `project_id`, `run_id` и `plan_version_id` в событиях `approval.*`.
@@ -103,8 +108,13 @@
 - Первую попытку прогона создаёт движок: `create_run` и `restart_run` ставят `workflow.advance`. Задачи очереди: `workflow.node` с payload `{"attempt_id"}` в очереди `agent` (`max_attempts=1`) и `workflow.advance` с payload `{"run_id", "task_id"}` в очереди `default` (`max_attempts=3`); `workflow.advance` идемпотентна и работает под блокировкой строки прогона.
 - Handoff в прогоне пишет в попытку нормализованный payload по контракту получателя; `HANDOFF_SPEC` получил необязательный аргумент `outcome` (`success`, `rework`, `failure`), вне прогона офисный handoff его игнорирует.
 - Принятая приёмка без исходящих рёбер завершает прогон (`completed`, задача `done`); отказ без ребра `human_reject` даёт прогону `failed` с кодом `no_route`.
+- Handoff в прогоне разрешён в ноду без модели (`human_approval`, `gate`, `question`): роль получателя у такой ноды не проверяется, переход определяет ребро плана, а payload сохраняется как переданный объект. У ноды `agent` правила прежние: роль и контракт получателя обязательны. Без этого нода агента не могла передать задачу на приёмку и критерий фазы «задача доходит до приёмки» был недостижим (правка требования «Handoff по плану» дельты `handoff` и D5).
 - Первая версия плана запускает прогон: `runs.start_run_for_version` вызывают тулз `workflow_plan` и маршрут `POST /tasks/{task_id}/workflow/versions`; поздние версии прогона не запускают, остановленный прогон перезапускает участник. Первую попытку движок создаёт, когда шаг планирования завершён: пока у задачи есть активный шаг, попытка не создаётся (office-runner).
-- e2e-сценарии задач 8.2–8.5 подменяют маршруты workflow и проверяют интерфейс блоков и карточек; работу движка проверяет сценарий задачи 9.3 на реальном стеке. Playwright переиспользует уже запущенный dev-сервер (`reuseExistingServer`), поэтому прогон на чужом порту 5173 молча берёт фронтенд другого дерева — для worktree нужен свой сервер и `BERRY_E2E_BASE_URL`.
+- e2e-сценарии задач 8.2–8.5 подменяют маршруты workflow и проверяют интерфейс блоков и карточек; работу движка проверяет сценарий задачи 9.3 на реальном стеке.
+- Фиктивный провайдер (9.1): сценарий `fake-office-workflow-plan` отдаёт тулзу `workflow_plan` план e2e (ноды `dev` → `review` → `fix` → `approve`, ребро `rework` из `review` в `fix`); сценарии handoff с исходом — `fake-office-handoff-tester-success` (developer → tester, `success`) и `fake-office-handoff-developer-rework` (tester → developer, `rework`). Eval-набор использует свой план через метку `[office:workflow_plan {json}]`, поэтому план e2e не меняется.
+- e2e-сценарий 9.3 (`frontend/e2e/office-workflow-run.spec.ts`) прогнан на чистой установке: три сценария зелёные (задача от CEO до приёмки с доработкой по ребру `rework`, потеря исполнителя с восстановлением через `workflow.recover`, исчерпание бюджета с продолжением). Остальные офисные спеки на чистой установке тоже зелёные (22 теста). Полный `pnpm test:e2e` на Windows не проходит: `tools.spec.ts` требует фиктивные git-хост и MCP-сервер, а тулзы песочницы POSIX-only — набор выполняется в CI на ubuntu-latest.
+- Спека 9.3 управляет воркером сама: в режиме `process` на той же БД не должно быть другого воркера, иначе чужой воркер продлевает lease и потеря исполнителя не наступает; остальным офисным спекам нужен уже работающий воркер стека.
+- `make eval` на Windows: 19 из 20 сценариев, включая три новых workflow-сценария. Не проходит `tool_call_runs_in_sandbox_and_is_recorded`: тулзы песочницы опираются на POSIX-only `os.O_NOFOLLOW`/`dir_fd` — в CI на ubuntu-latest сценарий выполняется. Playwright переиспользует уже запущенный dev-сервер (`reuseExistingServer`), поэтому прогон на чужом порту 5173 молча берёт фронтенд другого дерева — для worktree нужен свой сервер и `BERRY_E2E_BASE_URL`.
 
 ## Workflow follow-up
 
