@@ -22,6 +22,10 @@ const BASE_URL = process.env.BERRY_E2E_BASE_URL ?? 'http://localhost:5173';
  * улучшения с доказательствами → участник принимает предложение → предложение
  * превращается в задачу доски со ссылкой на предложение.
  *
+ * Анализ запускается дважды: первый запуск закрывает пару «проект и окно» до застревания
+ * задачи (так же поступает периодическая задача COO), второй — после. Второй запуск не
+ * создаёт второй анализ, но подхватывает находку: состояние проекта изменилось.
+ *
  * Сценарию нужен стенд с укороченными порогами правил детекции: с порогами по
  * умолчанию (сутки без движения) находка не появляется. Переменные окружения:
  *
@@ -66,6 +70,15 @@ interface ImprovementBrief {
   severity: string;
   findings_count: number;
   result_task_id: string | null;
+}
+
+/** Ответ маршрута запуска анализа COO. */
+interface AnalysisBrief {
+  analysis_id: string;
+  status: string;
+  findings_count: number;
+  created: boolean;
+  turn_id: string | null;
 }
 
 /** Уведомление о предложении улучшения. */
@@ -254,17 +267,35 @@ test.describe('сценарий слоя COO', () => {
       await seedCooProject(api, csrf, workspaceId, projectId);
       const taskId = await startWaitingTask(api, csrf, projectId);
 
+      // Первый запуск анализа закрывает пару «проект и окно» раньше человека: так же
+      // поступает периодическая задача COO. Находки на этом шаге ещё нет — задача не
+      // застряла, её простой только начинается.
+      const firstAnalysis = await api.post(`/api/projects/${projectId}/coo/analysis`, {
+        headers: { 'X-CSRF-Token': csrf },
+      });
+      if (!firstAnalysis.ok()) {
+        throw new Error(
+          `Первый анализ COO не запущен (${firstAnalysis.status()}): ${await firstAnalysis.text()}`,
+        );
+      }
+      const first = (await firstAnalysis.json()) as AnalysisBrief;
+
       // Задача остановилась в ожидании человека: с этого момента идёт её простой.
       await waitForTaskStatus(api, taskId, ['blocked_on_human', 'in_progress']);
       await delay(3000);
 
-      // Ручной запуск анализа COO: право coo.run у владельца есть.
+      // Ручной запуск анализа COO: право coo.run у владельца есть. Второй анализ не
+      // создаётся — пара «проект и окно» уже закрыта, но находку он подхватывает.
       const analysis = await api.post(`/api/projects/${projectId}/coo/analysis`, {
         headers: { 'X-CSRF-Token': csrf },
       });
       if (!analysis.ok()) {
         throw new Error(`Анализ COO не запущен (${analysis.status()}): ${await analysis.text()}`);
       }
+      const second = (await analysis.json()) as AnalysisBrief;
+      expect(second.created).toBe(false);
+      expect(second.analysis_id).toBe(first.analysis_id);
+      expect(second.findings_count).toBeGreaterThan(0);
 
       // Находка правила детекции видна на поверхности COO.
       const findings = await waitForFindings(api, projectId);

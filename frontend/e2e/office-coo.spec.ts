@@ -203,6 +203,63 @@ interface ImprovementState {
   converts: number;
 }
 
+/** Строка списка предложений: по контракту маршрута списка. */
+interface ImprovementListItem {
+  id: string;
+  workspace_id: string;
+  project_id: string;
+  title: string;
+  summary: string;
+  status: string;
+  severity: string;
+  findings_count: number;
+  task_id: string | null;
+  result_task_id: string | null;
+  created_at: string;
+  decided_at: string | null;
+}
+
+/** Запросы списка предложений: по ним проверяется, что фильтр уходит в маршрут. */
+interface ImprovementsListState {
+  queries: (string | null)[];
+}
+
+/**
+ * Список предложений проекта: два предложения с разными статусами.
+ *
+ * Workspace и проект настоящие: список открывается по адресу своего проекта.
+ */
+const IMPROVEMENT_LIST: ImprovementListItem[] = [
+  {
+    id: '11111111-2222-4333-8444-555555555555',
+    workspace_id: 'ws-1',
+    project_id: 'pr-1',
+    title: 'Разгрузить очередь приёмки',
+    summary: 'Задачи ждут приёмки дольше суток.',
+    status: 'proposed',
+    severity: 'warning',
+    findings_count: 1,
+    task_id: null,
+    result_task_id: null,
+    created_at: '2026-12-06T12:00:00Z',
+    decided_at: null,
+  },
+  {
+    id: '22222222-3333-4444-8555-666666666666',
+    workspace_id: 'ws-1',
+    project_id: 'pr-1',
+    title: 'Ускорить приёмку задач',
+    summary: 'Приёмка занимает больше времени, чем работа.',
+    status: 'accepted',
+    severity: 'info',
+    findings_count: 2,
+    task_id: null,
+    result_task_id: null,
+    created_at: '2026-12-05T12:00:00Z',
+    decided_at: '2026-12-06T09:00:00Z',
+  },
+];
+
 interface WorkspaceFixture {
   api: APIRequestContext;
   workspaceId: string;
@@ -240,9 +297,21 @@ async function createTask(
   return body.id;
 }
 
+/**
+ * Состояние чтения метрик: окна, запрошенные в маршруте.
+ *
+ * Окно меняется на поверхности, поэтому проверка идёт по запросу: подмена ответа
+ * целиком скрыла бы, ушло ли новое окно в маршрут.
+ */
+interface MetricsState {
+  days: (string | null)[];
+}
+
 /** Подменяет ответ маршрута метрик COO. */
-async function mockCooMetrics(page: Page, response: unknown): Promise<void> {
+async function mockCooMetrics(page: Page, response: unknown, state: MetricsState): Promise<void> {
   await page.route(/\/api\/projects\/[^/]+\/coo\/metrics/, async (route: Route) => {
+    const url = new URL(route.request().url());
+    state.days.push(url.searchParams.get('days'));
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -332,6 +401,26 @@ async function mockImprovement(page: Page, state: ImprovementState): Promise<voi
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify(state.card),
+    });
+  });
+}
+
+/**
+ * Подменяет список предложений: ответ зависит от фильтра по статусу.
+ *
+ * Список читается по проекту, поэтому ответ ограничен предложениями проекта,
+ * а фильтр по статусу проверяется по запросу и по тому, что в списке осталось.
+ */
+async function mockImprovementList(page: Page, state: ImprovementsListState): Promise<void> {
+  await page.route(/\/api\/improvements(\?|$)/, async (route: Route) => {
+    const url = new URL(route.request().url());
+    const status = url.searchParams.get('status');
+    state.queries.push(status);
+    const items = IMPROVEMENT_LIST.filter((item) => status === null || item.status === status);
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(items),
     });
   });
 }
@@ -482,7 +571,8 @@ test('поверхность COO: дашборд метрик показывае
   try {
     const projectId = await createProject(api, csrf, workspaceId, uniqueName('Проект метрик COO'));
     const taskId = await createTask(api, csrf, projectId, uniqueName('Задача метрик COO'));
-    await mockCooMetrics(page, metricsResponse(taskId));
+    const metricsState: MetricsState = { days: [] };
+    await mockCooMetrics(page, metricsResponse(taskId), metricsState);
     await mockCooFindings(page, { queries: [] });
 
     await signInOwner(page);
@@ -539,6 +629,7 @@ test('поверхность COO: дашборд метрик показывае
     // Смена окна уходит в маршрут метрик новым значением.
     await page.getByLabel('Окно').selectOption('30');
     await expect(page.getByTestId('coo-surface')).toContainText('окно: 30 суток');
+    await expect.poll(() => metricsState.days).toContain('30');
   } finally {
     await api.dispose();
   }
@@ -551,7 +642,7 @@ test('поверхность COO: фильтры находок по виду и
   try {
     const projectId = await createProject(api, csrf, workspaceId, uniqueName('Проект находок COO'));
     const state: FindingsState = { queries: [] };
-    await mockCooMetrics(page, metricsResponse('task-1'));
+    await mockCooMetrics(page, metricsResponse('task-1'), { days: [] });
     await mockCooFindings(page, state);
 
     await signInOwner(page);
@@ -649,6 +740,78 @@ test('поверхность IMP: карточка с доказательств
     // Решённое предложение больше не предлагает решение.
     await expect(page.getByTestId('improvement-accept')).toHaveCount(0);
     await expect(page.getByTestId('improvement-reject')).toHaveCount(0);
+  } finally {
+    await api.dispose();
+  }
+});
+
+test('поверхность IMP: список предложений и фильтр по статусу', async ({ page }) => {
+  const { api, workspaceId, csrf } = await setupWorkspace();
+  try {
+    const projectId = await createProject(api, csrf, workspaceId, uniqueName('Проект списка IMP'));
+    const state: ImprovementsListState = { queries: [] };
+    await mockImprovementList(page, state);
+
+    await signInOwner(page);
+    await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/improvements`);
+
+    // Список предложений: название, сводка, статус и число находок.
+    await expect(page.getByTestId('improvements-surface')).toBeVisible();
+    const items = page.getByTestId('improvements-list').getByRole('listitem');
+    await expect(items).toHaveCount(2);
+    await expect(items.nth(0)).toContainText('Разгрузить очередь приёмки');
+    await expect(items.nth(0)).toContainText('на рассмотрении');
+    await expect(items.nth(0)).toContainText('находок: 1');
+    await expect(items.nth(1)).toContainText('Ускорить приёмку задач');
+    await expect(items.nth(1)).toContainText('принято');
+
+    // Фильтр по статусу: запрос уходит со статусом, в списке остаётся одно предложение.
+    await page.getByLabel('Статус').selectOption('accepted');
+    await expect.poll(() => state.queries.some((query) => query === 'accepted')).toBe(true);
+    await expect(items).toHaveCount(1);
+    await expect(items.nth(0)).toContainText('Ускорить приёмку задач');
+  } finally {
+    await api.dispose();
+  }
+});
+
+test('поверхность IMP: отклонение предложения сохраняет комментарий и закрывает решение', async ({
+  page,
+}) => {
+  const { api, workspaceId, csrf } = await setupWorkspace();
+  try {
+    const projectId = await createProject(api, csrf, workspaceId, uniqueName('Проект отказа IMP'));
+    const state: ImprovementState = {
+      card: improvementFixture('proposed', workspaceId, projectId),
+      decisions: [],
+      converts: 0,
+    };
+    await mockImprovement(page, state);
+
+    await signInOwner(page);
+    await page.goto(
+      `${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/improvements/${IMPROVEMENT_ID}`,
+    );
+
+    // Отклонение: комментарий уходит в запрос, статус меняется на отклонённый.
+    await page
+      .getByLabel('Комментарий решения')
+      .fill('Процесс не меняем: очередь разбирают вручную.');
+    await page.getByTestId('improvement-reject').click();
+    await expect.poll(() => state.decisions.length).toBe(1);
+    expect(state.decisions[0]).toEqual({
+      decision: 'rejected',
+      comment: 'Процесс не меняем: очередь разбирают вручную.',
+    });
+    await expect(page.getByTestId('improvement-status')).toHaveAttribute('data-status', 'rejected');
+    await expect(page.getByTestId('improvement-decision-comment')).toContainText(
+      'Процесс не меняем: очередь разбирают вручную.',
+    );
+
+    // Отклонённое предложение больше не предлагает решение и не превращается в задачу.
+    await expect(page.getByTestId('improvement-accept')).toHaveCount(0);
+    await expect(page.getByTestId('improvement-reject')).toHaveCount(0);
+    await expect(page.getByTestId('improvement-convert')).toHaveCount(0);
   } finally {
     await api.dispose();
   }
