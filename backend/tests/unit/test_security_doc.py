@@ -72,6 +72,7 @@ def _risk_blocks(section: str) -> list[str]:
             blocks[-1] = f"{blocks[-1]} {line.strip()}"
     return blocks
 
+
 def _item_text(row: str) -> str:
     """Текст пункта чеклиста: второй столбец таблицы."""
 
@@ -153,6 +154,7 @@ def test_phase_eight_security_review_needs_human_confirmation() -> None:
     section = _section(text, RESIDUAL_RISKS_HEADING)
 
     assert "подтверждает человек" in section
+
 
 def test_header_names_phase_five() -> None:
     """Шапка перечисляет Phase 5 и change движка workflow."""

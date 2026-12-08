@@ -655,6 +655,7 @@ async def test_coo_scenario_formulates_by_context_numbers() -> None:
     assert "0.5" in arguments["summary"]
     assert "0.25" in arguments["problem"]
 
+
 # Сценарии прогона: handoff с исходом и план роли team_lead.
 RUN_HANDOFF_PRESETS = (
     ("handoff_analyst_developer_success", "analyst", "developer", "success"),
