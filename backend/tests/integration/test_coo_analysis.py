@@ -21,7 +21,7 @@ from app.agent.models import (
 )
 from app.agent.turns import RUN_TURN_JOB
 from app.coo.analysis import run_analysis
-from app.coo.contracts import ANALYSIS_SUCCEEDED, TRIGGER_MANUAL
+from app.coo.contracts import ANALYSIS_SUCCEEDED, TRIGGER_MANUAL, TRIGGER_PERIODIC
 from app.coo.models import CooAnalysis, CooFinding, CooMetricBucket
 from app.coo.projection import DURATION_BOUNDS, empty_histogram, observe
 from app.office.contracts import QUESTION_PENDING, STEP_QUEUED, TASK_IN_PROGRESS, TASK_NEW
@@ -424,6 +424,87 @@ async def test_repeated_analysis_keeps_one_analysis_and_findings(
     turns = (await db_session.execute(select(AgentTurn))).scalars().all()
     assert len(turns) == 1
     assert len(await read_events(db_session, event_type="coo.analysis_finished")) == 1
+
+
+async def test_repeated_analysis_detects_findings_of_later_state(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+) -> None:
+    """Повторный запуск подхватывает находку, появившуюся после первого запуска (D11).
+
+    Периодическая задача закрывает пару «проект и окно» раньше человека: если в этот
+    момент находки ещё нет, ручной запуск должен её увидеть. Второй анализ, второй
+    набор находок и второй ход при этом не создаются.
+    """
+
+    await seed_model_chain(
+        db_session,
+        workspace_id=workspace_id,
+        models=[ModelSpec(base_url="https://api.example.com/v1")],
+    )
+    db_session.add(
+        Task(
+            workspace_id=workspace_id,
+            project_id=project_id,
+            title=PRIVATE_TASK_TITLE,
+            description=PRIVATE_TASK_DESCRIPTION,
+            status=TASK_NEW,
+            updated_at=NOW,
+        )
+    )
+    await db_session.commit()
+
+    first = await run_analysis(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        trigger=TRIGGER_PERIODIC,
+        now=NOW,
+    )
+    await db_session.commit()
+    assert first.created is True
+    assert first.analysis.findings_count == 0
+    assert first.turn_id is None
+
+    # Задача застряла: повторный запуск того же окна должен её увидеть.
+    await _stuck_task(db_session, workspace_id=workspace_id, project_id=project_id)
+    await db_session.commit()
+
+    second = await run_analysis(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        trigger=TRIGGER_MANUAL,
+        now=NOW,
+    )
+    await db_session.commit()
+
+    assert second.created is False
+    assert second.analysis.id == first.analysis.id
+    assert second.analysis.findings_count == 1
+    assert [finding.kind for finding in second.findings] == ["stuck"]
+    # Ход запускается: находка новая.
+    assert second.turn_id is not None
+
+    analyses = (
+        (await db_session.execute(select(CooAnalysis).where(CooAnalysis.project_id == project_id)))
+        .scalars()
+        .all()
+    )
+    assert len(analyses) == 1
+    findings = (
+        (await db_session.execute(select(CooFinding).where(CooFinding.project_id == project_id)))
+        .scalars()
+        .all()
+    )
+    assert len(findings) == 1
+    turns = (await db_session.execute(select(AgentTurn))).scalars().all()
+    assert len(turns) == 1
+    assert len(await read_events(db_session, event_type="coo.analysis_started")) == 1
+    assert len(await read_events(db_session, event_type="coo.analysis_finished")) == 1
+    assert len(await read_events(db_session, event_type="coo.finding_detected")) == 1
 
 
 async def _create_project(team: Team, *, name: str = "Product") -> str:

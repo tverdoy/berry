@@ -1,7 +1,9 @@
 """Сбор агрегатов и находок COO: анализ проекта, сессия роли `coo` и ход (D11, D12).
 
 Анализ отвечает на пару «проект и окно»: повторный запуск возвращает существующий
-анализ и не создаёт второй анализ, второй набор находок и второй ход (D11).
+анализ и не создаёт второй анализ, второй набор находок и второй ход (D11). Правила
+детекции при повторном запуске проверяются заново: изменившееся состояние проекта не
+должно ждать следующих суток, а ход запускается только по новым находкам.
 
 Контекст хода COO собирается из агрегатов метрик и сводок находок: числа, коды,
 идентификаторы, окно, базовое значение, порог, `consistency` и `base_seq`. Тексты задач,
@@ -120,12 +122,9 @@ async def run_analysis(
             moment=moment,
             actor=subject,
         )
-        if not created and analysis.status != ANALYSIS_RUNNING:
-            # Анализ этого окна уже завершён: повторный запуск ничего не меняет (D11).
-            saved = await _analysis_findings(session, analysis_id=analysis.id)
-            record_coo_analysis(result=RESULT_REUSED, duration=time.monotonic() - started)
-            return AnalysisOutcome(analysis=analysis, findings=tuple(saved), created=False)
-
+        # Повторный запуск для той же пары «проект и окно» не создаёт второй анализ,
+        # второй набор находок и второй ход (D11). Правила детекции при этом проверяются
+        # заново: изменившееся состояние проекта не должно ждать следующих суток.
         detections = await _detect(
             session,
             workspace_id=workspace_id,
@@ -137,7 +136,7 @@ async def run_analysis(
         )
         freshness = await metrics_freshness(session)
         consistency = CONSISTENCY_EVENTUAL if freshness.eventual else CONSISTENCY_CURRENT
-        findings: list[CooFinding] = []
+        fresh: list[CooFinding] = []
         for detection in detections:
             recorded = await record_finding(
                 session,
@@ -150,11 +149,12 @@ async def run_analysis(
                 lag_events=freshness.lag_events,
                 actor=subject,
             )
-            findings.append(recorded.finding)
             if recorded.created:
+                fresh.append(recorded.finding)
                 record_coo_finding(kind=detection.kind, severity=detection.severity)
-        # Находка, созданная прошлым анализом, этому анализу не принадлежит (D11).
-        own = [item for item in findings if item.analysis_id == analysis.id]
+        # Находки этого анализа: сохранённые ранее и созданные сейчас. Находка, созданная
+        # прошлым анализом, этому анализу не принадлежит (D11).
+        own = await _analysis_findings(session, analysis_id=analysis.id)
         aggregates = await read_series(
             session,
             workspace_id=workspace_id,
@@ -173,7 +173,8 @@ async def run_analysis(
             base_seq=freshness.last_seq,
             lag_events=freshness.lag_events,
             aggregates=aggregates,
-            findings=own,
+            # Ход запускается только по новым находкам: повторный запуск не плодит ходы (D11).
+            findings=own if fresh else [],
             actor=subject,
         )
         analysis.status = ANALYSIS_SUCCEEDED
@@ -201,7 +202,9 @@ async def run_analysis(
             workspace_id=workspace_id,
             actor=subject,
         )
-        record_coo_analysis(result=RESULT_SUCCEEDED, duration=time.monotonic() - started)
+        # Переиспользованный анализ — повторный запуск, а не новый анализ (D11).
+        result = RESULT_SUCCEEDED if created else RESULT_REUSED
+        record_coo_analysis(result=result, duration=time.monotonic() - started)
         return AnalysisOutcome(
             analysis=analysis,
             findings=tuple(own),
