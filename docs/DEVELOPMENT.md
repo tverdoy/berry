@@ -268,6 +268,21 @@ make e2e                 # браузерные тесты: сначала оч�
 `make e2e` сначала вызывает `make e2e-reset`. В CI база чистая, сброс не нужен; локально его
 можно выполнить и из Playwright: `BERRY_E2E_RESET_DB=1 pnpm test:e2e`.
 
+Полный сценарий офиса «задача от CEO до приёмки» — отдельная браузерная спека
+`frontend/e2e/office-scenario.spec.ts`. Её запускает раннер: он готовит базу и миграции,
+ставит зависимости фронтенда и браузер Playwright, если их нет, поднимает сервисы стека,
+которых нет, и возвращает ненулевой код при падении сценария.
+
+```bash
+cd backend && uv run python scripts/e2e_scenario.py
+```
+
+Ручных шагов нет: нужен только Docker, код агента работает в песочнице. Свои порты раннер
+поднимает на `8500`–`8503`, а фронтенд — на `5173`, поэтому dev-стек не затрагивается.
+Занятые порты уводятся аргументами `--api-port`, `--provider-port`, `--git-host-port`,
+`--mcp-port`, `--frontend-port` и `--base-url`; порт фронтенда раннер передаёт Vite
+переменной `BERRY_E2E_FRONTEND_PORT`.
+
 Unit- и integration-тесты работают с тестовой БД `BERRY_TEST_DATABASE_URL` (по умолчанию
 `postgresql+asyncpg://berry:berry@localhost:5433/berry_test`): фикстура `apply_migrations`
 поднимает на ней схему и на время тестов переопределяет ею `BERRY_DATABASE_URL`. Поэтому
@@ -308,7 +323,7 @@ uv run python scripts/fake_provider.py --port 8001 --api-key fake-key
 | `[delay:<секунды>]` | пауза перед ответом |
 | `[chunks:<n>]` | число фрагментов потока |
 | `[cached:<n>]` | кэшированные токены в usage |
-| `[office:<имя>]` | готовый сценарий офисного тулза: `task_create`, `handoff`, `handoff_analyst`, `handoff_developer`, `handoff_tester`, `ask_human`, `request_acceptance`, `artifact_create`, `open_surface`, `open_surface_workflow`, `open_surface_artifact`, `open_surface_questions`, `open_surface_approvals`, `workflow_plan` и handoff с исходом `handoff_<отправитель>_<получатель>_<исход>` |
+| `[office:<имя>]` | готовый сценарий офисного тулза: `task_create`, `handoff`, `handoff_analyst`, `handoff_developer`, `handoff_tester`, `handoff_analyst_developer`, `handoff_developer_tester`, `developer_work`, `ask_human`, `request_acceptance`, `artifact_create`, `open_surface`, `open_surface_workflow`, `open_surface_artifact`, `open_surface_questions`, `open_surface_approvals`, `coo_imp_create`, `workflow_plan` и handoff с исходом `handoff_<отправитель>_<получатель>_<исход>` |
 | `[office:<имя> {json}]` | тот же сценарий с переопределением аргументов |
 | `fake-office-<сценарий>` | сценарий офисных тулзов по имени модели: ход шага задачи без меток в сообщении |
 
@@ -340,9 +355,12 @@ uv run python scripts/fake_provider.py --port 8001 --api-key fake-key
 
 Сообщение шага задачи собирает офис, поэтому меток в нём нет. Ход без меток берёт сценарий по
 имени модели: `fake-office-handoff-analyst`, `fake-office-handoff-developer`,
-`fake-office-handoff-tester`, `fake-office-ask-human`, `fake-office-request-acceptance` и
-`fake-office-ask-then-accept` (вопрос человеку, затем приёмка задачи в одном ходе). Модель с
-таким именем назначается на роль проекта, и шаг этой роли идёт по сценарию.
+`fake-office-handoff-tester`, `fake-office-analyst-developer` (аналитик передаёт задачу
+разработчику), `fake-office-developer-pr` (работа разработчика: запись файла, коммит, pull
+request и передача тестировщику), `fake-office-ask-human`,
+`fake-office-request-acceptance` и `fake-office-ask-then-accept` (вопрос человеку, затем
+приёмка задачи в одном ходе). Модель с таким именем назначается на роль проекта, и шаг этой
+роли идёт по сценарию.
 
 Ключ авторизации задаётся `--api-key` (по умолчанию `fake-key`): без него сервер отвечает 401.
 Адрес `http://127.0.0.1:8001/v1` приватный, поэтому для провайдера с таким base URL нужен

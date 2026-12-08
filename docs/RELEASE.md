@@ -19,9 +19,9 @@
 
 | # | Критерий | Машинная проверка | Задание CI | Статус |
 |---|---|---|---|---|
-| 1 | Миграции и апгрейд с предыдущей версии | `tests/unit/test_migrations_non_destructive.py::test_new_migrations_have_no_destructive_operations`, `tests/integration/test_upgrade_path.py::test_upgrade_path_passes_on_the_test_database`, `tests/unit/test_upgrade_procedure.py::test_ci_steps_are_documented_in_the_same_order` | `ci:upgrade-path` | закрыт |
+| 1 | Миграции и апгрейд с предыдущей версии | `tests/unit/test_migrations_non_destructive.py::test_new_migrations_have_no_destructive_operations`, `tests/integration/test_upgrade_path.py::test_upgrade_path_passes_on_the_test_database`, `tests/unit/test_upgrade_procedure.py::test_ci_steps_are_documented_in_the_same_order`, `tests/unit/test_scenario_ci.py::test_upgrade_path_job_always_requires_the_full_scenario` | `ci:upgrade-path` | закрыт |
 | 2 | Бэкап и проверенное восстановление | `tests/integration/test_backup_restore.py::test_restore_matches_source_database`, `tests/integration/test_backup_restore.py::test_restore_reports_divergence`, `tests/integration/test_backup_secrets.py::test_backup_archive_contains_no_master_key_and_only_encrypted_secrets`, `tests/integration/test_backup_secrets.py::test_restore_error_text_contains_no_secrets` | `ci:backup-restore` | закрыт |
-| 3 | Тесты: unit, integration, e2e полного сценария | `frontend/e2e/scenario.spec.ts`, `frontend/e2e/office-phase4.spec.ts` | `ci:backend-tests`, `ci:e2e` | закрыт частично: полный сценарий «задача от CEO до приёмки» в CI пока не добавлен (задачи 10.1 и 10.2 открыты) |
+| 3 | Тесты: unit, integration, e2e полного сценария | `frontend/e2e/scenario.spec.ts`, `frontend/e2e/office-phase4.spec.ts`, `frontend/e2e/office-scenario.spec.ts` | `ci:backend-tests`, `ci:e2e`, `ci:e2e-scenario` | закрыт |
 | 4 | Наблюдаемость: логи, трейсы, метрики, алерты | `tests/unit/test_alert_rules.py::test_every_rule_uses_exported_metric`, `tests/unit/test_alert_rules.py::test_all_signals_are_covered`, `tests/integration/test_worker_observability.py::test_pool_gauges_match_pool_state`, `tests/unit/test_load_test_thresholds.py::test_thresholds_match_release_criteria` | `ci:backend-tests`, `ci:load-test` | закрыт |
 | 5 | Документация по установке и эксплуатации | `tests/unit/test_install_doc.py::test_install_doc_has_all_required_sections`, `tests/unit/test_operations_doc.py::test_phase8_sections_are_documented`, `tests/unit/test_operations_doc.py::test_maintenance_operations_have_no_network_interface` | `ci:backend-tests`, `ci:install-clean-server` | закрыт |
 | 6 | Auth, RBAC, audit, секреты | `tests/unit/test_policy.py::test_role_matrix_matches_spec`, `tests/unit/test_access_doc.py::test_access_doc_has_no_new_rights`, `tests/integration/test_identity_audit.py::test_all_access_actions_are_audited`, `tests/unit/test_security_doc.py::test_every_checklist_item_is_closed`, `tests/integration/test_backup_secrets.py::test_backup_procedure_output_contains_no_secrets` | `ci:backend-tests` | закрыт |
@@ -31,7 +31,7 @@
 
 | # | Критерий | Машинная проверка | Задание CI | Статус |
 |---|---|---|---|---|
-| 8 | Продукт ставится по инструкции на чистый сервер, обновляется с предыдущей версии и проходит полный сценарий в CI | `tests/unit/test_install_doc.py::test_install_doc_has_all_required_sections`, `tests/unit/test_upgrade_procedure.py::test_operator_procedure_covers_all_steps`, `tests/integration/test_verify_install.py::test_run_checks_reports_failure_for_broken_database`, `tests/integration/test_upgrade_path.py::test_upgrade_path_passes_on_the_test_database` | `ci:install-clean-server`, `ci:upgrade-path`, `ci:e2e` | закрыт частично: установка на чистый сервер и апгрейд проверяются, отдельного задания CI с полным сценарием пока нет |
+| 8 | Продукт ставится по инструкции на чистый сервер, обновляется с предыдущей версии и проходит полный сценарий в CI | `tests/unit/test_install_doc.py::test_install_doc_has_all_required_sections`, `tests/unit/test_upgrade_procedure.py::test_operator_procedure_covers_all_steps`, `tests/integration/test_verify_install.py::test_run_checks_reports_failure_for_broken_database`, `tests/integration/test_upgrade_path.py::test_upgrade_path_passes_on_the_test_database`, `tests/unit/test_scenario_ci.py::test_upgrade_path_job_always_requires_the_full_scenario`, `frontend/e2e/office-scenario.spec.ts` | `ci:install-clean-server`, `ci:upgrade-path`, `ci:e2e`, `ci:e2e-scenario` | закрыт частично |
 
 ## Как проверяется
 
@@ -45,15 +45,26 @@
   и сверяет счётчики и контрольную сумму журнала событий.
 - `ci:e2e` поднимает API, воркер и фиктивные сервисы и гоняет Playwright-сценарии из
   `frontend/e2e/`.
+- `ci:e2e-scenario` поднимает стек compose (Postgres, миграции, API, воркер, фиктивный
+  провайдер, фиктивный git-хост и фиктивный MCP-сервер) и прогоняет полный сценарий
+  «задача от CEO до приёмки»: падение сценария останавливает сборку.
+- `ci:upgrade-path` прогоняет тот же полный сценарий на базе, обновлённой с предыдущего
+  релиза: его запускает раннер `backend/scripts/e2e_scenario.py`. Сценарий требуется на каждой
+  сборке с предыдущим тегом, а не только при подготовке релиза.
 - `ci:install-clean-server` поднимает стек compose на чистом раннере и прогоняет
   `scripts/verify_install.py`.
 - `ci:load-test` прогоняет оба профиля нагрузки и сверяет пороги.
 
 ## Что пока не доказано
 
-- Полный сценарий «задача от CEO до приёмки» не вынесен в отдельное задание CI: в workflow
-  такого задания нет, а браузерные спеки покрывают задачу ассистента с вопросом и приёмкой.
-  Критерий 3 и критерий готовности Phase 8 поэтому закрыты частично.
+- Полный сценарий «задача от CEO до приёмки» прогоняется в CI (`ci:e2e-scenario`) и на базе,
+  обновлённой с предыдущего релиза (`ci:upgrade-path`: сценарий требуется на каждой сборке с
+  предыдущим тегом). Без предыдущего тега релиза путь обновления пропускается, поэтому на
+  обычной сборке полный сценарий идёт только в задании `ci:e2e-scenario`.
+- Зелёный прогон заданий `ci:e2e-scenario` и `ci:upgrade-path` на раннере не наблюдался: сборка
+  выполнялась офлайн. Состав заданий и адреса фиктивных сервисов проверены тестом
+  `tests/unit/test_scenario_ci.py`, сам сценарий пройден локально на изолированном стеке
+  (своя база, фиктивные сервисы и песочница в контейнере).
 - `tests/integration/test_backup_secrets.py` входит в общий набор integration-тестов, который
   гоняет `ci:backend-tests`; без утилит Postgres на раннере тест пропускается. Задание
   `ci:backup-restore` утилиты ставит, но гоняет только `tests/integration/test_backup_restore.py`.
