@@ -195,10 +195,16 @@ function composeExec(args: string[]): string {
  * в форме owner/repo, выведенное из адреса.
  *
  * Режим выбирается по окружению процесса тестов:
- *  - `BERRY_SANDBOX_ROOT` задана — воркер работает на хосте (CI), каталог песочниц
- *    доступен напрямую, и репозиторий создаётся локально;
+ *  - `BERRY_SANDBOX_ROOT` задана — каталог песочниц доступен процессу тестов,
+ *    и репозиторий создаётся локально;
  *  - переменной нет — воркер работает в контейнере compose, и репозиторий создаётся
  *    через `docker compose exec`.
+ *
+ * Пути каталога песочниц различаются, когда воркер работает в контейнере, а хост — нет:
+ *  - `BERRY_SANDBOX_ROOT` — путь, который видит воркер: он попадает в адрес
+ *    репозитория, поэтому адрес должен быть верным и для воркера;
+ *  - `BERRY_SANDBOX_HOST_ROOT` — путь на хосте: в нём репозиторий создаётся.
+ *    Если он не задан, берётся `BERRY_SANDBOX_ROOT`.
  */
 export function seedLocalRepository(name: string): { url: string; slug: string } {
   if (!/^[a-z0-9-]+$/.test(name)) {
@@ -222,21 +228,22 @@ export function seedLocalRepository(name: string): { url: string; slug: string }
     'cd "$root"',
     `rm -rf "$root/${name}-seed"`,
   ].join('\n');
-  const hostRoot = process.env.BERRY_SANDBOX_ROOT;
+  const workerRoot = process.env.BERRY_SANDBOX_ROOT;
   let sandboxRoot: string;
-  if (hostRoot) {
+  if (workerRoot) {
+    const hostRoot = process.env.BERRY_SANDBOX_HOST_ROOT ?? workerRoot;
     if (!path.isAbsolute(hostRoot)) {
       throw new Error(
-        `BERRY_SANDBOX_ROOT в окружении тестов должен быть абсолютным путём (${hostRoot})`,
+        `BERRY_SANDBOX_HOST_ROOT в окружении тестов должен быть абсолютным путём (${hostRoot})`,
       );
     }
-    // Воркер на хосте: каталог песочниц тот же, что и у процесса тестов.
+    // Каталог песочниц доступен процессу тестов: репозиторий создаётся локально.
     execFileSync('sh', ['-c', script], {
       cwd: REPO_ROOT,
       encoding: 'utf8',
       env: { ...process.env, BERRY_SANDBOX_ROOT: hostRoot },
     });
-    sandboxRoot = hostRoot;
+    sandboxRoot = workerRoot;
   } else {
     sandboxRoot = composeExec(['printenv', 'BERRY_SANDBOX_ROOT']).trim();
     if (!sandboxRoot) {

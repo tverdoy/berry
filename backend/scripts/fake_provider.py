@@ -39,7 +39,8 @@
 
 Готовые сценарии офисных тулзов задаются метками `[office:<имя>]` в последнем сообщении
 пользователя: `task_create`, `handoff`, `handoff_analyst`, `handoff_developer`,
-`handoff_tester`, `ask_human`, `request_acceptance`, `artifact_create`, `open_surface`,
+`handoff_tester`, `handoff_analyst_developer`, `handoff_developer_tester`,
+`developer_work`, `ask_human`, `request_acceptance`, `artifact_create`, `open_surface`,
 `open_surface_workflow`, `open_surface_artifact`, `open_surface_questions`,
 `open_surface_approvals`.
 Аргументы сценария соответствуют схемам каталога тулзов; JSON-объект в метке переопределяет их
@@ -55,9 +56,11 @@ handoff из основной сессии проекта в метке нужн
 `[office:open_surface_workflow {"params": {"task_id": "<идентификатор>"}}]`. Поле `params`
 переопределяется целиком, а очереди человека параметров не требуют.
 
-Сообщение шага задачи собирает офис, поэтому меток в нём нет. Ход без меток берёт сценарий по
-имени модели: `fake-office-handoff-analyst`, `fake-office-handoff-developer`,
-`fake-office-handoff-tester`, `fake-office-ask-human`, `fake-office-request-acceptance` и
+Сообщение шага задачи собирает офис, поэтому меток в нём нет. Ход без меток берёт
+сценарий по имени модели: `fake-office-handoff-analyst`, `fake-office-handoff-developer`,
+`fake-office-handoff-tester`, `fake-office-analyst-developer` (аналитик передаёт задачу
+разработчику), `fake-office-developer-pr` (работа разработчика с pull request и передача
+тестировщику), `fake-office-ask-human`, `fake-office-request-acceptance` и
 `fake-office-ask-then-accept` (вопрос человеку, затем приёмка задачи в одном ходе). Следующий
 вызов выбирается по числу уже полученных результатов тулзов, а когда сценарий кончился — модель
 отвечает текстом.
@@ -235,6 +238,53 @@ OFFICE_SCENARIOS: dict[str, tuple[ToolSpec, ...]] = {
             },
         ),
     ),
+    "handoff_analyst_developer": (
+        ToolSpec(
+            name="handoff",
+            arguments={
+                "to_role": "developer",
+                "summary": "Передача задачи разработчику.",
+                "payload": {
+                    "goal": "Внести изменение в рабочую копию.",
+                    "spec": "Спецификация из анализа задачи.",
+                    "constraints": [],
+                    "references": [],
+                },
+            },
+        ),
+    ),
+    "handoff_developer_tester": (
+        ToolSpec(
+            name="handoff",
+            arguments={
+                "to_role": "tester",
+                "summary": "Передача результата тестировщику.",
+                "payload": {
+                    "summary": "Изменение внесено и зафиксировано коммитом.",
+                    "changes": ["Добавлен файл сценария офиса."],
+                    "how_to_check": "Проверить файл и pull request.",
+                    "references": [],
+                },
+            },
+        ),
+    ),
+    "developer_work": (
+        ToolSpec(
+            name="fs_write",
+            arguments={
+                "path": "office-scenario.md",
+                "content": "Сценарий офиса: разработчик внёс изменение.",
+            },
+        ),
+        ToolSpec(name="git_commit", arguments={"message": "e2e: изменение разработчика"}),
+        ToolSpec(
+            name="git_open_pr",
+            arguments={
+                "title": "e2e: сценарий офиса",
+                "body": "Изменение разработчика в сценарии офиса.",
+            },
+        ),
+    ),
     "ask_human": (
         ToolSpec(
             name="ask_human",
@@ -289,6 +339,10 @@ MODEL_OFFICE_SCENARIOS: dict[str, tuple[str, ...]] = {
     "fake-office-request-acceptance": ("request_acceptance",),
     # Вопрос человеку, затем приёмка задачи в одном ходе шага.
     "fake-office-ask-then-accept": ("ask_human", "request_acceptance"),
+    # Передача аналитика разработчику: контракт пары ролей свой.
+    "fake-office-analyst-developer": ("handoff_analyst_developer",),
+    # Работа разработчика: запись файла, коммит, pull request и передача тестировщику.
+    "fake-office-developer-pr": ("developer_work", "handoff_developer_tester"),
 }
 
 
