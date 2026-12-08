@@ -9,6 +9,7 @@ import { ImprovementSurface } from './improvements/ImprovementSurface';
 import { ImprovementsSurface } from './improvements/ImprovementsSurface';
 import { ProjectSettingsSurface } from './project-settings/ProjectSettingsSurface';
 import { TaskSurface } from './task/TaskSurface';
+import { WorkflowGraphSurface } from './workflow-graph/WorkflowGraphSurface';
 
 /**
  * Клиентский реестр поверхностей (D11).
@@ -96,7 +97,7 @@ export const SURFACE_DEFINITIONS: readonly SurfaceDefinition[] = [
     shellPath: 'tasks/{taskId}/workflow',
     readPermission: 'workflow.read',
     params: ['task_id'],
-    component: null,
+    component: WorkflowGraphSurface,
   },
   {
     key: 'artifact',

@@ -45,6 +45,11 @@ import {
     normalizeImprovementList,
     notificationPath,
 } from '../src/surfaces/improvements/improvements-model.ts';
+import {
+    deriveEdgeStates,
+    deriveNodeStates,
+    layoutWorkflowGraph,
+} from '../src/surfaces/workflow-graph/workflow-model.ts';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -795,6 +800,298 @@ export function runQueueChecks() {
 }
 
 /**
+ * План с циклом: доработка ноды и отклонение человеком (D6).
+ *
+ * Цикл замыкают два ребра: `rework` ведёт ноду в себя, `human_reject` —
+ * к стартовой ноде. Оба обходятся сбоку и в длине пути не участвуют.
+ */
+export const WORKFLOW_PLAN_WITH_CYCLE = {
+    start: 'ask',
+    nodes: [
+        { key: 'ask', type: 'question', title: 'Уточнение требований', question: 'Какой вариант?' },
+        { key: 'work', type: 'agent', title: 'Реализация', role: 'developer' },
+        { key: 'review', type: 'agent', title: 'Проверка', role: 'tester' },
+        { key: 'accept', type: 'human_approval', title: 'Приёмка' },
+    ],
+    edges: [
+        { from_key: 'ask', to_key: 'work', condition: 'success' },
+        { from_key: 'work', to_key: 'review', condition: 'success' },
+        { from_key: 'review', to_key: 'accept', condition: 'success' },
+        { from_key: 'work', to_key: 'work', condition: 'rework' },
+        { from_key: 'accept', to_key: 'ask', condition: 'human_reject' },
+    ],
+    limits: { cost_usd: 5, tokens: 200000, max_iterations: 20, max_rework: 3 },
+};
+
+/**
+ * План с двумя нодами в одном слое: порядок в слое — по ключу ноды (D6).
+ */
+export const WORKFLOW_PLAN_WITH_LAYER = {
+    start: 'root',
+    nodes: [
+        { key: 'root', type: 'agent', title: 'Старт', role: 'ceo' },
+        { key: 'beta', type: 'agent', title: 'Бета', role: 'developer' },
+        { key: 'alpha', type: 'agent', title: 'Альфа', role: 'developer' },
+    ],
+    edges: [
+        { from_key: 'root', to_key: 'beta', condition: 'success' },
+        { from_key: 'root', to_key: 'alpha', condition: 'failure' },
+    ],
+    limits: {},
+};
+
+/**
+ * Попытка ноды для проверок статуса.
+ *
+ * @param {string} nodeKey
+ * @param {number} number номер попытки
+ * @param {string} status статус попытки
+ * @param {object} extra остальные поля попытки
+ * @returns {object}
+ */
+function workflowAttempt(nodeKey, number, status, extra) {
+    return {
+        id: nodeKey + '-' + number,
+        node_key: nodeKey,
+        node_type: 'agent',
+        role_key: 'developer',
+        attempt_number: number,
+        status: status,
+        outcome: null,
+        error_code: null,
+        step_id: null,
+        session_id: null,
+        turn_id: null,
+        started_at: null,
+        finished_at: null,
+        ...extra,
+    };
+}
+
+/**
+ * Инварианты статуса ноды: статус выводится по попыткам ноды (D5).
+ *
+ * @param {object} definition план
+ * @param {Array<object>} attempts попытки прогона
+ * @param {object} expected ожидаемые статус, код отказа и число попыток
+ * @returns {string[]} замечания
+ */
+export function checkNodeStatus(definition, attempts, expected) {
+    const problems = [];
+    const states = deriveNodeStates(definition, attempts);
+    const state = states.find((item) => item.key === expected.key);
+    if (!state) {
+        problems.push('нода ' + expected.key + ' без состояния');
+        return problems;
+    }
+    if (state.status !== expected.status) {
+        problems.push(
+            'статус ноды ' + expected.key + ': ' + state.status + ', ожидалось ' + expected.status,
+        );
+    }
+    if ((state.errorCode ?? null) !== (expected.errorCode ?? null)) {
+        problems.push(
+            'код отказа ноды ' +
+                expected.key +
+                ': ' +
+                state.errorCode +
+                ', ожидалось ' +
+                expected.errorCode,
+        );
+    }
+    if (state.attemptCount !== expected.attemptCount) {
+        problems.push(
+            'число попыток ноды ' +
+                expected.key +
+                ': ' +
+                state.attemptCount +
+                ', ожидалось ' +
+                expected.attemptCount,
+        );
+    }
+    return problems;
+}
+
+/**
+ * Инварианты раскладки графа: слои, порядок в слое и обходные маршруты (D6).
+ *
+ * @param {object} layout раскладка
+ * @param {object} expected ожидаемые слои нод
+ * @returns {string[]} замечания
+ */
+export function checkGraphLayout(layout, expected) {
+    const problems = [];
+    for (const [key, layer] of Object.entries(expected.layers)) {
+        const node = layout.nodes.find((item) => item.key === key);
+        if (!node) {
+            problems.push('нода ' + key + ' без положения');
+            continue;
+        }
+        if (node.layer !== layer) {
+            problems.push('слой ноды ' + key + ': ' + node.layer + ', ожидалось ' + layer);
+        }
+    }
+
+    // Порядок в слое — по ключу ноды: ноды одного слоя стоят по ключу сверху вниз.
+    const byLayer = new Map();
+    for (const node of layout.nodes) {
+        const list = byLayer.get(node.layer) ?? [];
+        list.push(node);
+        byLayer.set(node.layer, list);
+    }
+    for (const [layer, nodes] of byLayer) {
+        const byPosition = [...nodes].sort((left, right) => left.y - right.y);
+        const keys = byPosition.map((node) => node.key);
+        const sorted = [...keys].sort();
+        if (keys.join(',') !== sorted.join(',')) {
+            problems.push('порядок нод слоя ' + layer + ' не по ключу: ' + keys.join(','));
+        }
+    }
+
+    if (layout.nodes.length === 0) {
+        problems.push('раскладка без нод');
+        return problems;
+    }
+    const gridRight = Math.max(...layout.nodes.map((node) => node.x + node.width));
+
+    for (const edge of layout.edges) {
+        // Условия rework и human_reject обходят сбоку, остальные идут по потоку.
+        const shouldBypass = edge.condition === 'rework' || edge.condition === 'human_reject';
+        if (edge.bypass !== shouldBypass) {
+            problems.push('ребро по условию ' + edge.condition + ' неверно помечено обходным');
+        }
+        const points = edge.points.split(' ').map((point) => point.split(',').map(Number));
+        const xs = points.map((point) => point[0]);
+        if (edge.bypass) {
+            if (Math.max(...xs) <= gridRight) {
+                problems.push(
+                    'обходное ребро ' +
+                        edge.fromKey +
+                        '->' +
+                        edge.toKey +
+                        ' не идёт сбоку от сетки нод',
+                );
+            }
+        } else if (points.length !== 4) {
+            problems.push(
+                'обычное ребро ' +
+                    edge.fromKey +
+                    '->' +
+                    edge.toKey +
+                    ' без ломаной из четырёх точек',
+            );
+        }
+    }
+    return problems;
+}
+
+/**
+ * Проверки статуса ноды и раскладки графа (D5, D6).
+ *
+ * @returns {string[]} замечания
+ */
+export function runWorkflowGraphChecks() {
+    const problems = [];
+    const single = {
+        start: 'n1',
+        nodes: [{ key: 'n1', type: 'agent', title: 'Нода', role: 'developer' }],
+        edges: [],
+        limits: {},
+    };
+
+    // Статус ноды по попыткам: все случаи контракта (D5).
+    const cases = [
+        { status: null, expected: 'pending' },
+        { status: 'queued', expected: 'pending' },
+        { status: 'running', expected: 'running' },
+        { status: 'waiting_human', expected: 'waiting_human' },
+        { status: 'succeeded', expected: 'succeeded' },
+        { status: 'failed', expected: 'failed' },
+        { status: 'cancelled', expected: 'cancelled' },
+    ];
+    for (const testCase of cases) {
+        const attempts =
+            testCase.status === null
+                ? []
+                : [
+                      workflowAttempt('n1', 1, testCase.status, {
+                          error_code: testCase.status === 'failed' ? 'provider_unavailable' : null,
+                      }),
+                  ];
+        problems.push(
+            ...checkNodeStatus(single, attempts, {
+                key: 'n1',
+                status: testCase.expected,
+                errorCode: testCase.status === 'failed' ? 'provider_unavailable' : null,
+                attemptCount: attempts.length,
+            }),
+        );
+    }
+
+    // Повторная попытка: последняя попытка перекрывает исход предыдущей (D5).
+    problems.push(
+        ...checkNodeStatus(
+            single,
+            [
+                workflowAttempt('n1', 1, 'failed', {
+                    outcome: 'failure',
+                    error_code: 'provider_unavailable',
+                }),
+                workflowAttempt('n1', 2, 'running'),
+            ],
+            { key: 'n1', status: 'running', errorCode: null, attemptCount: 2 },
+        ),
+    );
+    problems.push(
+        ...checkNodeStatus(
+            single,
+            [
+                workflowAttempt('n1', 1, 'failed', {
+                    outcome: 'failure',
+                    error_code: 'provider_unavailable',
+                }),
+                workflowAttempt('n1', 2, 'succeeded', { outcome: 'success' }),
+            ],
+            { key: 'n1', status: 'succeeded', errorCode: null, attemptCount: 2 },
+        ),
+    );
+
+    // Раскладка плана с циклом: слои и обходные маршруты (D6).
+    problems.push(
+        ...checkGraphLayout(layoutWorkflowGraph(WORKFLOW_PLAN_WITH_CYCLE), {
+            layers: { ask: 0, work: 1, review: 2, accept: 3 },
+        }),
+    );
+
+    // Порядок в слое — по ключу ноды (D6).
+    problems.push(
+        ...checkGraphLayout(layoutWorkflowGraph(WORKFLOW_PLAN_WITH_LAYER), {
+            layers: { root: 0, alpha: 1, beta: 1 },
+        }),
+    );
+
+    // Переход ноды: ребро помечено пройденным по исходу последней попытки (D5).
+    const edgeStates = deriveEdgeStates(WORKFLOW_PLAN_WITH_CYCLE, [
+        workflowAttempt('ask', 1, 'succeeded', { outcome: 'success' }),
+        workflowAttempt('work', 1, 'failed', { outcome: 'rework' }),
+    ]);
+    const reworkEdge = edgeStates.find(
+        (edge) => edge.fromKey === 'work' && edge.condition === 'rework',
+    );
+    if (!reworkEdge || !reworkEdge.bypass || !reworkEdge.taken) {
+        problems.push('ребро доработки не помечено пройденным');
+    }
+    const successEdge = edgeStates.find(
+        (edge) => edge.fromKey === 'ask' && edge.condition === 'success',
+    );
+    if (!successEdge || successEdge.bypass || !successEdge.taken) {
+        problems.push('ребро успеха не помечено пройденным');
+    }
+
+    return problems;
+}
+
+/**
  * Проверка ключей поверхностей: реестр и список ассистента совпадают.
  *
  * @returns {string[]} замечания
@@ -1381,6 +1678,30 @@ export function runSelfTests() {
         problems.push('self-test: предложение без идентификатора не отброшено при разборе ответа');
     }
 
+    const single = {
+        start: 'n1',
+        nodes: [{ key: 'n1', type: 'agent', title: 'Нода', role: 'developer' }],
+        edges: [],
+        limits: {},
+    };
+    if (
+        checkNodeStatus(single, [workflowAttempt('n1', 1, 'succeeded')], {
+            key: 'n1',
+            status: 'failed',
+            errorCode: null,
+            attemptCount: 1,
+        }).length === 0
+    ) {
+        problems.push('self-test: проверка статуса ноды не заметила неверный статус');
+    }
+    if (
+        checkGraphLayout(layoutWorkflowGraph(WORKFLOW_PLAN_WITH_CYCLE), {
+            layers: { ask: 5 },
+        }).length === 0
+    ) {
+        problems.push('self-test: проверка раскладки не заметила неверный слой');
+    }
+
     return problems;
 }
 
@@ -1394,6 +1715,7 @@ export async function runSurfaceLogicChecks() {
     problems.push(...(await runStreamChecks()));
     problems.push(...runDiffChecks());
     problems.push(...runQueueChecks());
+    problems.push(...runWorkflowGraphChecks());
     problems.push(...runSurfaceKindChecks());
     problems.push(...runCooChecks());
     problems.push(...runSelfTests());
