@@ -6,17 +6,22 @@ e2e-сценарий. Любое расхождение останавливае
 
 База готовится на ревизии предыдущего релиза: так проверяется настоящий путь
 обновления, а не повторное применение миграций к схеме текущего релиза.
+
+Полный e2e-сценарий запускается только по требованию (--require-e2e): без флага шаг
+пропускается, поэтому проверка не тянет браузерный прогон.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from scripts.upgrade_check import (
+    E2E_RUNNER,
     FIXTURE_DIR,
     STATUS_FAILED,
     STATUS_OK,
@@ -78,7 +83,78 @@ async def test_upgrade_path_passes_on_the_test_database(
 
 async def test_upgrade_path_requires_the_full_e2e_scenario_when_asked(
     previous_release_database: None,
+    tmp_path: Path,
 ) -> None:
+    results = await run_upgrade_path(
+        database_url=_database_url(),
+        fixture=FIXTURE_DIR / "v0011_approvals.sql",
+        versions_dir=VERSIONS_DIR,
+        require_e2e=True,
+        # Раннера нет: по требованию это нарушение, а не пропущенный шаг.
+        e2e_runner=tmp_path / "e2e_scenario.py",
+    )
+
+    e2e = _step(results, "e2e_scenario")
+
+    assert e2e.status == STATUS_FAILED
+    assert "e2e" in e2e.detail
+
+
+def test_full_e2e_scenario_runner_is_shipped() -> None:
+    """Полный сценарий поставляется вместе с кодом: раннер зовёт проверка апгрейда."""
+
+    assert E2E_RUNNER.exists()
+    assert E2E_RUNNER.name == "e2e_scenario.py"
+
+
+async def test_upgrade_path_runs_the_scenario_runner(
+    previous_release_database: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Раннер зовётся как scripts/e2e_scenario.py, его код возврата решает исход."""
+
+    calls: list[tuple[str, str]] = []
+
+    def fake_run_scenario(runner: Path, database_url: str) -> subprocess.CompletedProcess[str]:
+        calls.append((runner.name, database_url))
+        return subprocess.CompletedProcess(
+            args=[runner.name],
+            returncode=0,
+            stdout="Полный сценарий пройден",
+            stderr="",
+        )
+
+    monkeypatch.setattr("scripts.upgrade_check._run_scenario", fake_run_scenario)
+
+    results = await run_upgrade_path(
+        database_url=_database_url(),
+        fixture=FIXTURE_DIR / "v0011_approvals.sql",
+        versions_dir=VERSIONS_DIR,
+        require_e2e=True,
+    )
+
+    e2e = _step(results, "e2e_scenario")
+
+    assert e2e.status == STATUS_OK
+    assert calls == [("e2e_scenario.py", _database_url())]
+
+
+async def test_upgrade_path_fails_when_the_scenario_runner_fails(
+    previous_release_database: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Падение сценария останавливает проверку апгрейда."""
+
+    def fake_run_scenario(runner: Path, database_url: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            args=[runner.name],
+            returncode=3,
+            stdout="ПОЛНЫЙ СЦЕНАРИЙ НЕ ПРОЙДЕН: код 3",
+            stderr="",
+        )
+
+    monkeypatch.setattr("scripts.upgrade_check._run_scenario", fake_run_scenario)
+
     results = await run_upgrade_path(
         database_url=_database_url(),
         fixture=FIXTURE_DIR / "v0011_approvals.sql",
@@ -89,7 +165,7 @@ async def test_upgrade_path_requires_the_full_e2e_scenario_when_asked(
     e2e = _step(results, "e2e_scenario")
 
     assert e2e.status == STATUS_FAILED
-    assert "e2e" in e2e.detail
+    assert "3" in e2e.detail
 
 
 async def test_upgrade_path_reports_fixture_revision_mismatch(tmp_path: Path) -> None:

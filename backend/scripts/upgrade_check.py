@@ -13,7 +13,11 @@
 Команда upgrade-path проверяет путь «предыдущий релиз → текущий» (D13):
 состояние предыдущего релиза (версионированная SQL-фикстура), alembic upgrade
 head текущим кодом, alembic check, сверка данных и полный e2e-сценарий.
-Любое расхождение даёт ненулевой код возврата.
+Сценарий запускается по требованию (--require-e2e): без флага шаг пропускается,
+с флагом его провал останавливает проверку. Сборка требует сценарий всегда:
+задание CI проверки апгрейда передаёт --require-e2e, поэтому полный сценарий
+идёт на базе, обновлённой с предыдущего релиза. Любое расхождение даёт
+ненулевой код возврата.
 
 Секреты и тексты задач в отчёт не попадают: печатаются имена файлов, номера
 строк, идентификаторы объектов и счётчики.
@@ -389,6 +393,28 @@ def _path_exists(path: Path) -> bool:
     return path.exists()
 
 
+def _runner_argument(runner: Path) -> Path:
+    """Путь раннера относительно backend: раннер зовётся как scripts/e2e_scenario.py."""
+
+    try:
+        return runner.resolve().relative_to(BACKEND_DIR)
+    except ValueError:
+        return runner
+
+
+def _run_scenario(runner: Path, database_url: str) -> subprocess.CompletedProcess[str]:
+    """Зовёт раннер полного сценария: python scripts/e2e_scenario.py в каталоге backend."""
+
+    return subprocess.run(  # noqa: S603 - путь раннера задан кодом
+        [sys.executable, str(_runner_argument(runner))],
+        cwd=BACKEND_DIR,
+        env={**os.environ, "BERRY_DATABASE_URL": database_url},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
 async def _apply_fixture(connection: asyncpg.Connection, fixture: Path) -> None:
     """Применяет SQL-фикстуру состояния предыдущего релиза."""
 
@@ -567,21 +593,16 @@ async def run_upgrade_path(
         return results
     results.append(StepResult("data", STATUS_OK, "счётчики и контрольные суммы совпали"))
 
-    if not _path_exists(e2e_runner):
-        detail = f"полный e2e-сценарий недоступен: нет {e2e_runner.name} (задача 10.1)"
+    if not require_e2e:
         results.append(
-            StepResult("e2e_scenario", STATUS_FAILED if require_e2e else STATUS_SKIPPED, detail)
+            StepResult("e2e_scenario", STATUS_SKIPPED, "полный e2e-сценарий не запрошен")
         )
         return results
-    scenario = await asyncio.to_thread(
-        subprocess.run,
-        [sys.executable, str(e2e_runner)],
-        cwd=BACKEND_DIR,
-        env={**os.environ, "BERRY_DATABASE_URL": database_url},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    if not _path_exists(e2e_runner):
+        detail = f"полный e2e-сценарий недоступен: нет {e2e_runner.name}"
+        results.append(StepResult("e2e_scenario", STATUS_FAILED, detail))
+        return results
+    scenario = await asyncio.to_thread(_run_scenario, e2e_runner, database_url)
     if scenario.returncode != 0:
         results.append(
             StepResult(
@@ -689,7 +710,7 @@ def _build_parser() -> argparse.ArgumentParser:
     upgrade.add_argument(
         "--require-e2e",
         action="store_true",
-        help="считать отсутствие полного e2e-сценария нарушением",
+        help="запустить полный e2e-сценарий и считать его провал нарушением",
     )
     return parser
 

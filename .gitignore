@@ -39,5 +39,9 @@ playwright-report/
 test-results/
 frontend/dist/
 
+# Журналы раннера полного сценария и каталоги песочниц
+.e2e-scenario/
+.berry-sandbox/
+
 # Агентское состояние
 .minimax/

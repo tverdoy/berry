@@ -278,6 +278,69 @@ jobs:
           cat /tmp/fake-git-host.log
           cat /tmp/fake-mcp.log
 
+  e2e-scenario:
+    name: "E2E: полный сценарий офиса"
+    runs-on: ubuntu-latest
+    env:
+      BERRY_ENVIRONMENT: test
+      BERRY_LOG_LEVEL: WARNING
+      BERRY_OTEL_ENABLED: "false"
+      # API стека compose доступен на хосте: браузер идёт в него через прокси Vite.
+      BERRY_API_URL: http://localhost:8000
+      BERRY_E2E_BASE_URL: http://localhost:5173
+      # Учётная запись владельца сценария: её создаёт bootstrap на пустой установке.
+      BERRY_E2E_OWNER_USERNAME: owner
+      BERRY_E2E_OWNER_PASSWORD: owner-password-123
+      # Фиктивный провайдер: адрес сохраняется в провайдере и его зовёт воркер
+      # внутри сети compose, поэтому это имя сервиса, а не адрес хоста.
+      BERRY_E2E_FAKE_PROVIDER_URL: http://fake-provider:8001/v1
+      # Фиктивный git-хост: адрес читает браузер на хосте, поэтому это
+      # опубликованный порт compose, а не имя сервиса (D7).
+      BERRY_E2E_FAKE_GIT_HOST_URL: http://localhost:8002
+      # Фиктивный MCP-сервер: адрес сохраняется в MCP-сервере и его зовёт воркер
+      # внутри сети compose, поэтому это имя сервиса (D8).
+      BERRY_E2E_FAKE_MCP_URL: http://fake-mcp:8003/mcp
+      # Адрес фиктивного git-хоста для самого воркера задаёт compose
+      # (BERRY_GIT_API_BASE_URL в deploy/compose.yaml): переменная задания
+      # досталась бы только процессу Playwright, а не сервисам стека.
+    steps:
+      - uses: actions/checkout@v4
+      - name: Установить pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - name: Установить Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Установить зависимости frontend
+        run: pnpm install --frozen-lockfile
+        working-directory: frontend
+      - name: Установить браузер Playwright
+        run: pnpm exec playwright install --with-deps chromium
+        working-directory: frontend
+      - name: Сгенерировать мастер-ключ
+        run: echo "BERRY_MASTER_KEY=$(python3 -c 'import os; print(os.urandom(32).hex())')" >> "$GITHUB_ENV"
+      - name: Группа сокета Docker
+        # Воркер запускает контейнеры песочницы: группа сокета задаёт доступ (D5).
+        run: echo "BERRY_DOCKER_GID=$(stat -c %g /var/run/docker.sock)" >> "$GITHUB_ENV"
+      - name: Поднять стек compose
+        run: docker compose -f deploy/compose.yaml up -d --build --wait --wait-timeout 300
+      - name: Состояние сервисов
+        run: docker compose -f deploy/compose.yaml ps
+      - name: Полный сценарий офиса
+        # Падение сценария останавливает сборку: код возврата Playwright не нулевой.
+        run: pnpm exec playwright test e2e/office-scenario.spec.ts --project=chromium --no-deps
+        working-directory: frontend
+      - name: Логи стека при падении
+        if: failure()
+        run: docker compose -f deploy/compose.yaml logs --tail 200
+      - name: Остановить стек
+        if: always()
+        run: docker compose -f deploy/compose.yaml down -v
+
   upgrade-path:
     name: "Upgrade: путь с предыдущего релиза"
     runs-on: ubuntu-latest
@@ -300,6 +363,10 @@ jobs:
       BERRY_LOG_LEVEL: WARNING
       BERRY_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_test
       BERRY_TEST_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_test
+      # Песочница кода агента: образ и каталог рабочих копий (D5, D18).
+      BERRY_SANDBOX_IMAGE: alpine:3.20
+      BERRY_SANDBOX_ROOT: /tmp/berry-sandbox
+      BERRY_SANDBOX_HOST_ROOT: /tmp/berry-sandbox
       # Подготовка релиза: проверка пути обновления обязательна (D13, D16).
       RELEASE: ${{ inputs.release }}
     steps:
@@ -315,6 +382,23 @@ jobs:
       - name: Установить зависимости
         run: uv sync --frozen --dev
         working-directory: backend
+      - name: Установить pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - name: Установить Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Установить зависимости frontend
+        # Полный сценарий на обновлённой базе идёт через браузер (D16).
+        run: pnpm install --frozen-lockfile
+        working-directory: frontend
+      - name: Установить браузер Playwright
+        run: pnpm exec playwright install --with-deps chromium
+        working-directory: frontend
       - name: "[previous-tag] Найти предыдущий тег релиза"
         id: previous
         run: |
@@ -359,11 +443,9 @@ jobs:
         if: steps.previous.outputs.tag != ''
         run: |
           set -o pipefail
-          args="upgrade-path"
-          if [ "$RELEASE" = "true" ]; then
-            args="$args --require-e2e"
-          fi
-          uv run python scripts/upgrade_check.py $args | tee upgrade-path.log
+          # Полный сценарий идёт всегда: база, обновлённая с предыдущего релиза,
+          # должна пройти его целиком, а не только сверку данных (D16).
+          uv run python scripts/upgrade_check.py upgrade-path --require-e2e | tee upgrade-path.log
         working-directory: backend
       - name: "[report] Сохранить отчёт проверки"
         if: always() && steps.previous.outputs.tag != ''
@@ -371,6 +453,13 @@ jobs:
         with:
           name: upgrade-path-report
           path: backend/upgrade-path.log
+      - name: "[scenario-log] Сохранить журнал полного сценария"
+        if: failure() && steps.previous.outputs.tag != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: upgrade-path-scenario-log
+          path: backend/.e2e-scenario
+          if-no-files-found: ignore
 
   load-test:
     name: "Load: нагрузочный тест"
