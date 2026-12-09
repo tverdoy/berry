@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Protocol
 
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent.models import TURN_CANCELLED, TURN_FAILED, TURN_SUCCEEDED, AgentTurn
 from app.core.config import get_settings
@@ -125,6 +125,137 @@ async def cleanup_orphaned_sandboxes(
         runs_stopped=stopped,
         containers_removed=containers,
         workspaces_removed=workspaces,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _OrphanCandidate:
+    run_id: uuid.UUID
+    session_id: uuid.UUID
+    turn_id: uuid.UUID
+    container_name: str | None
+    workspace_path: str | None
+    started_at: datetime | None
+
+
+async def cleanup_orphaned_sandboxes_detached(
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    driver: CleanupDriver | None = None,
+    now: datetime | None = None,
+    orphan_hours: int | None = None,
+) -> CleanupResult:
+    """Уборка осиротевших песочниц без удержания транзакции БД на время Docker/FS I/O (D11).
+
+    Фаза 1: короткий SELECT кандидатов -> закрытие транзакции.
+    Фаза 2: остановка контейнеров Docker, удаление каталогов и скан демона вне транзакции БД.
+    Фаза 3: короткий UPDATE + публикация событий `sandbox.run_stopped`.
+    """
+
+    moment = now or datetime.now(UTC)
+    hours = orphan_hours if orphan_hours is not None else get_settings().sandbox_orphan_hours
+    cutoff = moment - timedelta(hours=hours)
+
+    # Фаза 1: короткое чтение кандидатов без удержания соединения на время Docker I/O.
+    async with session_factory() as read_session:
+        runs = list(
+            (
+                await read_session.execute(
+                    select(SandboxRun).where(SandboxRun.status.in_(LIVE_SANDBOX_STATUSES))
+                )
+            )
+            .scalars()
+            .all()
+        )
+        finished_turns = await _finished_turn_ids(read_session, [run.turn_id for run in runs])
+        live_containers = {run.container_name for run in runs if run.container_name}
+        candidates = [
+            _OrphanCandidate(
+                run_id=run.id,
+                session_id=run.session_id,
+                turn_id=run.turn_id,
+                container_name=run.container_name,
+                workspace_path=run.workspace_path,
+                started_at=run.started_at,
+            )
+            for run in runs
+            if run.turn_id in finished_turns or run.created_at < cutoff
+        ]
+
+    # Фаза 2: весь Docker и файловый I/O полностью вне транзакции БД.
+    containers_removed = 0
+    workspaces_removed = 0
+    for item in candidates:
+        if driver is not None and item.container_name:
+            await _stop_container(driver, item.container_name)
+            containers_removed += 1
+        if _remove_workspace(item.workspace_path):
+            workspaces_removed += 1
+
+    # Фаза 3: короткая фиксация статуса остановленных записей и публикация событий.
+    runs_stopped = 0
+    if candidates:
+        async with session_factory() as write_session:
+            for item in candidates:
+                run = (
+                    await write_session.execute(
+                        select(SandboxRun)
+                        .where(
+                            SandboxRun.id == item.run_id,
+                            SandboxRun.status.in_(LIVE_SANDBOX_STATUSES),
+                        )
+                        .with_for_update(skip_locked=True)
+                    )
+                ).scalar_one_or_none()
+                if run is None:
+                    continue
+                run.status = SANDBOX_STOPPED
+                run.reason = REASON_ORPHANED
+                run.finished_at = moment
+                runs_stopped += 1
+                await publish(
+                    write_session,
+                    event_type=SANDBOX_RUN_STOPPED,
+                    payload={
+                        "entity_id": str(run.id),
+                        "session_id": str(run.session_id),
+                        "turn_id": str(run.turn_id),
+                        "status": SANDBOX_STOPPED,
+                        "duration_ms": _duration_ms(run.started_at, moment),
+                        "reason": REASON_ORPHANED,
+                    },
+                    idempotency_key=f"sandbox_run:{run.id}:stopped",
+                    workspace_id=await _workspace_id(write_session, run.session_id),
+                )
+            await write_session.commit()
+
+    # Скан неучтённых контейнеров демона также выполняется вне транзакции БД.
+    if driver is not None:
+        try:
+            daemon_containers = await driver.list_sandbox_containers()
+        except Exception as exc:
+            log.warning("sandbox.cleanup_list_failed", error=str(exc))
+            daemon_containers = []
+        unknown = [name for name in daemon_containers if name not in live_containers]
+        if unknown:
+            async with session_factory() as check_session:
+                still_live = {name for name in unknown if await _has_live_run(check_session, name)}
+            for name in unknown:
+                if name in still_live:
+                    continue
+                await _stop_container(driver, name)
+                containers_removed += 1
+
+    log.info(
+        "sandbox.cleanup_finished",
+        runs_stopped=runs_stopped,
+        containers_removed=containers_removed,
+        workspaces_removed=workspaces_removed,
+    )
+    return CleanupResult(
+        runs_stopped=runs_stopped,
+        containers_removed=containers_removed,
+        workspaces_removed=workspaces_removed,
     )
 
 

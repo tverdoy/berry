@@ -626,7 +626,7 @@ def _lease_lost(turn: AgentTurn, *, job_id: uuid.UUID | None, attempt: int) -> b
     return job_id is not None and turn.job_id is not None and turn.job_id != job_id
 
 
-async def _fail_interrupted(session: AsyncSession, *, turn: AgentTurn) -> None:
+async def fail_interrupted_turn(session: AsyncSession, *, turn: AgentTurn) -> None:
     """Прежний исполнитель потерял lease: сохраняем полученный им текст и завершаем ход."""
 
     text = await collect_turn_text(session, turn_id=turn.id)
@@ -659,6 +659,9 @@ async def _fail_interrupted(session: AsyncSession, *, turn: AgentTurn) -> None:
             "message_id": str(message_id) if message_id is not None else None,
         },
     )
+
+
+_fail_interrupted = fail_interrupted_turn
 
 
 async def _prepare(

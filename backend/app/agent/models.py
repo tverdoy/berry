@@ -330,6 +330,13 @@ class AgentTurn(Base):
             postgresql_where=text("status IN ('queued', 'running')"),
         ),
         Index("ix_agent_turns_session_id", "session_id"),
+        Index(
+            "ix_agent_turns_lease",
+            "status",
+            "lease_expires_at",
+            postgresql_where=text("status = 'running'"),
+        ),
+        Index("ix_agent_turns_job_id", "job_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -344,7 +351,11 @@ class AgentTurn(Base):
     # моделью, что запрошена. Пусто, если провайдер не сообщил модель.
     served_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
     job_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("jobs.id"), nullable=True
+        UUID(as_uuid=True), ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True
+    )
+    lease_owner: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
     attempts: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)

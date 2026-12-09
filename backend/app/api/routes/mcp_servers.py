@@ -15,9 +15,14 @@ from fastapi import APIRouter, Depends, Path
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_actor, require_csrf
+from app.api.deps import (
+    get_actor,
+    get_actor_short_lived,
+    require_csrf,
+    require_csrf_short_lived,
+)
 from app.api.transactions import TransactionalRoute
-from app.core.db import get_db_session
+from app.core.db import get_db_session, session_scope
 from app.events.publisher import publish
 from app.identity.policy import Action, ActorContext, authorize
 from app.tools.events import MCP_SERVER_CREATED, MCP_SERVER_DELETED, MCP_SERVER_UPDATED
@@ -298,16 +303,17 @@ async def check_mcp_server_endpoint(
     workspace_id: uuid.UUID,
     project_id: uuid.UUID,
     server_id: uuid.UUID = Path(alias="id"),
-    actor: ActorContext = Depends(get_actor),
-    session: AsyncSession = Depends(get_db_session),
-    _: None = Depends(require_csrf),
+    actor: ActorContext = Depends(get_actor_short_lived),
+    _: None = Depends(require_csrf_short_lived),
 ) -> McpServerCheckResponse:
-    """Проверка подключения к MCP-серверу: тулзы или код ошибки."""
+    """Проверка подключения к MCP-серверу вне транзакции БД (D11)."""
 
-    await authorize(
-        session, actor, Action.MCP_MANAGE, workspace_id=workspace_id, project_id=project_id
-    )
-    server = await get_server(session, project_id=project_id, server_id=server_id)
+    async with session_scope() as session:
+        await authorize(
+            session, actor, Action.MCP_MANAGE, workspace_id=workspace_id, project_id=project_id
+        )
+        server = await get_server(session, project_id=project_id, server_id=server_id)
+        session.expunge(server)
     service = build_mcp_service(project_id=project_id)
     try:
         result = await service.check_server(server)

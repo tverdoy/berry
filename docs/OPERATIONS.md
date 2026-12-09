@@ -92,8 +92,9 @@ docker compose -f deploy/compose.yaml logs api | grep "<correlation_id>"
 | `http_requests_total` | `method`, `path`, `status` | число запросов |
 | `http_request_duration_seconds` | `method`, `path` | латентность запросов |
 | `http_errors_total` | `method`, `path`, `status` | ответы 5xx |
-| `background_jobs_total` | `type`, `result` | завершённые фоновые задачи (`success`, `retry`, `failure`) |
+| `background_jobs_total` | `type`, `result` | завершённые фоновые задачи (`success`, `retry`, `failure`, `dead_letter`) |
 | `background_job_duration_seconds` | `type` | длительность фоновых задач |
+| `worker_dead_letter_jobs_total` | `type` | задачи, переведённые в `dead_letter` после исчерпания попыток |
 | `agent_model_calls_total` | `provider_type`, `model`, `result` | вызовы моделей (`success`, `error`) |
 | `agent_model_call_duration_seconds` | `provider_type`, `model` | длительность вызова модели |
 | `agent_tokens_total` | `provider_type`, `model`, `direction` | токены вызовов (`input`, `output`, `cached`) |
@@ -241,23 +242,43 @@ curl -s -b cookies.txt localhost:8000/api/diagnostics/<correlation_id>
 процессах и для длительного хранения используйте внешнюю систему логов и трейсов
 (`BERRY_OTEL_EXPORTER_OTLP_ENDPOINT` и сбор JSON-логов).
 
-## Фоновые задачи
+## Фоновые задачи и гигиена Postgres
 
 - Воркер: `python -m app.worker`; очередь в Postgres (`SELECT ... FOR UPDATE SKIP LOCKED`),
-  lease 60 с, heartbeat 15 с, до 3 попыток с backoff. Интервал опроса —
+  уникальный per-process `worker_id` (`{hostname}-{pid}-{rand8}`, если `BERRY_WORKER_ID` не задан),
+  lease `BERRY_WORKER_LEASE_SECONDS` (60 с), heartbeat `BERRY_WORKER_HEARTBEAT_SECONDS` (15 с),
+  до `max_attempts` попыток с backoff (`BERRY_WORKER_RETRY_BACKOFF_SECONDS`). Интервал опроса —
   `BERRY_WORKER_POLL_INTERVAL_SECONDS` (0.5 с).
-- Два цикла в одном процессе: очередь `default` обрабатывается последовательно, очередь
-  `agent` — в ограниченном пуле задач asyncio по `BERRY_AGENT_MAX_CONCURRENT_TURNS` (4).
-  У каждого хода свой lease и heartbeat, поэтому долгий вызов модели не задерживает ни
-  другие ходы, ни проекции и удержание.
-- Периодические задачи: `projection.catch_up` (каждые 5 с), `workflow.recover` (раз в 30 секунд),
-  `office.recover` (раз в минуту), `coo.analyze` (интервал
-  `BERRY_COO_ANALYSIS_INTERVAL_SECONDS`, по умолчанию 15 минут), `event_log.apply_retention`,
-  `agent.cleanup_stream` и `sandbox.cleanup` (раз в час).
+- Трёхфазное исполнение задачи:
+  1. `claim` в короткой транзакции с условием `attempts < max_attempts` (просроченные задачи с
+     `attempts >= max_attempts` переводятся в `dead_letter`, инкрементируется
+     `worker_dead_letter_jobs_total{type}`, и вызывается dead-letter хук финализации осиротевших
+     `agent_turns` / `node_executions`).
+  2. Изолированное выполнение обработчика: при ошибке БД сессия гарантированно откатывается
+     (`rollback()`), а внешний HTTP/Docker/MCP I/O (`providers:check`, `mcp-servers:check`,
+     `mcp.discover`, `sandbox.cleanup`, `sandbox.daemon_check`) выполняется вне транзакций БД.
+  3. Fenced-финализация в свежей транзакции строго `WHERE id = :id AND lease_owner = :worker_id AND status = 'running'`
+     — устаревший воркер после перехвата lease не может перезаписать статус задачи.
+- Защищённый `_heartbeat_loop` продлевает `lease_expires_at` в `jobs` и `agent_turns` и немедленно
+  отменяет выполняемую задачу при потере lease или 3 подряд ошибках БД.
+- Раздельные квоты очередей в одном процессе: `default` (`BERRY_WORKER_DEFAULT_CONCURRENCY`, по
+  умолчанию 2), `workflow` (`BERRY_WORKER_WORKFLOW_CONCURRENCY`, по умолчанию 4) и `agent`
+  (`BERRY_AGENT_MAX_CONCURRENT_TURNS`, по умолчанию 4). У каждой задачи свой lease и heartbeat,
+  поэтому долгий вызов модели не блокирует проекции, удержание и планировщик.
+- Координированный планировщик на таблице `periodic_schedules` (`FOR UPDATE SKIP LOCKED` +
+  `singleton=true`): при нескольких репликах воркера каждый тик ставит не более одной задачи без
+  дублей. Расписание включает: `projection.catch_up` (5 с), `workflow.recover` (30 с),
+  `office.recover` / `sandbox.daemon_check` / `worker.migration_check` (60 с),
+  `git.sync_pr_status` (5 мин), `coo.analyze` (`BERRY_COO_ANALYSIS_INTERVAL_SECONDS`, по умолчанию
+  15 мин), `event_log.apply_retention` / `identity.cleanup_attempts` / `jobs.cleanup` /
+  `agent.cleanup_stream` / `sandbox.cleanup` (1 ч), `events.ensure_partitions` (24 ч).
+- `jobs.cleanup` батчево (до 500 строк за транзакцию) удаляет завершённые задачи (`done`, `failed`,
+  `dead_letter`) старше `BERRY_WORKER_JOB_RETENTION_DAYS` (14 дней); внешний ключ
+  `agent_turns.job_id` настроен как `ON DELETE SET NULL`.
 - `coo.analyze` разбирает закрытые сутки проектов и записывает корзины метрик: повторный
   запуск для того же окна переиспользует существующий анализ, поэтому метрика `coo_analyses_total`
   помечает такой случай результатом `reused`.
-- `office.recover` закрывает шачи задач, чей ход уже завершён или потерял исполнителя, а шаг
+- `office.recover` закрывает шаги задач, чей ход уже завершён или потерял исполнителя, а шаг
   остался активным: шаг переходит в итог по итогу хода, задача — в `blocked` с уведомлением
   участникам. Шаг с живым исполнителем, шаг без хода и шаг в итоговом состоянии не трогаются.
 - `workflow.recover` возвращает прогон к жизни после падения воркера или потери сигнала:
@@ -267,17 +288,26 @@ curl -s -b cookies.txt localhost:8000/api/diagnostics/<correlation_id>
   истёкшие вопросы и подтверждения нод без модели закрываются по сроку. Выбор ребра, ретраи и
   лимиты остаются за движком: периодическая задача только закрывает зависшие записи и
   доставляет сигнал, поэтому повторный прогон безопасен.
-- `sandbox.cleanup` убирает песочницы, оставшиеся после падения воркера: контейнеры с меткой
-  `berry.sandbox=true` и рабочие копии записей, чей ход завершён или старше
+- `sandbox.cleanup` убирает песочницы, оставшиеся после падения воркера, вне транзакции БД:
+  контейнеры с меткой `berry.sandbox=true` и рабочие копии записей, чей ход завершён или старше
   `BERRY_SANDBOX_ORPHAN_HOURS` (6 ч); открытые вызовы тулзов и запросы approval таких ходов
   переводятся в `cancelled`, ветка песочницы остаётся в зеркале репозитория.
-- Падение воркера: просроченный lease освобождает задачу для повторного взятия, события не
+- Падение воркера: просроченный lease освобождает задачу для повторного взятия (если
+  `attempts < max_attempts`) либо переводит её в `dead_letter` с запуском хука очистки, события не
   теряются; проекции догоняют журнал. Ход, который исполнял упавший воркер, переходит в
   `failed` с кодом `worker_interrupted`, а уже полученный текст сохраняется как частичный
   ответ.
-- Остановка: цикл `agent` дожидается ходов, которые уже выполняются; по истечении
-  `BERRY_AGENT_TURN_TIMEOUT_SECONDS` оставшиеся отменяются, а их задачи вернутся в очередь
-  после потери lease.
+- Остановка (`SIGTERM`/`SIGINT`): все циклы (`default`, `workflow`, `agent`) прекращают брать
+  новые задачи и дожидаются текущих не дольше `BERRY_WORKER_SHUTDOWN_TIMEOUT_SECONDS` (30 с),
+  после чего оставшиеся задачи отменяются и возвращаются в очередь по истечении lease.
+- Защитные таймауты и гигиена Postgres (`app/core/db.py`): `pool_recycle`
+  (`BERRY_DB_POOL_RECYCLE_SECONDS`, 1800 с), `command_timeout`
+  (`BERRY_DB_COMMAND_TIMEOUT_SECONDS`, 60 с), серверные `statement_timeout`
+  (`BERRY_DB_STATEMENT_TIMEOUT_MS`, 30000 мс), `lock_timeout` (`BERRY_DB_LOCK_TIMEOUT_MS`,
+  5000 мс) и `idle_in_transaction_session_timeout` (`BERRY_DB_IDLE_IN_TRANSACTION_TIMEOUT_MS`,
+  30000 мс). Для HOT-обновлений `agent_sessions` и `personal_access_tokens` задан `fillfactor=80`,
+  а индексы горячих путей (`jobs`, `agent_turns`, `tasks`, `notifications`, `approvals`,
+  `questions`) создаются без блокировки записи через `CREATE INDEX CONCURRENTLY`.
 
 ## Политика удержания event log
 
@@ -594,14 +624,15 @@ cd backend && uv run python scripts/load_test.py --profile both
 
 ## Ограничения, о которых стоит знать
 
-- Поток SSE (`/api/events/stream`) не удерживает соединение пула БД: чтение идёт короткими
+- Поток SSE (`/api/events/stream`) работает через push-fanout (`EventFanout` поверх выделенного
+  `LISTEN/NOTIFY`-соединения) и не удерживает соединение пула БД: чтение идёт короткими
   сессиями. Число одновременных подписчиков ограничено только памятью процесса. То же
   верно для потока сессии агента.
-- Событие отказа в доступе публикуется отдельной транзакцией с `lock_timeout = 2s`. Если
-  маршрут опубликовал событие до проверки прав, аудит не дождётся блокировки журнала и
-  запишет `audit.publish_failed` в лог. Правило для маршрутов: `authorize` до `publish`.
+- Событие отказа в доступе публикуется отдельной транзакцией поверх lock-free MVCC-журнала
+  (без глобальной advisory-блокировки). Правило для маршрутов остаётся прежним: `authorize`
+  выполняется до любых мутаций и публикации доменных событий.
 - Отзыв сессии участника публикуется глобальным событием без `workspace_id`: его видят
-  владельцы установки и субъект действия, участники workspace (включая viewer) — нет.
+  суперадмины установки и субъект действия, участники workspace (включая viewer) — нет.
 - CI сверяет модели и миграции (`alembic check`): расхождение ломает сборку.
 
 ## Типовые инциденты
@@ -613,8 +644,7 @@ cd backend && uv run python scripts/load_test.py --profile both
 | Песочницы не убираются | `background_jobs_total{type="sandbox.cleanup"}`, лог `sandbox.cleanup_job`, доступ воркера к Docker и каталогу песочниц |
 | Много `identity.login_blocked` | перебор паролей: проверить источник, при необходимости усилить rate limit |
 | Ошибки 5xx | `http_errors_total`, логи по `correlation_id`, `/api/diagnostics/<correlation_id>` |
-| Очередь растёт | `background_jobs_total{result="retry"}`, `last_error` в `jobs`, состояние воркера |
-| `audit.publish_failed` в логах | маршрут опубликовал событие до проверки прав: перенесите `authorize` в начало обработчика |
+| Очередь растёт / poison-pill | `background_jobs_total{result="retry"}`, `worker_dead_letter_jobs_total`, `last_error` в `jobs` (`status='dead_letter'`), состояние воркера |
 
 
 ## Типовые инциденты Phase 8

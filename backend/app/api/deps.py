@@ -122,6 +122,14 @@ async def get_actor_short_lived(request: Request) -> ActorContext:
     return actor
 
 
+def _verify_csrf(request: Request, actor: ActorContext) -> None:
+    if actor.is_token or request.method not in MUTATING_METHODS:
+        return
+    provided = request.headers.get(CSRF_HEADER, "")
+    if not provided or actor.csrf_token is None or not tokens_equal(provided, actor.csrf_token):
+        raise PermissionDeniedError("Недействительный CSRF-токен")
+
+
 async def require_csrf(request: Request, actor: ActorContext = Depends(get_actor)) -> None:
     """Изменяющие запросы, аутентифицированные cookie-сессией, требуют CSRF-токен.
 
@@ -129,8 +137,12 @@ async def require_csrf(request: Request, actor: ActorContext = Depends(get_actor
     автоматически.
     """
 
-    if actor.is_token or request.method not in MUTATING_METHODS:
-        return
-    provided = request.headers.get(CSRF_HEADER, "")
-    if not provided or actor.csrf_token is None or not tokens_equal(provided, actor.csrf_token):
-        raise PermissionDeniedError("Недействительный CSRF-токен")
+    _verify_csrf(request, actor)
+
+
+async def require_csrf_short_lived(
+    request: Request, actor: ActorContext = Depends(get_actor_short_lived)
+) -> None:
+    """Проверка CSRF для маршрутов без удержания DB-сессии (внешний HTTP/MCP I/O)."""
+
+    _verify_csrf(request, actor)

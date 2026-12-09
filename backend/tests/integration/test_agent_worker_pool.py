@@ -23,7 +23,7 @@ from app.agent.stream import append_event
 from app.agent.turns import mark_running
 from app.core.config import get_settings
 from app.worker import handlers as _handlers  # noqa: F401 - регистрация обработчиков
-from app.worker.models import STATUS_DONE, Job
+from app.worker.models import STATUS_DEAD_LETTER, STATUS_DONE, Job
 from app.worker.queue import (
     AGENT_QUEUE,
     agent_loop,
@@ -280,7 +280,9 @@ async def test_agent_job_with_expired_lease_is_reclaimed(
     )
     await db_session.commit()
 
-    assert await process_next("healthy-worker", queues=(AGENT_QUEUE,)) is True
+    # Задача agent.run_turn ставится с max_attempts=1 (D3, D11): после протухания lease
+    # воркер переводит её в dead_letter и через хук финализирует ход с сохранением текста.
+    assert await process_next("healthy-worker", queues=(AGENT_QUEUE,)) is False
 
     turn = await read_turn(db_session, setup.turn_id)
     assert turn.status == TURN_FAILED
@@ -292,5 +294,5 @@ async def test_agent_job_with_expired_lease_is_reclaimed(
     db_session.expire_all()
     job = await db_session.get(Job, setup.job_id)
     assert job is not None
-    assert job.status == STATUS_DONE
-    assert job.attempts == 2
+    assert job.status == STATUS_DEAD_LETTER
+    assert job.attempts == 1

@@ -347,9 +347,36 @@ class McpToolService(McpService):
         self._stdio_clients: dict[uuid.UUID, tuple[McpClient, ToolRunContext | None]] = {}
 
     async def discover(self, session: AsyncSession) -> tuple[ToolBinding, ...]:
-        """Тулзы серверов проекта для реестра хода."""
+        """Тулзы серверов проекта для реестра хода.
+
+        Если в переданной сессии нет незакоммиченных правок и она не в savepoint,
+        read-only транзакция закрывается до внешнего сетевого/stdio I/O (D11).
+        """
 
         servers = await list_servers(session, project_id=self._project_id)
+        for server in servers:
+            session.expunge(server)
+        if (
+            session.in_transaction()
+            and not session.in_nested_transaction()
+            and not session.new
+            and not session.dirty
+            and not session.deleted
+        ):
+            await session.rollback()
+        return await self._discover_from_servers(servers)
+
+    async def discover_detached(self) -> tuple[ToolBinding, ...]:
+        """Читает список MCP-серверов в короткой транзакции и опрашивает их вне БД (D11)."""
+
+        factory = self._session_factory or get_session_factory()
+        async with factory() as session:
+            servers = await list_servers(session, project_id=self._project_id)
+            for server in servers:
+                session.expunge(server)
+        return await self._discover_from_servers(servers)
+
+    async def _discover_from_servers(self, servers: Sequence[McpServer]) -> tuple[ToolBinding, ...]:
         self._servers = {server.id: server for server in servers}
         bindings: list[ToolBinding] = []
         used: set[str] = set()

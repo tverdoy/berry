@@ -68,7 +68,7 @@ def _admin_database_url() -> str:
 
 TRUNCATE_TABLES = (
     "events, event_idempotency, projection_checkpoints, projection_snapshots, "
-    "workspace_activity, jobs, "
+    "workspace_activity, periodic_schedules, jobs, "
     "users, workspaces, memberships, projects, project_members, sessions, invites, "
     "personal_access_tokens, login_attempts, model_assignment_targets, model_assignments, "
     "provider_models, model_providers, agent_usage, agent_stream_events, agent_messages, "

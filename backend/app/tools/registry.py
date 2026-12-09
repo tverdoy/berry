@@ -94,13 +94,15 @@ async def build_registry(
     project_id: uuid.UUID,
     builtins: Mapping[str, BuiltinTool] | None = None,
     mcp: McpService | None = None,
+    mcp_bindings: Sequence[ToolBinding] | None = None,
     specs: Sequence[ToolSpec] | None = None,
     role: RoleContext | None = None,
 ) -> TurnToolRegistry:
-    """Собирает реестр хода: каталог, режимы проекта и привязки MCP (D3, D8).
+    """Собирает реестр хода: каталог, режимы проекта и привязки MCP (D3, D8, D11).
 
     Режимы тулзов берутся из политики проекта, привязки MCP — из обнаружения
-    серверов: недоступный сервер пропускается, ход продолжается (D8).
+    серверов (или заранее собранных вне транзакции БД `mcp_bindings`): недоступный
+    сервер пропускается, ход продолжается (D8).
 
     Контекст роли сужает реестр до набора тулзов роли: тулз вне набора в реестр не
     попадает, и вызов такого тулза получает `tool_not_found`. Тулзы MCP-серверов
@@ -114,20 +116,23 @@ async def build_registry(
     catalog = tuple(specs) if specs is not None else BUILTIN_SPECS
     if role is not None:
         catalog = tuple(spec for spec in catalog if spec.name in role.tool_names)
-    mcp_bindings: tuple[ToolBinding, ...] = ()
-    if mcp is not None and (role is None or role.allow_mcp):
-        mcp_bindings = await mcp.discover(session)
+    resolved_mcp: tuple[ToolBinding, ...] = ()
+    if role is None or role.allow_mcp:
+        if mcp_bindings is not None:
+            resolved_mcp = tuple(mcp_bindings)
+        elif mcp is not None:
+            resolved_mcp = await mcp.discover(session)
     modes = await effective_modes(
         session,
         project_id=project_id,
-        specs=(*catalog, *(binding.spec for binding in mcp_bindings)),
+        specs=(*catalog, *(binding.spec for binding in resolved_mcp)),
     )
     implementations = dict(builtins or {})
     bindings: dict[str, ToolBinding] = {
         spec.name: ToolBinding(spec=spec, builtin=implementations.get(spec.name))
         for spec in catalog
     }
-    for binding in mcp_bindings:
+    for binding in resolved_mcp:
         bindings[binding.name] = binding
     return TurnToolRegistry(bindings, modes)
 

@@ -503,12 +503,16 @@ async def build_turn_wiring(
     if in_workflow_run:
         # В прогоне handoff выбирает ребро плана и пишет исход в попытку (D5).
         builtins = {**builtins, WorkflowHandoffTool.name: WorkflowHandoffTool()}
+    # Обнаружение тулзов MCP выполняется строго вне транзакции БД (D11).
+    mcp_bindings: tuple[ToolBinding, ...] = ()
+    if role is None or role.allow_mcp:
+        mcp_bindings = await mcp.discover_detached()
     async with factory() as session:
         registry = await build_registry(
             session,
             project_id=project_id,
             builtins=builtins,
-            mcp=turn_mcp,
+            mcp_bindings=mcp_bindings,
             role=role,
         )
         if in_workflow_run:

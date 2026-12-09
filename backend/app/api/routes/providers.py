@@ -51,9 +51,14 @@ from app.agent.providers import (
     update_model,
     update_provider,
 )
-from app.api.deps import get_actor, require_csrf
+from app.api.deps import (
+    get_actor,
+    get_actor_short_lived,
+    require_csrf,
+    require_csrf_short_lived,
+)
 from app.api.transactions import TransactionalRoute
-from app.core.db import get_db_session
+from app.core.db import get_db_session, session_scope
 from app.core.errors import ConflictError
 from app.events.publisher import publish
 from app.identity.policy import Action, ActorContext, authorize
@@ -533,18 +538,21 @@ async def delete_model_endpoint(
 async def check_connection_endpoint(
     workspace_id: uuid.UUID,
     provider_id: uuid.UUID,
-    actor: ActorContext = Depends(get_actor),
-    session: AsyncSession = Depends(get_db_session),
-    _: None = Depends(require_csrf),
+    actor: ActorContext = Depends(get_actor_short_lived),
+    _: None = Depends(require_csrf_short_lived),
 ) -> ConnectionCheckResponse:
-    """Проверка подключения: успех или тип ошибки, без значения ключа в ответе."""
+    """Проверка подключения вне транзакции БД: внешний HTTP-запрос не держит слот пула (D11)."""
 
-    await authorize(session, actor, Action.PROVIDER_MANAGE, workspace_id=workspace_id)
-    provider = await get_provider(session, workspace_id=workspace_id, provider_id=provider_id)
+    async with session_scope() as session:
+        await authorize(session, actor, Action.PROVIDER_MANAGE, workspace_id=workspace_id)
+        provider = await get_provider(session, workspace_id=workspace_id, provider_id=provider_id)
+        provider_type = provider.type
+        base_url = provider.base_url
+        api_key = provider_api_key(provider)
     result = await check_connection(
-        provider_type=provider.type,
-        base_url=provider.base_url,
-        api_key=provider_api_key(provider),
+        provider_type=provider_type,
+        base_url=base_url,
+        api_key=api_key,
     )
     return ConnectionCheckResponse(ok=result.ok, error=result.error)
 

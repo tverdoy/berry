@@ -44,8 +44,19 @@ def get_engine() -> AsyncEngine:
             settings.database_url,
             pool_size=settings.db_pool_size,
             max_overflow=settings.db_max_overflow,
+            pool_recycle=settings.db_pool_recycle_seconds,
             echo=settings.db_echo,
             pool_pre_ping=True,
+            connect_args={
+                "command_timeout": settings.db_command_timeout_seconds,
+                "server_settings": {
+                    "statement_timeout": str(settings.db_statement_timeout_ms),
+                    "lock_timeout": str(settings.db_lock_timeout_ms),
+                    "idle_in_transaction_session_timeout": str(
+                        settings.db_idle_in_transaction_timeout_ms
+                    ),
+                },
+            },
         )
     return _engine
 

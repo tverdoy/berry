@@ -43,6 +43,11 @@ class Settings(BaseSettings):
     database_url: str = DEFAULT_DATABASE_URL
     db_pool_size: int = 10
     db_max_overflow: int = 10
+    db_pool_recycle_seconds: int = Field(default=1800, ge=60)
+    db_command_timeout_seconds: float = Field(default=30.0, gt=0)
+    db_statement_timeout_ms: int = Field(default=30000, ge=1000)
+    db_lock_timeout_ms: int = Field(default=5000, ge=500)
+    db_idle_in_transaction_timeout_ms: int = Field(default=15000, ge=1000)
     db_echo: bool = False
 
     api_host: str = "0.0.0.0"
@@ -182,11 +187,17 @@ class Settings(BaseSettings):
     coo_event_retention_days: int = 365
 
     # Воркер фоновых задач.
-    worker_id: str = "worker-1"
+    # Если BERRY_WORKER_ID не задан, каждый процесс генерирует уникальный
+    # `{hostname}-{pid}-{uuid4[:8]}` для защиты от коллизий lease (D11).
+    worker_id: str | None = None
     worker_poll_interval_seconds: float = 0.5
     worker_lease_seconds: int = 60
-    worker_heartbeat_seconds: int = 15
+    worker_heartbeat_seconds: float = Field(default=15.0, gt=0)
     worker_retry_backoff_seconds: int = 5
+    worker_default_concurrency: int = Field(default=2, ge=1)
+    worker_workflow_concurrency: int = Field(default=4, ge=1)
+    worker_shutdown_timeout_seconds: float = Field(default=30.0, gt=0)
+    worker_job_retention_days: int = Field(default=7, ge=1)
     # Метрики воркера отдаются отдельным адресом: воркер — отдельный процесс (D8).
     worker_metrics_host: str = "0.0.0.0"
     worker_metrics_port: int = Field(default=9000, ge=1)

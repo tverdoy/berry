@@ -75,6 +75,7 @@ class Task(Base):
         CheckConstraint("length(title) > 0", name="tasks_title"),
         Index("ix_tasks_workspace_id", "workspace_id"),
         Index("ix_tasks_project_id", "project_id"),
+        Index("ix_tasks_project_status", "project_id", "status"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -196,6 +197,12 @@ class Question(Base):
         ),
         Index("ix_questions_project_id", "project_id"),
         Index("ix_questions_task_id", "task_id"),
+        Index(
+            "ix_questions_status_expires",
+            "status",
+            "expires_at",
+            postgresql_where=text("status = 'pending'"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -303,6 +310,12 @@ class Approval(Base):
         Index("ix_approvals_session_id", "session_id"),
         Index("ix_approvals_run_id", "run_id"),
         Index("ix_approvals_status", "status"),
+        Index(
+            "ix_approvals_status_expires",
+            "status",
+            "expires_at",
+            postgresql_where=text("status = 'pending'"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -373,6 +386,12 @@ class Notification(Base):
         CheckConstraint(_in_clause("kind", NOTIFICATION_KINDS), name="notifications_kind"),
         Index("ix_notifications_user_id", "user_id"),
         Index("ix_notifications_workspace_id", "workspace_id"),
+        Index(
+            "ix_notifications_user_unread",
+            "user_id",
+            "created_at",
+            postgresql_where=text("read_at IS NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)

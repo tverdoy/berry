@@ -8,13 +8,14 @@ from datetime import UTC, datetime
 from sqlalchemy import select, union
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.models import TURN_RUNNING, AgentSession, AgentTurn
-from app.agent.runtime import execute_turn
+from app.agent.models import TURN_QUEUED, TURN_RUNNING, AgentSession, AgentTurn
+from app.agent.runtime import execute_turn, fail_interrupted_turn
 from app.agent.stream import CLEANUP_STREAM_JOB, purge_expired
 from app.agent.turns import RUN_TURN_JOB
 from app.coo.analysis import ANALYSIS_JOB, analyze_projects
 from app.coo.projection import coo_metrics_projection
 from app.core.config import get_settings
+from app.core.db import get_session_factory
 from app.core.logging import get_logger
 from app.events.partitions import ENSURE_PARTITIONS_JOB, ensure_event_partitions
 from app.events.projections import (
@@ -25,6 +26,7 @@ from app.events.projections import (
     workspace_activity_projection,
 )
 from app.events.retention import apply_retention
+from app.identity.rate_limit import cleanup_attempts
 from app.observability.metrics import record_migrations_pending
 from app.office.approvals import cancel_pending_approvals
 from app.office.models import Approval
@@ -37,20 +39,33 @@ from app.tools.contracts import (
 )
 from app.tools.executor import cancel_open_tool_calls
 from app.tools.models import AgentToolCall, SandboxRun
-from app.tools.sandbox.cleanup import REASON_ORPHANED, cleanup_orphaned_sandboxes
+from app.tools.sandbox.cleanup import (
+    REASON_ORPHANED,
+    cleanup_orphaned_sandboxes_detached,
+)
 from app.tools.sandbox.daemon import sandbox_daemon
 from app.tools.sandbox.driver import DockerSandboxDriver, check_sandbox_daemon
 from app.tools.wiring import turn_wiring
 from app.worker.migrations_check import pending_migrations
 from app.worker.models import Job
-from app.worker.queue import register_handler
+from app.worker.queue import (
+    CLEANUP_ATTEMPTS_JOB,
+    GIT_SYNC_PR_JOB,
+    JOBS_CLEANUP_JOB,
+    cleanup_old_jobs,
+    register_dead_letter_hook,
+    register_handler,
+)
 from app.workflow import recover as workflow_recover  # noqa: F401 - регистрация обработчика
+from app.workflow.contracts import ATTEMPT_FAILED, ATTEMPT_QUEUED, ATTEMPT_RUNNING
 from app.workflow.engine import (
     WORKFLOW_ADVANCE_JOB,
     WORKFLOW_NODE_JOB,
+    enqueue_advance,
     workflow_advance_handler,
     workflow_node_handler,
 )
+from app.workflow.models import NodeAttempt, WorkflowRun
 
 log = get_logger(__name__)
 
@@ -115,7 +130,8 @@ async def run_turn_handler(session: AsyncSession, job: Job) -> None:
     turn_id = uuid.UUID(str(job.payload["turn_id"]))
     job_id = job.id
     attempt = job.attempts
-    await session.commit()
+    if session.in_transaction():
+        await session.commit()
     # Ход шага задачи: шаг переходит в running, исполняется в спане office.step и
     # закрывается по итогу хода. Сбой исполнителя шаг не закрывает: это делает
     # периодическая задача office.recover (D3, D11, D15).
@@ -144,13 +160,14 @@ async def cleanup_stream_handler(session: AsyncSession, _: Job) -> None:
 
 
 async def sandbox_cleanup_handler(session: AsyncSession, _: Job) -> None:
-    """Убирает осиротевшие песочницы: контейнеры и рабочие копии (D17).
+    """Убирает осиротевшие песочницы вне транзакции БД (D11, D17).
 
-    Задача периодическая (раз в час): песочница, оставшаяся после падения воркера,
-    не должна жить вечно. Транзакцию коммитит обработчик: состояние записи и
-    событие sandbox.run_stopped публикуются вместе.
+    Docker и файловый I/O выполняются без удержания соединения БД: короткие транзакции
+    открываются только для выборки кандидатов и последующей фиксации статуса.
     """
 
+    if session.in_transaction():
+        await session.commit()
     settings = get_settings()
     driver = DockerSandboxDriver(
         output_max_bytes=settings.sandbox_output_max_bytes,
@@ -159,9 +176,13 @@ async def sandbox_cleanup_handler(session: AsyncSession, _: Job) -> None:
         daemon=sandbox_daemon(settings),
     )
     moment = datetime.now(UTC)
-    result = await cleanup_orphaned_sandboxes(session, driver=driver, now=moment)
-    cancelled = await cancel_lost_turn_calls(session, now=moment)
-    await session.commit()
+    factory = get_session_factory()
+    result = await cleanup_orphaned_sandboxes_detached(
+        session_factory=factory, driver=driver, now=moment
+    )
+    async with factory() as cleanup_session:
+        cancelled = await cancel_lost_turn_calls(cleanup_session, now=moment)
+        await cleanup_session.commit()
     log.info(
         "sandbox.cleanup_job",
         runs_stopped=result.runs_stopped,
@@ -171,14 +192,103 @@ async def sandbox_cleanup_handler(session: AsyncSession, _: Job) -> None:
     )
 
 
-async def sandbox_daemon_check_handler(_: AsyncSession, __: Job) -> None:
-    """Проверяет демон песочницы периодически: результат в логе и метриках (D7).
+async def cleanup_attempts_handler(session: AsyncSession, _: Job) -> None:
+    """Очищает устаревшие записи попыток входа (D9, D11)."""
+
+    deleted = await cleanup_attempts(session)
+    log.info("identity.cleanup_attempts_job", deleted=deleted)
+
+
+async def jobs_cleanup_handler(session: AsyncSession, _: Job) -> None:
+    """Батчево очищает завершённые фоновые задачи старше срока хранения (D11)."""
+
+    if session.in_transaction():
+        await session.commit()
+    deleted = await cleanup_old_jobs()
+    log.info("worker.jobs_cleanup_job", deleted=deleted)
+
+
+async def git_sync_pr_status_handler(_: AsyncSession, __: Job) -> None:
+    """Периодическая синхронизация статусов PR/CI (расширяется в Group 4)."""
+
+    log.debug("git.sync_pr_status_noop")
+
+
+async def _dead_letter_turn_hook(session: AsyncSession, job: Job) -> None:
+    """Финализирует осиротевший `AgentTurn` при переводе задачи `agent.run_turn` в `dead_letter`."""
+
+    raw_turn_id = job.payload.get("turn_id")
+    if not raw_turn_id:
+        return
+    try:
+        turn_id = uuid.UUID(str(raw_turn_id))
+    except ValueError:
+        return
+    turn = await session.get(AgentTurn, turn_id)
+    if turn is None or turn.status not in (TURN_QUEUED, TURN_RUNNING):
+        return
+    now = datetime.now(UTC)
+    await fail_interrupted_turn(session, turn=turn)
+
+    agent_session = await session.get(AgentSession, turn.session_id)
+    if agent_session is not None:
+        await cancel_open_tool_calls(
+            session, workspace_id=agent_session.workspace_id, turn_id=turn.id, now=now
+        )
+        await cancel_pending_approvals(
+            session, workspace_id=agent_session.workspace_id, turn_id=turn.id, now=now
+        )
+
+
+async def _dead_letter_workflow_node_hook(session: AsyncSession, job: Job) -> None:
+    """Финализирует осиротевшую попытку ноды при переводе `workflow.node` в `dead_letter`."""
+
+    raw_attempt_id = job.payload.get("attempt_id")
+    if not raw_attempt_id:
+        return
+    try:
+        attempt_id = uuid.UUID(str(raw_attempt_id))
+    except ValueError:
+        return
+    attempt = await session.get(NodeAttempt, attempt_id)
+    if attempt is None or attempt.status not in (ATTEMPT_QUEUED, ATTEMPT_RUNNING):
+        return
+    now = datetime.now(UTC)
+    attempt.status = ATTEMPT_FAILED
+    attempt.error_code = "executor_lost"
+    attempt.lease_owner = None
+    attempt.lease_expires_at = None
+    attempt.finished_at = now
+    await session.flush()
+
+    if attempt.turn_id is not None:
+        turn = await session.get(AgentTurn, attempt.turn_id)
+        if turn is not None and turn.status in (TURN_QUEUED, TURN_RUNNING):
+            await fail_interrupted_turn(session, turn=turn)
+            agent_session = await session.get(AgentSession, turn.session_id)
+            if agent_session is not None:
+                await cancel_open_tool_calls(
+                    session, workspace_id=agent_session.workspace_id, turn_id=turn.id, now=now
+                )
+                await cancel_pending_approvals(
+                    session, workspace_id=agent_session.workspace_id, turn_id=turn.id, now=now
+                )
+
+    run = await session.get(WorkflowRun, attempt.run_id)
+    if run is not None:
+        await enqueue_advance(session, run=run, task_id=run.task_id)
+
+
+async def sandbox_daemon_check_handler(session: AsyncSession, _: Job) -> None:
+    """Проверяет демон песочницы периодически вне транзакции БД (D7, D11).
 
     Задача периодическая (раз в минуту): недоступность демона обнаруживается
     без первого обращения к песочнице. Отказ проверки не поднимает задачу:
     тулзы песочницы отвечают кодом `sandbox_unavailable`.
     """
 
+    if session.in_transaction():
+        await session.commit()
     await check_sandbox_daemon(get_settings())
 
 
@@ -288,6 +398,9 @@ register_handler("projection.catch_up", projection_catch_up_handler)
 register_handler("projection.rebuild", projection_rebuild_handler)
 register_handler("event_log.apply_retention", retention_handler)
 register_handler(ENSURE_PARTITIONS_JOB, ensure_partitions_handler)
+register_handler(CLEANUP_ATTEMPTS_JOB, cleanup_attempts_handler)
+register_handler(JOBS_CLEANUP_JOB, jobs_cleanup_handler)
+register_handler(GIT_SYNC_PR_JOB, git_sync_pr_status_handler)
 register_handler("sandbox.cleanup", sandbox_cleanup_handler)
 register_handler("sandbox.daemon_check", sandbox_daemon_check_handler)
 register_handler("worker.migration_check", migration_check_handler)
@@ -295,3 +408,5 @@ register_handler(RECOVER_JOB, office_recover_handler)
 register_handler(WORKFLOW_NODE_JOB, workflow_node_handler)
 register_handler(WORKFLOW_ADVANCE_JOB, workflow_advance_handler)
 register_handler(ANALYSIS_JOB, coo_analyze_handler)
+register_dead_letter_hook(RUN_TURN_JOB, _dead_letter_turn_hook)
+register_dead_letter_hook(WORKFLOW_NODE_JOB, _dead_letter_workflow_node_hook)

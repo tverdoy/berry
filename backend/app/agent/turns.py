@@ -252,6 +252,8 @@ async def complete_turn(
     """Переводит ход в succeeded и публикует событие завершения."""
 
     _transition(turn, TURN_SUCCEEDED)
+    turn.lease_owner = None
+    turn.lease_expires_at = None
     turn.finished_at = _now()
     await session.flush()
     await publish(
@@ -282,6 +284,8 @@ async def fail_turn(
     _transition(turn, TURN_FAILED)
     turn.error_code = error_code
     turn.error_message = error_message
+    turn.lease_owner = None
+    turn.lease_expires_at = None
     turn.finished_at = _now()
     await session.flush()
     await publish(
@@ -309,6 +313,8 @@ async def cancel_turn(
     """Переводит ход в cancelled и публикует событие отмены."""
 
     _transition(turn, TURN_CANCELLED)
+    turn.lease_owner = None
+    turn.lease_expires_at = None
     turn.finished_at = _now()
     await session.flush()
     await publish(
