@@ -1,9 +1,7 @@
 # Architecture
 
-Карта архитектуры office. Детальные решения и альтернативы — в
-`openspec/changes/archive/2026-12-05-office-foundation/design.md`,
-`openspec/changes/office-agent-runtime/design.md` и
-`openspec/changes/archive/2026-12-06-office-tools-sandbox/design.md`, требования — в `openspec/specs/`.
+Карта архитектуры `berry` v2. Архитектурные решения зафиксированы в `docs/adr/` и
+архивах OpenSpec (`openspec/changes/archive/`), нормативные контракты — в `openspec/specs/`.
 
 ## Слои
 

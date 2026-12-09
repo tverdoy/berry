@@ -17,11 +17,11 @@ Office — командный сервер-оркестратор: челове�
 | 1 | Foundation | `office-foundation` | Команда логинится, создаёт workspace и project, каждое действие видно в audit, есть health/readiness, логи, метрики и трейсы |
 | 2 | Agent runtime | `office-agent-runtime` | Агент отвечает через настроенный пользователем провайдер, стримит, переживает реконнект, показывает токены и стоимость |
 | 3 | Tools & sandbox | `office-tools-sandbox` | Агент правит репо в песочнице, запускает команды, вызывает MCP, открывает PR; опасные операции требуют approval |
-| 4 | Office core | планируется | CEO создаёт задачу и передаёт Team Lead; Analyst задаёт вопрос, человек отвечает в UI, нода продолжается; split-screen оболочка работает |
-| 5 | Workflow engine | планируется | Team Lead собирает analyst -> developer -> tester -> human approve; задача доходит до приёмки; rework, падение воркера и истечение бюджета обрабатываются предсказуемо |
-| 6 | Surfaces | планируется | Ассистент открывает любую поверхность по deep-link; ответы и апрувы доходят до движка без перезагрузки |
-| 7 | COO | планируется | COO находит реальную проблему в прогоне, заводит IMP с доказательствами, человек принимает его, IMP доходит до задачи |
-| 8 | Hardening | планируется | Продукт ставится по инструкции на чистый сервер, обновляется с предыдущей версии и проходит полный сценарий в CI |
+| 4 | Office core | `office-core` | CEO создаёт задачу и передаёт Team Lead; Analyst задаёт вопрос, человек отвечает в UI, нода продолжается; split-screen оболочка работает |
+| 5 | Workflow engine | `berry-v2-architecture` | Единый DAG-движок (`ExecutionRun`/`NodeExecution`), профили агентов, плейбуки, fan-out/fan-in, steering, durable suspend/resume, rework и лимиты |
+| 6 | Surfaces | `berry-v2-architecture` | Mission Control split-screen, единый SSE (`WorkspaceStreamProvider`), `@xyflow/react` + Dagre, дизайн-система «Tactical Editorial» |
+| 7 | COO | `berry-v2-architecture` | Engineering Ops v2: `coo_observations`, точные `p50`/`p90`, Board Health, двухуровневая детекция, замкнутый цикл IMP с оценкой эффекта |
+| 8 | Hardening | `berry-v2-architecture` | Раздельные `compose.base/dev/prod.yaml`, `frontend/Dockerfile`, раздельные метрики api/worker, `ops_backup_runs`, `PGPASSFILE` + sidecar-манифест, RBAC-матрица всех маршрутов, 3-уровневая верификация |
 
 ## Содержание фаз
 

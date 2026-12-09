@@ -12,8 +12,8 @@
 
 Каждый параллельный поток создаёт собственную карточку `memory-bank/streams/<slug>.md` в своей ветке (шаблон — `memory-bank/streams/_TEMPLATE.md`) через `make worktree-new TASK=<slug>`.
 
-- В `trunk` влиты: дизайн-система и каркас **Dither / Bitmap** (`openspec/changes/premium-dither-frontend/`, PR #12) и коммерческий ИИ-контур (`openspec/changes/archive/2026-12-09-ai-engineering-harness/`).
-- В параллельной ветке `feat/berry-v2-architecture` ведётся консолидация серверного ядра `v2` (карточка потока живёт в своей ветке и не создаёт конфликтов в `trunk`).
+- В `trunk` влиты: дизайн-система **Dither / Bitmap**, коммерческий ИИ-контур (`ai-engineering-harness`) и фундамент `berry-v2-architecture` (группы 0–7).
+- В ветке `feat/berry-v2-complete` завершены финальные группы 8–10 (`Engineering Ops v2`, `Frontend Mission Control` + `@xyflow/react` + единый SSE, `Production Ops` + 3-уровневая верификация + консолидация OpenSpec) и подготовлена архивация `berry-v2-architecture`.
 
 ## Межпотоковые правила координации и блокеры
 

@@ -79,21 +79,28 @@ make up                         # сборка и запуск, ожидание
 make ps                         # состояние сервисов
 ```
 
-Сервисы стека из `deploy/compose.yaml`:
+Сервисы стека разбиты на `deploy/compose.base.yaml` (общая база), `deploy/compose.dev.yaml`
+(локальная разработка с `fake-*` сервисами, подключается через `deploy/compose.yaml`) и
+`deploy/compose.prod.yaml` (production с `frontend` Nginx/TLS, `egress-proxy` на `--internal`
+сети `berry-egress-net`, без dev-учёток и фиктивных сервисов):
 
 | Сервис | Роль |
 |---|---|
-| `postgres` | состояние, журнал событий, очередь задач |
+| `postgres` | состояние, журнал событий, очередь задач (роли `berry_app` и `berry_retention`) |
 | `migrate` | применение миграций отдельным шагом до запуска API и воркера |
-| `api` | REST и SSE, аутентификация, разграничение прав |
-| `worker` | фоновые задачи, проекции, исполнение ходов агента |
+| `api` | REST и SSE, аутентификация, разграничение прав (target `api` в `backend/Dockerfile`) |
+| `worker` | фоновые задачи, проекции, исполнение ходов агента (target `worker` + `tini`) |
+| `frontend` | production-сборка Vite за Nginx (`frontend/Dockerfile`, security headers, 403 на внешний `/metrics`) |
+| `egress-proxy` | контролируемый выход песочниц из `--internal` сети `berry-egress-net` |
 | `sandbox-init` | права на каталог песочниц до старта воркера |
-| `fake-provider` | фиктивный OpenAI-совместимый провайдер для проверок без внешних ключей |
-| `fake-git-host` | фиктивный git-хост: pull request без внешнего GitHub |
-| `fake-mcp` | фиктивный MCP-сервер для проверок без внешнего сервера |
+| `fake-provider` | только dev: фиктивный OpenAI-совместимый провайдер для проверок без внешних ключей |
+| `fake-git-host` | только dev: фиктивный git-хост: pull request без внешнего GitHub |
+| `fake-mcp` | только dev: фиктивный MCP-сервер для проверок без внешнего сервера |
 
-Профили `worker-rootless`, `worker-remote` и `worker-proxy` включаются
-профилем compose (`--profile rootless`) и заменяют обычный `worker`.
+Взаимоисключающие профили production-воркера `worker-rootless` (`--profile rootless`) и
+`worker-remote` (`--profile remote`) исключают доступ воркера к корневому сокету Docker.
+Для ротации ключей шифрования поддерживается `BERRY_MASTER_KEYS=kid1:key1,kid2:key2`
+(ключ первого `kid` используется для новых записей, старые ключи расшифровываются прозрачно).
 
 ## Bootstrap первого пользователя
 
