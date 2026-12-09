@@ -13,17 +13,7 @@
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath fill='%23111110' d='M3 0h1v1H3zM5 0h2v1H5zM4 1h1v1H4zM1 2h6v1H1zM0 3h2v1H0zM3 3h5v1H3zM0 4h1v1H0zM2 4h6v1H2zM0 5h8v1H0zM1 6h6v1H1zM2 7h4v1H2z'/%3E%3Cpath fill='%23ff4f00' d='M2 3h1v1H2zM1 4h1v1H1z'/%3E%3C/svg%3E"
     />
     <title>berry</title>
-    <script>
-      // Тема до первой отрисовки: без вспышки светлой темы (design.md, D2).
-      try {
-        var mode = localStorage.getItem('berry.theme');
-        if (mode === 'light' || mode === 'dark') {
-          document.documentElement.setAttribute('data-theme', mode);
-        }
-      } catch (error) {
-        /* хранилище недоступно — системная тема */
-      }
-    </script>
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>

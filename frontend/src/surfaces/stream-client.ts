@@ -204,7 +204,7 @@ export function createSurfaceStreamClient(options: SurfaceStreamOptions): Surfac
           return;
         }
         options.onStatus('recovering');
-        await delay(baseDelay);
+        await delay(baseDelay, controller.signal);
         attempt += 1;
       } catch (cause) {
         if (stopped || current !== generation) {
@@ -212,7 +212,7 @@ export function createSurfaceStreamClient(options: SurfaceStreamOptions): Surfac
         }
         options.onStatus('recovering');
         options.onError(errorText(cause));
-        await delay(backoff(attempt, baseDelay, maxDelay));
+        await delay(backoff(attempt, baseDelay, maxDelay), controller.signal);
         attempt += 1;
       }
     }
@@ -243,12 +243,26 @@ function streamUrl(
 }
 
 function backoff(attempt: number, baseDelay: number, maxDelay: number): number {
-  return Math.min(baseDelay * 2 ** attempt, maxDelay);
+  const exp = Math.min(baseDelay * 2 ** attempt, maxDelay);
+  const jitter = Math.floor(Math.random() * Math.max(1, exp * 0.25));
+  return Math.min(exp + jitter, maxDelay);
 }
 
-function delay(ms: number): Promise<void> {
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
-    setTimeout(resolve, ms);
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 

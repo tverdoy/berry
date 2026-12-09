@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { errorMessage } from '../api/client';
+import { errorMessage, notifyUnauthorized } from '../api/client';
 import {
   answerQuestion as answerQuestionRequest,
   decideApproval as decideApprovalRequest,
@@ -612,9 +612,19 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
         sessionId +
         '/stream',
       onFrame: (frame) => handlersRef.current.frame(frame),
-      onStatus: setConnection,
+      onStatus: (nextStatus) => {
+        setConnection(nextStatus);
+        if (nextStatus === 'live') {
+          setError(null);
+        }
+      },
       onCursorExpired: () => handlersRef.current.cursorExpired(),
       onError: (message) => setError(message),
+      onTerminalStatus: (httpStatus) => {
+        if (httpStatus === 401) {
+          notifyUnauthorized();
+        }
+      },
     });
     streamRef.current = client;
     client.start(0);

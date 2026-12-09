@@ -130,14 +130,27 @@ async def test_rbac_four_roles_restricted_project_and_pat_scope(
     res_restricted = await member.client.get(f"/api/projects/{restricted.id}/tasks")
     assert res_restricted.status_code == 404
 
-    # 3. viewer не может создавать задачи; member может создавать задачи, но не запускать COO;
-    #    admin имеет доступ к управлению ролями проекта.
+    res_restricted_health = await member.client.get(f"/api/projects/{restricted.id}/coo/health")
+    assert res_restricted_health.status_code == 404
+
+    # 3. viewer может читать coo/health, но не может создавать задачи или править артефакты;
+    #    member может создавать задачи, но не запускать COO; admin имеет доступ к ролям.
+    res_viewer_health = await viewer.client.get(f"/api/projects/{proj_id}/coo/health")
+    assert res_viewer_health.status_code == 200
+
     res_viewer_write = await viewer.client.post(
         f"/api/projects/{proj_id}/tasks",
         json={"title": "viewer attempt"},
         headers=csrf_headers(viewer.csrf),
     )
     assert res_viewer_write.status_code == 403
+
+    res_viewer_patch_artifact = await viewer.client.patch(
+        f"/api/artifacts/{uuid.uuid4()}",
+        json={"content": "nope"},
+        headers=csrf_headers(viewer.csrf),
+    )
+    assert res_viewer_patch_artifact.status_code in (403, 404)
 
     res_member_write = await member.client.post(
         f"/api/projects/{proj_id}/tasks",

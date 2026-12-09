@@ -44,7 +44,7 @@ from app.events.projections import (
 )
 from app.events.retention import apply_retention
 from app.identity.rate_limit import cleanup_attempts
-from app.observability.metrics import record_migrations_pending
+from app.observability.metrics import record_migrations_pending, refresh_ops_metrics_from_db
 from app.office.approvals import cancel_pending_approvals
 from app.office.models import Approval
 from app.office.questions import cancel_pending_questions
@@ -385,6 +385,12 @@ async def _dead_letter_turn_hook(session: AsyncSession, job: Job) -> None:
             session, workspace_id=agent_session.workspace_id, turn_id=turn.id, now=now
         )
         await cancel_pending_questions(session, turn_id=turn.id)
+    await finalize_analysis_by_turn(
+        session,
+        turn_id=turn.id,
+        succeeded=False,
+        error_code="dead_letter",
+    )
 
 
 async def _dead_letter_workflow_node_hook(session: AsyncSession, job: Job) -> None:
@@ -453,6 +459,7 @@ async def migration_check_handler(session: AsyncSession, _: Job) -> None:
         log.exception("worker.migration_check_failed")
         return
     record_migrations_pending(pending)
+    await refresh_ops_metrics_from_db(session)
 
 
 async def cancel_lost_turn_calls(session: AsyncSession, *, now: datetime) -> int:

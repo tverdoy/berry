@@ -110,7 +110,7 @@ async def run_analysis(
         # Попутно проверяем замкнутый эффект уже внедрённых улучшений этого проекта.
         await check_pending_impacts(session, project_id=project_id, now=moment)
 
-        analysis, created = await _open_analysis(
+        analysis, created, restarted = await _open_analysis(
             session,
             workspace_id=workspace_id,
             project_id=project_id,
@@ -164,7 +164,8 @@ async def run_analysis(
 
         session_id: uuid.UUID | None = None
         turn_id: uuid.UUID | None = None
-        if not lag_blocked and fresh:
+        findings_for_turn = fresh or (own if restarted else [])
+        if not lag_blocked and findings_for_turn:
             recent_imps = await _recent_improvements_for_context(
                 session, project_id=project_id, now=moment
             )
@@ -381,7 +382,7 @@ async def _open_analysis(
     trigger: str,
     moment: datetime,
     actor: Actor | None,
-) -> tuple[CooAnalysis, bool]:
+) -> tuple[CooAnalysis, bool, bool]:
     stmt = select(CooAnalysis).where(
         CooAnalysis.project_id == project_id,
         CooAnalysis.window_start == window_start,
@@ -389,12 +390,14 @@ async def _open_analysis(
     )
     existing = (await session.execute(stmt)).scalars().first()
     if existing is not None:
+        restarted = False
         if existing.status == ANALYSIS_FAILED:
             existing.status = ANALYSIS_RUNNING
             existing.error_code = None
             existing.finished_at = None
             await session.flush()
-        return existing, False
+            restarted = True
+        return existing, False, restarted
     analysis = CooAnalysis(
         workspace_id=workspace_id,
         project_id=project_id,
@@ -413,7 +416,7 @@ async def _open_analysis(
         current = (await session.execute(stmt)).scalars().first()
         if current is None:
             raise
-        return current, False
+        return current, False, False
     await publish(
         session,
         event_type=COO_ANALYSIS_STARTED,
@@ -429,7 +432,7 @@ async def _open_analysis(
         workspace_id=workspace_id,
         actor=actor,
     )
-    return analysis, True
+    return analysis, True, False
 
 
 async def _detect(

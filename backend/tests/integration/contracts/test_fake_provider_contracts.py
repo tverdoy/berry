@@ -57,7 +57,7 @@ async def test_fake_provider_contract(case: Case, monkeypatch: pytest.MonkeyPatc
     mcp_port = _free_port()
     provider_server = uvicorn.Server(
         uvicorn.Config(
-            create_app(),
+            create_app(strict_schema=True),
             host="127.0.0.1",
             port=provider_port,
             log_level="warning",

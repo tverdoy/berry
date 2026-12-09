@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 
 import {
   ApiError,
@@ -23,6 +24,7 @@ export interface SessionProviderProps {
 
 /** Держит состояние сессии: cookie авторизует запросы, CSRF-токен — изменяющие. */
 export function SessionProvider({ children }: SessionProviderProps) {
+  const queryClient = useQueryClient();
   const [status, setStatus] = useState<SessionStatus>('loading');
   const [user, setUser] = useState<UserSummary | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceMembership[]>([]);
@@ -43,8 +45,9 @@ export function SessionProvider({ children }: SessionProviderProps) {
     setToken(null);
     setUser(null);
     setWorkspaces([]);
+    queryClient.clear();
     setStatus('anonymous');
-  }, []);
+  }, [queryClient]);
 
   const refresh = useCallback(async () => {
     try {

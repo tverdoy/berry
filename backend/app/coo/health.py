@@ -14,7 +14,8 @@ from __future__ import annotations
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -155,23 +156,28 @@ def is_imp_triage_stalled(
 
 
 async def _last_task_real_progress(
-    session: AsyncSession, *, workspace_id: uuid.UUID, task_ids: Sequence[uuid.UUID]
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    task_ids: Sequence[uuid.UUID],
+    since: datetime | None = None,
 ) -> dict[uuid.UUID, datetime]:
-    """Последнее реальное событие прогресса по задачам (исключая комментарии и COO)."""
+    """Последнее реальное событие прогресса по задачам (с partition pruning по `occurred_at`)."""
 
     if not task_ids:
         return {}
     identifiers = [str(task_id) for task_id in task_ids]
     key = func.coalesce(Event.payload["task_id"].astext, Event.payload["entity_id"].astext)
-    stmt = (
-        select(key, func.max(Event.occurred_at))
-        .where(
-            Event.workspace_id == workspace_id,
-            Event.type.notin_(NON_PROGRESS_EVENT_TYPES),
-            key.in_(identifiers),
-        )
-        .group_by(key)
-    )
+    filters: list[Any] = [
+        Event.workspace_id == workspace_id,
+        Event.type.notin_(NON_PROGRESS_EVENT_TYPES),
+        or_(Event.project_id == project_id, Event.project_id.is_(None)),
+        key.in_(identifiers),
+    ]
+    if since is not None:
+        filters.append(Event.occurred_at >= since)
+    stmt = select(key, func.max(Event.occurred_at)).where(*filters).group_by(key)
     result: dict[uuid.UUID, datetime] = {}
     for identifier, moment in (await session.execute(stmt)).all():
         if identifier is None or moment is None:
@@ -185,23 +191,28 @@ async def _last_task_real_progress(
 
 
 async def _last_run_real_progress(
-    session: AsyncSession, *, workspace_id: uuid.UUID, run_ids: Sequence[uuid.UUID]
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    run_ids: Sequence[uuid.UUID],
+    since: datetime | None = None,
 ) -> dict[uuid.UUID, datetime]:
-    """Последнее реальное событие прогресса по прогонам (исключая комментарии и COO)."""
+    """Последнее реальное событие прогресса по прогонам (с partition pruning по `occurred_at`)."""
 
     if not run_ids:
         return {}
     identifiers = [str(run_id) for run_id in run_ids]
     key = Event.payload["run_id"].astext
-    stmt = (
-        select(key, func.max(Event.occurred_at))
-        .where(
-            Event.workspace_id == workspace_id,
-            Event.type.notin_(NON_PROGRESS_EVENT_TYPES),
-            key.in_(identifiers),
-        )
-        .group_by(key)
-    )
+    filters: list[Any] = [
+        Event.workspace_id == workspace_id,
+        Event.type.notin_(NON_PROGRESS_EVENT_TYPES),
+        or_(Event.project_id == project_id, Event.project_id.is_(None)),
+        key.in_(identifiers),
+    ]
+    if since is not None:
+        filters.append(Event.occurred_at >= since)
+    stmt = select(key, func.max(Event.occurred_at)).where(*filters).group_by(key)
     result: dict[uuid.UUID, datetime] = {}
     for identifier, moment in (await session.execute(stmt)).all():
         if identifier is None or moment is None:
@@ -241,8 +252,13 @@ async def check_board_health(
         .scalars()
         .all()
     )
+    task_cutoff = moment - timedelta(seconds=max(cfg.coo_stuck_task_seconds, 1) * 2)
     task_progress = await _last_task_real_progress(
-        session, workspace_id=workspace_id, task_ids=[t.id for t in tasks]
+        session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        task_ids=[t.id for t in tasks],
+        since=task_cutoff,
     )
     stalled_tasks: list[HealthAlert] = []
     for task in tasks:
@@ -283,8 +299,13 @@ async def check_board_health(
         .scalars()
         .all()
     )
+    run_cutoff = moment - timedelta(seconds=max(cfg.coo_stuck_run_seconds, 1) * 2)
     run_progress = await _last_run_real_progress(
-        session, workspace_id=workspace_id, run_ids=[r.id for r in runs]
+        session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        run_ids=[r.id for r in runs],
+        since=run_cutoff,
     )
     stalled_runs: list[HealthAlert] = []
     for run in runs:
@@ -378,62 +399,45 @@ async def check_board_health(
             )
         )
 
-    project_task_ids = list(
+    project_tasks_subq = select(Task.id).where(
+        Task.workspace_id == workspace_id, Task.project_id == project_id
+    )
+    project_sessions_subq = select(AgentSession.id).where(
+        AgentSession.workspace_id == workspace_id,
+        AgentSession.project_id == project_id,
+    )
+    approvals = list(
         (
             await session.execute(
-                select(Task.id).where(
-                    Task.workspace_id == workspace_id, Task.project_id == project_id
+                select(Approval)
+                .where(
+                    Approval.status == APPROVAL_PENDING,
+                    Approval.expires_at <= moment,
+                    or_(
+                        Approval.task_id.in_(project_tasks_subq),
+                        Approval.session_id.in_(project_sessions_subq),
+                    ),
                 )
+                .limit(200)
             )
         )
         .scalars()
         .all()
     )
-    project_session_ids = list(
-        (
-            await session.execute(
-                select(AgentSession.id).where(
-                    AgentSession.workspace_id == workspace_id,
-                    AgentSession.project_id == project_id,
-                )
+    for appr in approvals:
+        expired_waits.append(
+            HealthAlert(
+                kind=FINDING_KIND_STUCK,
+                severity=SEVERITY_CRITICAL,
+                subject_type=SUBJECT_APPROVAL,
+                subject_id=str(appr.id),
+                task_id=appr.task_id,
+                run_id=appr.run_id,
+                idle_seconds=(moment - appr.expires_at).total_seconds(),
+                threshold_seconds=0.0,
+                status=appr.status,
             )
         )
-        .scalars()
-        .all()
-    )
-    scope = []
-    if project_task_ids:
-        scope.append(Approval.task_id.in_(project_task_ids))
-    if project_session_ids:
-        scope.append(Approval.session_id.in_(project_session_ids))
-    if scope:
-        approvals = list(
-            (
-                await session.execute(
-                    select(Approval).where(
-                        Approval.status == APPROVAL_PENDING,
-                        Approval.expires_at <= moment,
-                        or_(*scope),
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-        for appr in approvals:
-            expired_waits.append(
-                HealthAlert(
-                    kind=FINDING_KIND_STUCK,
-                    severity=SEVERITY_CRITICAL,
-                    subject_type=SUBJECT_APPROVAL,
-                    subject_id=str(appr.id),
-                    task_id=appr.task_id,
-                    run_id=appr.run_id,
-                    idle_seconds=(moment - appr.expires_at).total_seconds(),
-                    threshold_seconds=0.0,
-                    status=appr.status,
-                )
-            )
 
     # 5. Истёкшие lease узлов исполнения.
     expired_leases: list[HealthAlert] = []

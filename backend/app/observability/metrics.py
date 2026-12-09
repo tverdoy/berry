@@ -641,14 +641,66 @@ def render_metrics() -> tuple[bytes, str]:
 
 
 def render_api_metrics() -> tuple[bytes, str]:
-    """Метрики процесса API (без воркер-специфичных метрик)."""
+    """Метрики процесса API (без воркер-специфичных метрик и без блокирующего file I/O)."""
 
-    sync_backup_state()
     return generate_latest(_API_REGISTRY), CONTENT_TYPE_LATEST  # type: ignore[arg-type]
 
 
 def render_worker_metrics() -> tuple[bytes, str]:
-    """Метрики процесса Worker (без HTTP-метрик API)."""
+    """Метрики процесса Worker (без HTTP-метрик API и без блокирующего file I/O)."""
 
-    sync_backup_state()
     return generate_latest(_WORKER_REGISTRY), CONTENT_TYPE_LATEST  # type: ignore[arg-type]
+
+
+async def refresh_ops_metrics_from_db(session: object) -> None:
+    """Обновляет метрики бэкапа (`ops_backup_runs`) и долгих пишущих транзакций."""
+
+    import contextlib
+
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    if not isinstance(session, AsyncSession):
+        return
+    with contextlib.suppress(Exception):
+        rows = (
+            await session.execute(
+                text(
+                    "SELECT kind, EXTRACT(EPOCH FROM finished_at) AS ts, duration_seconds "
+                    "FROM ("
+                    "  SELECT kind, finished_at, duration_seconds, "
+                    "  ROW_NUMBER() OVER (PARTITION BY kind ORDER BY finished_at DESC) AS rn "
+                    "  FROM ops_backup_runs WHERE status = 'succeeded'"
+                    ") ranked WHERE rn = 1"
+                )
+            )
+        ).all()
+        for kind, ts, dur in rows:
+            if kind == "backup" and ts is not None:
+                BACKUP_LAST_SUCCESS_TIMESTAMP.set(float(ts))
+                if dur is not None:
+                    BACKUP_LAST_DURATION.set(float(dur))
+            elif kind == "restore_check" and ts is not None:
+                RESTORE_CHECK_LAST_SUCCESS_TIMESTAMP.set(float(ts))
+
+        failed_restores = await session.scalar(
+            text(
+                "SELECT count(*) FROM ops_backup_runs "
+                "WHERE kind = 'restore_check' AND status = 'failed'"
+            )
+        )
+        if failed_restores is not None:
+            RESTORE_CHECK_FAILURES.set(float(failed_restores))
+
+    with contextlib.suppress(Exception):
+        longest = await session.scalar(
+            text(
+                "SELECT COALESCE(MAX(EXTRACT(EPOCH FROM (now() - xact_start))), 0) "
+                "FROM pg_stat_activity "
+                "WHERE datname = current_database() "
+                "  AND pid <> pg_backend_pid() "
+                "  AND backend_xid IS NOT NULL "
+                "  AND state IN ('active', 'idle in transaction')"
+            )
+        )
+        record_long_running_write_tx(float(longest or 0.0))

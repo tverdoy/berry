@@ -12,6 +12,9 @@ RUN pnpm build
 
 FROM nginx:1.27-alpine AS runtime
 COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY nginx-tls.conf /etc/nginx/templates/berry-tls.conf
+COPY docker-entrypoint-tls.sh /docker-entrypoint.d/40-berry-tls.sh
+RUN chmod +x /docker-entrypoint.d/40-berry-tls.sh
 COPY --from=builder /app/dist /usr/share/nginx/html
 
 EXPOSE 80 443

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 
+import { notifyUnauthorized } from '../../api/client';
 import type { SurfaceStreamEvent } from '../../api/types';
 import { createSurfaceStreamClient } from '../../surfaces/stream-client';
 import type { SurfaceStreamStatus } from '../../surfaces/stream-client';
@@ -48,7 +49,29 @@ export function WorkspaceStreamProvider({ workspaceId, children }: WorkspaceStre
         ? new BroadcastChannel(`berry-events-${workspaceId}`)
         : null;
 
+    const seenKeys = new Set<string>();
+    const eventKey = (event: SurfaceStreamEvent): string =>
+      `${event.txid ?? ''}:${event.seq}:${event.type}`;
+
+    const rememberEvent = (event: SurfaceStreamEvent): boolean => {
+      const key = eventKey(event);
+      if (seenKeys.has(key)) {
+        return false;
+      }
+      seenKeys.add(key);
+      if (seenKeys.size > 500) {
+        const oldest = seenKeys.values().next().value;
+        if (oldest !== undefined) {
+          seenKeys.delete(oldest);
+        }
+      }
+      return true;
+    };
+
     const dispatch = (event: SurfaceStreamEvent) => {
+      if (!rememberEvent(event)) {
+        return;
+      }
       invalidateForEvent(queryClient, workspaceId, event);
       for (const sub of listenersRef.current) {
         if (sub.projectId && event.project_id && event.project_id !== sub.projectId) {
@@ -105,6 +128,11 @@ export function WorkspaceStreamProvider({ workspaceId, children }: WorkspaceStre
         }
       },
       onError: setError,
+      onTerminalStatus: (httpStatus) => {
+        if (httpStatus === 401) {
+          notifyUnauthorized();
+        }
+      },
     });
 
     client.start('latest');

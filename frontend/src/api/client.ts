@@ -48,6 +48,11 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
   unauthorizedHandler = handler;
 }
 
+/** Вызывает зарегистрированный обработчик 401 (используется REST- и SSE-клиентами). */
+export function notifyUnauthorized(): void {
+  unauthorizedHandler?.();
+}
+
 /** Сохраняет CSRF-токен сессии: ответы входа и /api/auth/me. */
 export function setCsrfToken(token: string | null): void {
   csrfToken = token;

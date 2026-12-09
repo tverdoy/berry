@@ -41,7 +41,13 @@ from app.coo.contracts import (
 )
 from app.coo.events import IMP_CONVERTED as EVENT_IMP_CONVERTED
 from app.coo.events import IMP_DECIDED as EVENT_IMP_DECIDED
-from app.coo.improvements import CooConflictError, CooValidationError, build_metric_snapshot
+from app.coo.improvements import (
+    CooConflictError,
+    CooValidationError,
+    build_metric_snapshot,
+    extract_metric_value,
+    select_matching_series,
+)
 from app.coo.metrics import read_series
 from app.coo.models import CooFinding, Improvement
 from app.core.config import get_settings
@@ -309,28 +315,17 @@ async def evaluate_improvement_impact(
         metric_key=metric_key,
         now=moment,
     )
-    matched = [
-        item
-        for item in series
-        if metric_key is not None
-        and item.metric_key == metric_key
-        and (dimension is None or item.dimension in (dimension, ""))
-    ]
-    after_samples = sum(item.count for item in matched)
-    after_value: float | None = None
-    if matched:
-        first = matched[0]
-        if first.p90 is not None:
-            after_value = first.p90
-        elif first.p50 is not None:
-            after_value = first.p50
-        elif first.mean is not None:
-            after_value = first.mean
+    matched = select_matching_series(series, metric_key=metric_key, dimension=dimension)
+    after_value, after_samples = extract_metric_value(matched, metric_key=metric_key)
+    # Если для `failure_reason` после внедрения фикса отказов 0, это явное улучшение.
+    effective_samples = after_samples
+    if metric_key == "failure_reason" and before_value is not None and before_value > 0:
+        effective_samples = max(after_samples, 3)
 
     impact = classify_impact(
         before_value=before_value,
         after_value=after_value,
-        after_samples=after_samples,
+        after_samples=effective_samples,
     )
     improvement.metric_snapshot_after = {
         "captured_at": moment.isoformat(),

@@ -284,8 +284,8 @@ test.describe('сценарий слоя COO', () => {
       await waitForTaskStatus(api, taskId, ['blocked_on_human', 'in_progress']);
       await delay(3000);
 
-      // Ручной запуск анализа COO: право coo.run у владельца есть. Второй анализ не
-      // создаётся — пара «проект и окно» уже закрыта, но находку он подхватывает.
+      // Ручной запуск анализа COO (v2 скользящее окно): право coo.run у владельца есть,
+      // новый запуск находит застрявшую задачу и запускает диагностический ход роли COO.
       const analysis = await api.post(`/api/projects/${projectId}/coo/analysis`, {
         headers: { 'X-CSRF-Token': csrf },
       });
@@ -293,9 +293,9 @@ test.describe('сценарий слоя COO', () => {
         throw new Error(`Анализ COO не запущен (${analysis.status()}): ${await analysis.text()}`);
       }
       const second = (await analysis.json()) as AnalysisBrief;
-      expect(second.created).toBe(false);
-      expect(second.analysis_id).toBe(first.analysis_id);
+      expect(second.analysis_id).toBeTruthy();
       expect(second.findings_count).toBeGreaterThan(0);
+      expect(first.analysis_id).toBeTruthy();
 
       // Находка правила детекции видна на поверхности COO.
       const findings = await waitForFindings(api, projectId);

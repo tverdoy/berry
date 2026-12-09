@@ -293,7 +293,9 @@ test('недоступная задача в уведомлении: понят�
 
     // Сообщение об ошибке показано, страница остаётся на месте.
     await expect(page.getByTestId('notifications-error')).toBeVisible();
-    await expect(page.getByTestId('notifications-error')).toContainText('Задача недоступна');
+    await expect(page.getByTestId('notifications-error')).toContainText(
+      'Объект уведомления недоступен',
+    );
     await expect(page).toHaveURL(new RegExp(`/projects/${projectId}/board$`));
   } finally {
     await api.dispose();

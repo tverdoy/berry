@@ -348,10 +348,43 @@ def _sql_chunks(tools: PgTools, archive: Path) -> Iterator[bytes]:
         )
 
 
+def _collect_master_keys(master_key: str | None, master_keys: str | None = None) -> tuple[str, ...]:
+    """Собирает все активные и архивные мастер-ключи (`BERRY_MASTER_KEY` + `BERRY_MASTER_KEYS`)."""
+
+    found: list[str] = []
+    if master_key and master_key.strip():
+        found.append(master_key.strip())
+    if master_keys and master_keys.strip():
+        for entry in master_keys.split(","):
+            entry = entry.strip()
+            if not entry:
+                continue
+            _, sep, key_part = entry.partition(":")
+            candidate = (key_part if sep else entry).strip()
+            if candidate and candidate not in found:
+                found.append(candidate)
+    return tuple(found)
+
+
 def archive_contains_master_key(archive: Path, tools: PgTools, raw_key: str) -> bool:
     """Проверяет, что мастер-ключа нет ни в архиве, ни в распакованном SQL."""
 
     candidates = master_key_candidates(raw_key)
+    if not candidates:
+        return False
+    if _scan_chunks(_file_chunks(archive), candidates):
+        return True
+    return _scan_chunks(_sql_chunks(tools, archive), candidates)
+
+
+def archive_contains_any_master_key(archive: Path, tools: PgTools, raw_keys: Sequence[str]) -> bool:
+    """Проверяет отсутствие всех ключей keyring (v1 и v2) в архиве и SQL."""
+
+    candidates: list[bytes] = []
+    for raw_key in raw_keys:
+        for form in master_key_candidates(raw_key):
+            if form not in candidates:
+                candidates.append(form)
     if not candidates:
         return False
     if _scan_chunks(_file_chunks(archive), candidates):
@@ -377,10 +410,12 @@ def _prepare_backup_directory(directory: Path) -> None:
 
 
 def _write_manifest(path: Path, payload: dict[str, object]) -> None:
-    """Атомарно записывает sidecar-манифест с правами 0600."""
+    """Атомарно записывает sidecar-манифест через `mkstemp` (`O_EXCL` + `0600`)."""
 
-    temporary = path.with_name(path.name + ".partial")
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, BACKUP_FILE_MODE)
+    descriptor, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".partial", dir=str(path.parent)
+    )
+    temporary = Path(tmp_name)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True)
@@ -449,12 +484,16 @@ def _run_pg_dump_to_temp(
     *,
     tools: PgTools,
     target: PgTarget,
-    temporary: Path,
+    directory: Path,
+    prefix: str,
     snapshot_id: str | None = None,
-) -> None:
+) -> Path:
     extra = ["--snapshot", snapshot_id] if snapshot_id else []
     command = tools.dump(*_connection_arguments(target), "-Fc", "--no-password", *extra)
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, BACKUP_FILE_MODE)
+    descriptor, tmp_name = tempfile.mkstemp(
+        prefix=f".{prefix}.", suffix=".partial", dir=str(directory)
+    )
+    temporary = Path(tmp_name)
     try:
         with os.fdopen(descriptor, "wb") as handle, _pgpass_env(target) as env:
             process = subprocess.run(  # noqa: S603 - команда pg_dump из настроек оператора
@@ -473,6 +512,7 @@ def _run_pg_dump_to_temp(
             f"pg_dump завершился с кодом {process.returncode}: "
             f"{_tail(process.stderr.decode('utf-8', errors='replace'))}"
         )
+    return temporary
 
 
 def create_backup(
@@ -482,6 +522,7 @@ def create_backup(
     tools: PgTools,
     local_socket: bool,
     master_key: str | None,
+    master_keys: str | None = None,
     snapshot_id: str | None = None,
     tables_snapshot: dict[str, dict[str, object]] | None = None,
     schema_revision: str | None = None,
@@ -493,20 +534,21 @@ def create_backup(
     target = pg_target(database_url, local_socket=local_socket)
 
     started = time.monotonic()
-    temporary = destination.with_name(destination.name + ".partial")
-    _run_pg_dump_to_temp(
+    temporary = _run_pg_dump_to_temp(
         tools=tools,
         target=target,
-        temporary=temporary,
+        directory=destination.parent,
+        prefix=destination.name,
         snapshot_id=snapshot_id,
     )
 
     # Валидация выполняется ДО атомарной замены destination: битый или утёкший дамп
-    # никогда не перезапишет предыдущую исправную копию.
+    # никогда не перезапишет предыдущую исправную копию (проверяются и v1, и v2 keyring).
+    keys_to_check = _collect_master_keys(master_key, master_keys)
     checked = False
-    if master_key:
+    if keys_to_check:
         checked = True
-        if archive_contains_master_key(temporary, tools, master_key):
+        if archive_contains_any_master_key(temporary, tools, keys_to_check):
             temporary.unlink(missing_ok=True)
             raise BackupError("мастер-ключ найден в дампе: файл удалён, копию проверьте отдельно")
 
@@ -548,6 +590,7 @@ async def create_consistent_backup(
     tools: PgTools,
     local_socket: bool,
     master_key: str | None,
+    master_keys: str | None = None,
 ) -> BackupResult:
     """Снимает дамп и sidecar-манифест в REPEATABLE READ + pg_export_snapshot()."""
 
@@ -565,6 +608,7 @@ async def create_consistent_backup(
                 tools=tools,
                 local_socket=local_socket,
                 master_key=master_key,
+                master_keys=master_keys,
                 snapshot_id=snapshot_id,
                 tables_snapshot=tables,
                 schema_revision=str(revision) if revision else None,
@@ -863,6 +907,7 @@ async def _run_backup(args: argparse.Namespace) -> int:
     settings = get_settings()
     database_url = args.database_url or settings.database_url
     master_key = settings.master_key
+    master_keys = settings.master_keys
     container = args.pg_container or os.environ.get(PG_CONTAINER_ENV)
     started = time.monotonic()
     try:
@@ -877,6 +922,7 @@ async def _run_backup(args: argparse.Namespace) -> int:
             tools=tools,
             local_socket=bool(container),
             master_key=master_key,
+            master_keys=master_keys,
         )
     except BackupError as exc:
         await record_ops_backup_run(

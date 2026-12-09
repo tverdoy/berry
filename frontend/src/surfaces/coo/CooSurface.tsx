@@ -83,6 +83,9 @@ const WINDOW_OPTIONS = WINDOW_DAYS.map((days) => ({
   label: `${days} суток`,
 }));
 
+/** Проверка UUID для ссылок на задачи в разрезе `task_cost`. */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** Число строк в блоке метрики: длинные разрезы показываются головой списка. */
 const MAX_ROWS = 10;
 /** Размер страницы списка находок для пагинации. */
@@ -223,7 +226,7 @@ export function CooSurface() {
             {windowRange ? (
               <span className="bd-mono">{windowRange}</span>
             ) : (
-              <span>закрытые сутки (текущие в ответ не входят)</span>
+              <span>скользящее окно (включая текущие сутки)</span>
             )}
             {metrics.data?.base_seq ? (
               <span className="bd-mono">seq #{metrics.data.base_seq}</span>
@@ -318,7 +321,7 @@ export function CooSurface() {
             </select>
           </div>
           <span className="coo-window-bar__hint">
-            Закрытые сутки: текущие сутки в агрегацию не входят.
+            Скользящее окно ({days} суток, включая текущие события в реальном времени).
           </span>
         </div>
       ) : null}
@@ -383,7 +386,7 @@ export function CooSurface() {
 
         {blocks.length === 0 && !metrics.loading ? (
           <SurfaceEmpty glyph="chart" title="Метрик пока нет">
-            Числа появятся, как только проекция соберёт закрытые сутки работы проекта.
+            Числа появятся, как только проекция соберёт первые наблюдения по работе проекта.
           </SurfaceEmpty>
         ) : null}
 
@@ -551,7 +554,7 @@ function MetricBlockCard({
             >
               <div className="coo-bar-row__top">
                 <span className="coo-bar-row__name" title={row.dimension || undefined}>
-                  {block.key === 'task_cost' ? (
+                  {block.key === 'task_cost' && UUID_RE.test(row.dimension) ? (
                     <Link
                       className="coo-bar-row__link bd-mono"
                       to={`/workspaces/${workspaceId}/projects/${projectId}/tasks/${row.dimension}`}
@@ -559,7 +562,7 @@ function MetricBlockCard({
                       {row.dimension}
                     </Link>
                   ) : (
-                    row.dimension || 'окно целиком'
+                    row.dimension || 'Итого по проекту'
                   )}
                 </span>
                 <span className="coo-bar-row__val bd-mono bd-num" data-testid="coo-metric-value">

@@ -629,13 +629,19 @@ function formatFindingMetric(
   if (value === null) {
     return null;
   }
-  if (metricKey === 'rework_rate' || kind === 'rework_spike') {
-    return `${(value * 100).toFixed(1).replace('.', ',')} %`;
+  if (metricKey === 'rework_rate' || kind === 'rework_spike' || kind === 'failure_cluster') {
+    const pct = value <= 1 ? value * 100 : value;
+    return `${pct.toFixed(1).replace('.', ',')} %`;
   }
-  if (metricKey === 'task_cost' || kind === 'cost_spike') {
+  if (metricKey === 'task_cost' || kind === 'cost_spike' || kind === 'cost_overrun') {
     return formatCost(value, 'USD') ?? `$${value.toFixed(2)}`;
   }
-  if (metricKey === 'cycle_time' || metricKey === 'step_cycle_time' || metricKey === 'human_wait') {
+  if (
+    metricKey === 'cycle_time' ||
+    metricKey === 'step_cycle_time' ||
+    metricKey === 'human_wait' ||
+    kind === 'stuck'
+  ) {
     return formatDuration(value * 1000) ?? String(value);
   }
   return String(value);

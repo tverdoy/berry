@@ -31,6 +31,17 @@ x-prod-env: &prod-env
   BERRY_SANDBOX_EGRESS_NETWORK: berry-egress-net
 
 services:
+  postgres:
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?Укажите POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Укажите POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-berry}
+
+  migrate:
+    environment:
+      <<: *prod-env
+      BERRY_DATABASE_URL: ${BERRY_MIGRATION_DATABASE_URL:-${BERRY_DATABASE_URL:?Укажите BERRY_DATABASE_URL}}
+
   frontend:
     build:
       context: ../frontend
@@ -75,9 +86,9 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    # Воркер НЕ подключён к berry-egress-net: недоверенные песочницы не должны видеть порт воркера.
     networks:
       - berry-internal
-      - berry-egress-net
       - berry-external
     restart: unless-stopped
 
@@ -103,8 +114,8 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    # Воркер НЕ подключён к berry-egress-net: недоверенные песочницы не должны видеть порт воркера.
     networks:
       - berry-internal
-      - berry-egress-net
       - berry-external
     restart: unless-stopped

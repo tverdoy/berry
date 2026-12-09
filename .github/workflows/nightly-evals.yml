@@ -16,7 +16,6 @@ jobs:
     name: "Nightly: real-LLM evals"
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    if: ${{ secrets.BERRY_EVAL_API_KEY != '' }}
     defaults:
       run:
         working-directory: backend
@@ -48,6 +47,10 @@ jobs:
           BERRY_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_eval
       - name: Запустить изолированный real-LLM eval-набор
         run: |
+          if [ -z "${BERRY_EVAL_API_KEY:-}" ]; then
+            echo "BERRY_EVAL_API_KEY не задан — пропуск real-LLM evals"
+            exit 0
+          fi
           KEY="$(uv run python -c 'import os; print(os.urandom(32).hex())')"
           echo "::add-mask::$KEY"
           export BERRY_MASTER_KEY="$KEY"

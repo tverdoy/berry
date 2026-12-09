@@ -1,5 +1,6 @@
 # Базовая топология berry v2: без захардкоженных паролей, режима development и тестовых заглушек.
-# Для разработки используйте compose.dev.yaml (или compose.yaml), для production — compose.prod.yaml.
+# Для разработки используйте compose.base.yaml + compose.dev.yaml (или compose.yaml),
+# для production — compose.base.yaml + compose.prod.yaml.
 name: berry
 
 x-api-build: &api-build
@@ -9,10 +10,10 @@ x-api-build: &api-build
     target: api
 
 x-common-env: &common-env
-  BERRY_ENVIRONMENT: ${BERRY_ENVIRONMENT:?Укажите BERRY_ENVIRONMENT (development|production)}
+  BERRY_ENVIRONMENT: ${BERRY_ENVIRONMENT:-}
   BERRY_LOG_FORMAT: ${BERRY_LOG_FORMAT:-json}
   BERRY_LOG_LEVEL: ${BERRY_LOG_LEVEL:-INFO}
-  BERRY_DATABASE_URL: ${BERRY_DATABASE_URL:?Укажите BERRY_DATABASE_URL}
+  BERRY_DATABASE_URL: ${BERRY_DATABASE_URL:-}
   BERRY_SESSION_COOKIE_SECURE: ${BERRY_SESSION_COOKIE_SECURE:-true}
   BERRY_OTEL_ENABLED: ${BERRY_OTEL_ENABLED:-true}
   BERRY_MASTER_KEY: ${BERRY_MASTER_KEY:-}
@@ -24,12 +25,11 @@ services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:?Укажите POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Укажите POSTGRES_PASSWORD}
+      POSTGRES_USER: ${POSTGRES_USER:-}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
       POSTGRES_DB: ${POSTGRES_DB:-berry}
     volumes:
       - postgres-data:/var/lib/postgresql/data
-      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-berry} -d ${POSTGRES_DB:-berry}"]
       interval: 5s
@@ -45,7 +45,7 @@ services:
     command: ["alembic", "upgrade", "head"]
     environment:
       <<: *common-env
-      BERRY_DATABASE_URL: ${BERRY_MIGRATION_DATABASE_URL:-${BERRY_DATABASE_URL}}
+      BERRY_DATABASE_URL: ${BERRY_MIGRATION_DATABASE_URL:-${BERRY_DATABASE_URL:-}}
     depends_on:
       postgres:
         condition: service_healthy
@@ -53,11 +53,17 @@ services:
       - berry-internal
     restart: "no"
 
+  # Изолированный прокси выхода песочниц: НЕ получает BERRY_DATABASE_URL и BERRY_MASTER_KEY(S),
+  # так как принимает трафик напрямую от недоверенных контейнеров на berry-egress-net.
   egress-proxy:
     <<: *api-build
-    command: ["python", "-m", "app.tools.sandbox.egress_proxy", "--host", "0.0.0.0", "--port", "3128"]
+    command: ["python", "-m", "app.tools.egress_proxy_main"]
     environment:
-      <<: *common-env
+      BERRY_EGRESS_PROXY_BIND_HOST: "0.0.0.0"
+      BERRY_EGRESS_PROXY_PORT: "3128"
+      BERRY_LOG_FORMAT: ${BERRY_LOG_FORMAT:-json}
+      BERRY_LOG_LEVEL: ${BERRY_LOG_LEVEL:-INFO}
+      BERRY_OTEL_ENABLED: ${BERRY_OTEL_ENABLED:-true}
       BERRY_OTEL_SERVICE_NAME: berry-egress-proxy
     networks:
       - berry-egress-net

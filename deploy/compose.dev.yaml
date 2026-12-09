@@ -1,4 +1,5 @@
 # Профиль локальной разработки и E2E: тестовые учётные данные, local_rootful воркер и заглушки.
+# Запуск: docker compose -f deploy/compose.base.yaml -f deploy/compose.dev.yaml up -d
 # Не использовать в production.
 
 x-worker-build: &worker-build
@@ -27,16 +28,13 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-berry}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-berry}
       POSTGRES_DB: ${POSTGRES_DB:-berry}
+    volumes:
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     ports:
       - "5433:5432"
 
   migrate:
     environment: *dev-env
-
-  egress-proxy:
-    environment:
-      <<: *dev-env
-      BERRY_OTEL_SERVICE_NAME: berry-egress-proxy
 
   api:
     environment:
@@ -80,9 +78,9 @@ services:
         condition: service_completed_successfully
       sandbox-init:
         condition: service_completed_successfully
+    # Воркер НЕ подключён к berry-egress-net: недоверенные песочницы не должны видеть порт воркера.
     networks:
       - berry-internal
-      - berry-egress-net
       - berry-external
     restart: unless-stopped
 

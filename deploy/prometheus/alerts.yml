@@ -92,7 +92,7 @@ groups:
             от ожидаемой. Примените миграции (make migrate).
 
       - alert: BackupStale
-        expr: time() - backup_last_success_timestamp_seconds > 86400 and backup_last_success_timestamp_seconds > 0
+        expr: (backup_last_success_timestamp_seconds == 0) or (time() - backup_last_success_timestamp_seconds > 86400)
         for: 1h
         labels:
           severity: critical
@@ -114,11 +114,11 @@ groups:
             бэкап не восстанавливается или расходится с эталоном.
 
       - alert: RestoreCheckStale
-        expr: time() - restore_check_last_success_timestamp_seconds > 604800 and restore_check_last_success_timestamp_seconds > 0
+        expr: (restore_check_last_success_timestamp_seconds == 0) or (time() - restore_check_last_success_timestamp_seconds > 2592000)
         for: 1h
         labels:
           severity: warning
         annotations:
           summary: "Проверка восстановления устарела"
           description: >-
-            Последняя успешная проверка восстановления из бэкапа выполнялась более 7 дней назад.
+            Последняя успешная проверка восстановления из бэкапа не выполнялась или старше 30 дней.

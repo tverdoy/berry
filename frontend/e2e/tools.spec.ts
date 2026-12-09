@@ -249,12 +249,15 @@ test('владелец настраивает репозиторий и MCP, п�
     await page.goto(projectUrl(workspaceId, projectId, 'tools'));
     await expect(page).toHaveURL(/\/settings\?section=tools$/);
 
-    // Политика: опасные тулзы нельзя перевести в режим «разрешён».
-    for (const name of ['shell_exec', 'git_push', 'git_open_pr']) {
+    // Политика v2: git_push и git_open_pr по умолчанию требуют подтверждения;
+    // shell_exec в изолированной песочнице по умолчанию allowed, переводим его в approval_required для проверки.
+    for (const name of ['git_push', 'git_open_pr']) {
       const row = policyRow(page, name);
       await expect(row.locator('select')).toHaveValue('approval_required');
-      await expect(row.locator('option[value="allowed"]')).toHaveAttribute('disabled', '');
     }
+    const shellRow = policyRow(page, 'shell_exec');
+    await shellRow.locator('select').selectOption('approval_required');
+    await expect(shellRow.locator('select')).toHaveValue('approval_required');
 
     // Репозиторий: локальный bare-репозиторий воркера, ветка и токен.
     await page.getByRole('tab', { name: 'Репозиторий' }).click();
@@ -454,6 +457,19 @@ test('участник видит настройки только для чте�
     if (!configured.ok()) {
       throw new Error(
         'Репозиторий не настроен (' + configured.status() + '): ' + (await configured.text()),
+      );
+    }
+    // Для сценария проверки прав подтверждения включаем approval_required на shell_exec.
+    const shellPolicy = await api.put(projectPath(workspaceId, projectId) + '/tools/shell_exec', {
+      headers: { 'X-CSRF-Token': csrf },
+      data: { mode: 'approval_required' },
+    });
+    if (!shellPolicy.ok()) {
+      throw new Error(
+        'Политика shell_exec не обновлена (' +
+          shellPolicy.status() +
+          '): ' +
+          (await shellPolicy.text()),
       );
     }
     const sessionId = await createAgentSession(
