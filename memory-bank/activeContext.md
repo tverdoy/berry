@@ -502,3 +502,31 @@ Phase 4 — office core: все задачи change закрыты, офисны
   ревью и зелёного CI.
 - Ветка планирования фаз 6–8 в origin не слита: её содержимое уже в дереве, отличаются
   только три старых `tasks.md`.
+
+## Прогон проверок 09.12.2026 (macOS, ветка `fix/integration-check-run`)
+
+Зелёное: `ruff`, `ruff format`, `mypy app tests`, `alembic check`,
+`openspec validate --specs --strict` и все четыре change; unit — 1060 passed, 1 skipped;
+integration — 1002 passed, 11 skipped; eval — 23 из 23 в отдельной базе `berry_eval`;
+фронтенд `lint`/`format`/`typecheck`.
+
+Не зелёное:
+
+- `tests/integration/test_backup_secrets.py` — на машине нет `pg_dump` и `pg_restore` в PATH.
+- `make eval` на общей dev-базе падает (11–12 сценариев из 23): блокировки с API и воркером.
+- e2e: 85 passed, 2 skipped, 7 failed.
+  - `frontend/e2e/tools.spec.ts` (2 теста) — сценарий Phase 3 ждёт опасные тулзы от основной
+    сессии проекта, а по контракту Phase 4 (D2, D4) основная сессия исполняется в роли `ceo`
+    без них: вызовы получают `tool_not_found`.
+  - `frontend/e2e/office-notifications.spec.ts` — тест ждёт «Задача недоступна», интерфейс
+    отдаёт «Объект уведомления недоступен» после обобщения сообщения в Phase 7.
+  - `frontend/e2e/office-workflow-run.spec.ts` (2 теста) — нода `fix` остаётся в `running`,
+    попытка `dev` падает с `no_handoff` и `no_route`.
+  - `frontend/e2e/office-workflow.spec.ts` — кнопка подтверждения версии плана отключается
+    от DOM при клике.
+  - `frontend/e2e/model-providers.spec.ts` — таймаут не воспроизвёлся при повторном прогоне.
+
+Исправлен тест `backend/tests/integration/test_tools_wiring.py`: идентификаторы читаются до
+`expire_all()`, ожидание хода вызовов саб-агента приведено к родительскому ходу (коммит
+`d927da6`).
+
