@@ -48,11 +48,15 @@ export function ImprovementsSurface() {
   const project = useProject(workspaceId, projectId);
 
   const [status, setStatus] = useState<ImprovementStatus | ''>('');
+  const [offset, setOffset] = useState(0);
+  const PAGE_SIZE = 20;
 
   const items = useResource<ImprovementSummary[]>(
     () =>
-      canRead ? listImprovements(projectId, { status }) : Promise.resolve<ImprovementSummary[]>([]),
-    [projectId, status, canRead],
+      canRead
+        ? listImprovements(projectId, { status, limit: PAGE_SIZE, offset })
+        : Promise.resolve<ImprovementSummary[]>([]),
+    [projectId, status, offset, canRead],
   );
 
   const handleEvent = useCallback(
@@ -173,7 +177,10 @@ export function ImprovementsSurface() {
                 id="improvement-status"
                 className="bd-field__control imp-toolbar__select"
                 value={status}
-                onChange={(event) => setStatus(event.target.value as ImprovementStatus | '')}
+                onChange={(event) => {
+                  setStatus(event.target.value as ImprovementStatus | '');
+                  setOffset(0);
+                }}
               >
                 <option value="">Все статусы</option>
                 {STATUS_OPTIONS.map((option) => (
@@ -206,79 +213,99 @@ export function ImprovementsSurface() {
           ) : null}
 
           {proposals.length > 0 ? (
-            <div className="imp-table">
-              <div className="imp-table__head" aria-hidden="true">
-                <span>Предложение</span>
-                <span>Статус</span>
-                <span>Приоритет</span>
-                <span>Находки</span>
-                <span>Создано</span>
-              </div>
-              <ul className="imp-list" data-testid="improvements-list">
-                {proposals.map((item) => {
-                  const waitingTriage = item.status === 'proposed';
-                  return (
-                    <li
-                      key={item.id}
-                      className={`imp-row${waitingTriage ? ' imp-row--waiting' : ''}`}
-                    >
-                      <Link
-                        className="imp-row__link"
-                        to={improvementPath(workspaceId, projectId, item.id)}
-                        data-testid={`improvement-item-${item.id}`}
+            <>
+              <div className="imp-table">
+                <div className="imp-table__head" aria-hidden="true">
+                  <span>Предложение</span>
+                  <span>Статус</span>
+                  <span>Приоритет</span>
+                  <span>Находки</span>
+                  <span>Создано</span>
+                </div>
+                <ul className="imp-list" data-testid="improvements-list">
+                  {proposals.map((item) => {
+                    const waitingTriage = item.status === 'proposed';
+                    return (
+                      <li
+                        key={item.id}
+                        className={`imp-row${waitingTriage ? ' imp-row--waiting' : ''}`}
                       >
-                        <div className="imp-row__main">
-                          <div className="imp-row__title-line">
-                            <span className="imp-row__title">{item.title}</span>
-                            {item.result_task_id ? (
-                              <Badge variant="accent" glyph="board">
-                                задача
-                              </Badge>
+                        <Link
+                          className="imp-row__link"
+                          to={improvementPath(workspaceId, projectId, item.id)}
+                          data-testid={`improvement-item-${item.id}`}
+                        >
+                          <div className="imp-row__main">
+                            <div className="imp-row__title-line">
+                              <span className="imp-row__title">{item.title}</span>
+                              {item.result_task_id ? (
+                                <Badge variant="accent" glyph="board">
+                                  задача
+                                </Badge>
+                              ) : null}
+                            </div>
+                            {item.summary ? (
+                              <span className="imp-row__summary">{item.summary}</span>
                             ) : null}
                           </div>
-                          {item.summary ? (
-                            <span className="imp-row__summary">{item.summary}</span>
-                          ) : null}
-                        </div>
 
-                        <div className="imp-row__status">
-                          {waitingTriage ? (
-                            <Badge variant="warning" glyph="waiting">
-                              {IMPROVEMENT_STATUS_LABELS[item.status]}
+                          <div className="imp-row__status">
+                            {waitingTriage ? (
+                              <Badge variant="warning" glyph="waiting">
+                                {IMPROVEMENT_STATUS_LABELS[item.status]}
+                              </Badge>
+                            ) : (
+                              <StatusGlyph
+                                status={item.status}
+                                label={IMPROVEMENT_STATUS_LABELS[item.status]}
+                              />
+                            )}
+                          </div>
+
+                          <div className="imp-row__severity">
+                            <Badge
+                              variant={severityVariant(item.severity)}
+                              glyph={severityGlyph(item.severity)}
+                            >
+                              {COO_SEVERITY_LABELS[item.severity]}
                             </Badge>
-                          ) : (
-                            <StatusGlyph
-                              status={item.status}
-                              label={IMPROVEMENT_STATUS_LABELS[item.status]}
-                            />
-                          )}
-                        </div>
+                          </div>
 
-                        <div className="imp-row__severity">
-                          <Badge
-                            variant={severityVariant(item.severity)}
-                            glyph={severityGlyph(item.severity)}
-                          >
-                            {COO_SEVERITY_LABELS[item.severity]}
-                          </Badge>
-                        </div>
+                          <div className="imp-row__findings bd-mono bd-num">
+                            находок: {item.findings_count}
+                          </div>
 
-                        <div className="imp-row__findings bd-mono bd-num">
-                          находок: {item.findings_count}
-                        </div>
-
-                        <div className="imp-row__date">
-                          <span className="bd-mono" title={formatDateTime(item.created_at)}>
-                            {formatRelative(item.created_at)}
-                          </span>
-                          <Glyph name="arrow" size="sm" className="imp-row__arrow" />
-                        </div>
-                      </Link>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
+                          <div className="imp-row__date">
+                            <span className="bd-mono" title={formatDateTime(item.created_at)}>
+                              {formatRelative(item.created_at)}
+                            </span>
+                            <Glyph name="arrow" size="sm" className="imp-row__arrow" />
+                          </div>
+                        </Link>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+              <div className="bd-row" data-testid="improvements-pagination">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={offset === 0}
+                  onClick={() => setOffset((current) => Math.max(0, current - PAGE_SIZE))}
+                >
+                  Предыдущая
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={proposals.length < PAGE_SIZE}
+                  onClick={() => setOffset((current) => current + PAGE_SIZE)}
+                >
+                  Следующая
+                </Button>
+              </div>
+            </>
           ) : null}
         </>
       ) : null}

@@ -3,6 +3,11 @@ import type { ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
 import {
+  listProjectAgentProfiles,
+  listProjectEnvironments,
+  listProjectPlaybooks,
+} from '../../api/office';
+import {
   canManageMcpServers,
   canManageProviders,
   canManageRepository,
@@ -12,11 +17,12 @@ import {
   canReadRepository,
   canReadRoles,
   canReadTools,
+  canReadWorkflow,
 } from '../../app/permissions';
 import { useProject } from '../../app/use-project';
 import { useResource } from '../../app/use-resource';
 import { useWorkspaceRole } from '../../app/use-workspace-role';
-import { Badge, Button, Glyph, SurfaceHeader, Tabs } from '../../design/components';
+import { Badge, Button, Card, Glyph, SurfaceHeader, Tabs } from '../../design/components';
 import type { TabItem } from '../../design/components';
 import { McpServersCard } from '../project-tools/McpServersCard';
 import { RepositoryCard } from '../project-tools/RepositoryCard';
@@ -60,6 +66,7 @@ export function ProjectSettingsSurface() {
   const readMcp = canReadMcpServers(role);
   const readRoles = canReadRoles(role);
   const readModels = canReadProviders(role);
+  const readWorkflow = canReadWorkflow(role);
 
   const manageTools = canManageTools(role);
   const manageRepository = canManageRepository(role);
@@ -73,9 +80,12 @@ export function ProjectSettingsSurface() {
       mcp: readMcp,
       roles: readRoles,
       models: readModels,
+      profiles: readRoles,
+      playbooks: readWorkflow,
+      environments: readTools,
     };
     return map;
-  }, [readTools, readRepository, readMcp, readRoles, readModels]);
+  }, [readTools, readRepository, readMcp, readRoles, readModels, readWorkflow]);
 
   const visibleSections = SETTINGS_SECTIONS.filter((item) => allowed[item]);
 
@@ -100,9 +110,37 @@ export function ProjectSettingsSurface() {
         : Promise.resolve({ servers: [] }),
     [workspaceId, projectId, section, readMcp],
   );
+  const profiles = useResource(
+    () =>
+      section === 'profiles' && readRoles
+        ? listProjectAgentProfiles(projectId)
+        : Promise.resolve([]),
+    [projectId, section, readRoles],
+  );
+  const playbooks = useResource(
+    () =>
+      section === 'playbooks' && readWorkflow
+        ? listProjectPlaybooks(projectId)
+        : Promise.resolve([]),
+    [projectId, section, readWorkflow],
+  );
+  const environments = useResource(
+    () =>
+      section === 'environments' && readTools
+        ? listProjectEnvironments(projectId)
+        : Promise.resolve([]),
+    [projectId, section, readTools],
+  );
 
   const reloadAll = async (): Promise<void> => {
-    await Promise.all([catalog.reload(), repository.reload(), servers.reload()]);
+    await Promise.all([
+      catalog.reload(),
+      repository.reload(),
+      servers.reload(),
+      profiles.reload(),
+      playbooks.reload(),
+      environments.reload(),
+    ]);
   };
 
   const basePath = `/workspaces/${workspaceId}/projects/${projectId}/settings`;
@@ -200,12 +238,116 @@ export function ProjectSettingsSurface() {
     />
   );
 
+  const profilesPanel = (
+    <div className="ps-stack" data-testid="settings-profiles">
+      {profiles.error ? (
+        <SurfaceError
+          title="Не удалось загрузить профили агентов"
+          message={profiles.error}
+          onRetry={() => void profiles.reload()}
+        />
+      ) : null}
+      {profiles.loading && !profiles.data ? (
+        <SurfaceLoading label="Загрузка профилей агентов…" variant="rows" />
+      ) : !profiles.error ? (
+        <Card
+          title="Профили агентов"
+          description="Настраиваемые роли, системные инструкции и группы тулзов проекта."
+        >
+          {(profiles.data ?? []).length === 0 ? (
+            <p className="bd-muted">Профилей агентов пока нет.</p>
+          ) : (
+            <ul className="bd-stack">
+              {(profiles.data ?? []).map((profile) => (
+                <li key={profile.id} data-testid={`profile-item-${profile.role_key}`}>
+                  <strong>{profile.name}</strong>{' '}
+                  <span className="bd-mono">({profile.role_key})</span>
+                  {profile.description ? <p className="bd-muted">{profile.description}</p> : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      ) : null}
+    </div>
+  );
+
+  const playbooksPanel = (
+    <div className="ps-stack" data-testid="settings-playbooks">
+      {playbooks.error ? (
+        <SurfaceError
+          title="Не удалось загрузить плейбуки"
+          message={playbooks.error}
+          onRetry={() => void playbooks.reload()}
+        />
+      ) : null}
+      {playbooks.loading && !playbooks.data ? (
+        <SurfaceLoading label="Загрузка плейбуков…" variant="rows" />
+      ) : !playbooks.error ? (
+        <Card
+          title="Плейбуки воркфлоу"
+          description="Шаблоны DAG-графов, доступные при создании задач проекта."
+        >
+          {(playbooks.data ?? []).length === 0 ? (
+            <p className="bd-muted">Плейбуков пока нет.</p>
+          ) : (
+            <ul className="bd-stack">
+              {(playbooks.data ?? []).map((pb) => (
+                <li key={pb.id} data-testid={`playbook-item-${pb.key}`}>
+                  <strong>{pb.name}</strong> <span className="bd-mono">({pb.key})</span>
+                  {pb.is_default ? <Badge variant="accent">по умолчанию</Badge> : null}
+                  {pb.description ? <p className="bd-muted">{pb.description}</p> : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      ) : null}
+    </div>
+  );
+
+  const environmentsPanel = (
+    <div className="ps-stack" data-testid="settings-environments">
+      {environments.error ? (
+        <SurfaceError
+          title="Не удалось загрузить среды выполнения"
+          message={environments.error}
+          onRetry={() => void environments.reload()}
+        />
+      ) : null}
+      {environments.loading && !environments.data ? (
+        <SurfaceLoading label="Загрузка сред выполнения…" variant="rows" />
+      ) : !environments.error ? (
+        <Card
+          title="Среда выполнения"
+          description="Базовые образы контейнеров песочницы и sidecar-сервисы (Postgres, Redis)."
+        >
+          {(environments.data ?? []).length === 0 ? (
+            <p className="bd-muted">Среды выполнения ещё не настроены.</p>
+          ) : (
+            <ul className="bd-stack">
+              {(environments.data ?? []).map((env) => (
+                <li key={env.id} data-testid={`environment-item-${env.id}`}>
+                  <strong>{env.name}</strong> <span className="bd-mono">{env.base_image}</span>
+                  {env.status ? <Badge variant="neutral">{env.status}</Badge> : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      ) : null}
+    </div>
+  );
+
   const panels: Record<SettingsSection, ReactNode> = {
     tools: toolsPanel,
     repository: repositoryPanel,
     mcp: mcpPanel,
     roles: rolesPanel,
     models: modelsPanel,
+    profiles: profilesPanel,
+    playbooks: playbooksPanel,
+    environments: environmentsPanel,
   };
 
   const tabs: TabItem[] = visibleSections.map((item) => ({

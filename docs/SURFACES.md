@@ -1,13 +1,40 @@
-# Surfaces
+# Surfaces (v2 «Mission Control»)
 
-Phase 6: слой представления berry. Поверхности интерфейса, поток доменных событий,
-очереди человека, граф воркфлоу и дизайн-система 1-bit. Слой не заводит новых
-сущностей: он показывает существующие данные журнала и таблиц состояния.
+Слой представления berry v2: кокпит `100dvh`, единый SSE-поток workspace (`WorkspaceStreamProvider`),
+поверхности проекта с ленивой загрузкой (`React.lazy` + `<Suspense>`), интерактивный граф
+воркфлоу на `@xyflow/react` + `@dagrejs/dagre`, очереди человека, Engineering Ops (COO)
+и дизайн-система «Dither / Tactical Editorial».
 
-Требования — в `openspec/changes/office-surfaces/specs/`, решения — в `design.md`
-этого change. Права — в `docs/ACCESS.md`, события — в `docs/EVENT_LOG.md`, метрики —
-в `docs/OPERATIONS.md`, настройки — в `docs/DEVELOPMENT.md`, слои — в
-`docs/ARCHITECTURE.md`, тулзы — в `docs/TOOLS.md`.
+Требования — в `openspec/specs/` (`surfaces-ui`, `design-system-v2`), права — в `docs/ACCESS.md`,
+события — в `docs/EVENT_LOG.md`, метрики — в `docs/OPERATIONS.md`, настройки — в
+`docs/DEVELOPMENT.md`, слои — в `docs/ARCHITECTURE.md`, тулзы — в `docs/TOOLS.md`.
+
+## Ключевые обновления v2 (Mission Control)
+
+- **Единый SSE-поток (`WorkspaceStreamProvider`)**: 1 соединение `/api/events/stream` на вкладку
+  с курсором `after_cursor=latest`, опциональным `BroadcastChannel`, WHATWG `\r?\n\r?\n` парсером,
+  композитной BigInt-дедупликацией `(txid, seq)`, обработкой явного `event: gap`, остановкой на
+  `401/403/404` и инвалидацией кэша `@tanstack/react-query` (30с polling уведомлений и очередей удалён).
+- **Code splitting (`< 150 kB` gzip)**: все поверхности реестра и тяжёлые страницы загружаются
+  через `React.lazy` + `<Suspense>`. Устаревший маршрут `/tools` перенаправляет на
+  `/settings?section=tools`.
+- **Ассистент (`AssistantPage`)**: компактная шапка с режимами `Coordinator` / `Pair`, защита от
+  StrictMode double-create и гонок через `AbortController`, закреплённый баннер проектных ожиданий,
+  безопасный AST Markdown (`react-markdown` + `remark-gfm`) с копированием кода и привязка
+  `SurfaceLinkCard` к `turn_id`.
+- **Доска и Задача**: живая доска с формой создания задачи и выбором плейбука; action-first
+  `TaskSurface` с `ConfirmDialog` на отмену, бейджами PR/CI, живым потоком `thinking`/`shell_exec`
+  и отправкой `steering`-заметок.
+- **Граф воркфлоу (`WorkflowGraphSurface`)**: холст `@xyflow/react` + `@dagrejs/dagre` с
+  направленными стрелками, rework-петлями, инспектором попыток и перечитыванием при
+  `workflow.run_started`, `workflow.run_restarted` и `workflow.plan_version_activated`.
+- **Артефакты (`ArtifactSurface`)**: многофайловый diff-парсер с токенами `--color-diff-add` /
+  `--color-diff-remove`, `safeExternalUrl()` (`http:`/`https:` only), AST Markdown и встроенный
+  редактор `spec`-артефактов (`PATCH /api/artifacts/{id}`).
+- **Очереди, Настройки и COO**: сохранение смонтированности `QueuesSurface` при смене вкладок,
+  новые разделы настроек `profiles`, `playbooks`, `environments`, сброс состояния
+  `ModelProvidersPage` при смене workspace, детерминированный монитор здоровья доски
+  (`GET /projects/{id}/coo/health`), форматирование USD и пагинация находок/улучшений.
 
 ## Surface registry
 

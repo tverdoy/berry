@@ -240,6 +240,20 @@ export function ImprovementSurface({ params }: SurfaceComponentProps) {
               {COO_SEVERITY_LABELS[improvement.severity]}
             </Badge>
             <Badge variant="accent">находок: {improvement.finding_ids.length}</Badge>
+            {improvement.category ? <Badge variant="neutral">{improvement.category}</Badge> : null}
+            {improvement.impact_status ? (
+              <Badge
+                variant={
+                  improvement.impact_status === 'improved'
+                    ? 'success'
+                    : improvement.impact_status === 'regressed'
+                      ? 'danger'
+                      : 'neutral'
+                }
+              >
+                эффект: {improvement.impact_status}
+              </Badge>
+            ) : null}
           </>
         }
         meta={
@@ -277,6 +291,12 @@ export function ImprovementSurface({ params }: SurfaceComponentProps) {
         <div className="imp-stack">
           <Card title="Проблема">
             <p className="imp-problem">{improvement.problem}</p>
+            {improvement.proposed_change ? (
+              <div data-testid="improvement-proposed-change">
+                <strong>Предлагаемое изменение:</strong>
+                <p className="imp-problem">{improvement.proposed_change}</p>
+              </div>
+            ) : null}
             {improvement.task_id ? (
               <div className="imp-source-row">
                 <Glyph name="board" size="sm" />
@@ -330,9 +350,21 @@ export function ImprovementSurface({ params }: SurfaceComponentProps) {
                   const findingTaskUrl = finding.task_id
                     ? taskPath(cardWorkspace, cardProject, finding.task_id)
                     : null;
-                  const observed = formatFindingMetric(finding.observed_value, finding.metric_key);
-                  const threshold = formatFindingMetric(finding.threshold, finding.metric_key);
-                  const baseline = formatFindingMetric(finding.baseline_value, finding.metric_key);
+                  const observed = formatFindingMetric(
+                    finding.observed_value,
+                    finding.metric_key,
+                    finding.kind,
+                  );
+                  const threshold = formatFindingMetric(
+                    finding.threshold,
+                    finding.metric_key,
+                    finding.kind,
+                  );
+                  const baseline = formatFindingMetric(
+                    finding.baseline_value,
+                    finding.metric_key,
+                    finding.kind,
+                  );
 
                   return (
                     <li
@@ -588,16 +620,20 @@ function severityVariant(severity: CooSeverity): 'danger' | 'warning' | 'neutral
   return 'neutral';
 }
 
-/** Форматирует числовое доказательство находки по её метрике. */
-function formatFindingMetric(value: number | null, metricKey: string | null): string | null {
+/** Форматирует числовое доказательство находки по её метрике и виду (USD для стоимости). */
+function formatFindingMetric(
+  value: number | null,
+  metricKey: string | null,
+  kind?: string,
+): string | null {
   if (value === null) {
     return null;
   }
-  if (metricKey === 'rework_rate') {
+  if (metricKey === 'rework_rate' || kind === 'rework_spike') {
     return `${(value * 100).toFixed(1).replace('.', ',')} %`;
   }
-  if (metricKey === 'task_cost') {
-    return formatCost(value, 'USD') ?? String(value);
+  if (metricKey === 'task_cost' || kind === 'cost_spike') {
+    return formatCost(value, 'USD') ?? `$${value.toFixed(2)}`;
   }
   if (metricKey === 'cycle_time' || metricKey === 'step_cycle_time' || metricKey === 'human_wait') {
     return formatDuration(value * 1000) ?? String(value);
