@@ -569,6 +569,18 @@ def sync_backup_state() -> None:
     RESTORE_CHECK_LAST_SUCCESS_TIMESTAMP.set(state.restore_check_last_success_timestamp)
 
 
+PG_LONG_RUNNING_WRITE_TX_SECONDS = Gauge(
+    "pg_long_running_write_tx_seconds",
+    "Длительность самой долгой активной пишущей транзакции Postgres в секундах",
+)
+
+
+def record_long_running_write_tx(seconds: float) -> None:
+    """Обновляет метрику самой долгой активной пишущей транзакции Postgres."""
+
+    PG_LONG_RUNNING_WRITE_TX_SECONDS.set(max(0.0, seconds))
+
+
 def record_surface_stream_event(*, event_type: str) -> None:
     """Счётчик доставленных событий потока: метка — тип доменного события (D15)."""
 
@@ -581,8 +593,62 @@ def record_surface_queue_item(*, kind: str, result: str) -> None:
     SURFACE_QUEUE_ITEMS.labels(kind=kind, result=result).inc()
 
 
+# Разделение семейств метрик между API и Worker (10.2):
+# API не экспортирует пустые воркер-метрики, а воркер — HTTP-метрики API.
+_WORKER_ONLY_PREFIXES: tuple[str, ...] = (
+    "background_job",
+    "worker_",
+    "sandbox_",
+    "agent_model_",
+    "agent_tokens",
+    "agent_cost",
+    "agent_turn",
+    "agent_fallback",
+    "agent_subagent",
+    "mcp_",
+    "git_pull_request",
+    "workflow_",
+)
+_API_ONLY_PREFIXES: tuple[str, ...] = (
+    "http_",
+    "surface_",
+)
+
+
+class _RoleFilteredRegistry:
+    """Проекция общего реестра Prometheus с фильтром метрик по роли процесса (`api` / `worker`)."""
+
+    def __init__(self, excluded_prefixes: tuple[str, ...]) -> None:
+        self._excluded_prefixes = excluded_prefixes
+
+    def collect(self) -> list[object]:
+        return [
+            family
+            for family in REGISTRY.collect()
+            if not family.name.startswith(self._excluded_prefixes)
+        ]
+
+
+_API_REGISTRY = _RoleFilteredRegistry(_WORKER_ONLY_PREFIXES)
+_WORKER_REGISTRY = _RoleFilteredRegistry(_API_ONLY_PREFIXES)
+
+
 def render_metrics() -> tuple[bytes, str]:
-    """Возвращает тело ответа и content-type для эндпоинта /metrics."""
+    """Возвращает полный набор метрик (обратная совместимость и тесты)."""
 
     sync_backup_state()
-    return generate_latest(), CONTENT_TYPE_LATEST
+    return generate_latest(REGISTRY), CONTENT_TYPE_LATEST
+
+
+def render_api_metrics() -> tuple[bytes, str]:
+    """Метрики процесса API (без воркер-специфичных метрик)."""
+
+    sync_backup_state()
+    return generate_latest(_API_REGISTRY), CONTENT_TYPE_LATEST  # type: ignore[arg-type]
+
+
+def render_worker_metrics() -> tuple[bytes, str]:
+    """Метрики процесса Worker (без HTTP-метрик API)."""
+
+    sync_backup_state()
+    return generate_latest(_WORKER_REGISTRY), CONTENT_TYPE_LATEST  # type: ignore[arg-type]

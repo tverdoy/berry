@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
 
 from alembic.config import Config
@@ -12,8 +13,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"
 
 
+@lru_cache(maxsize=1)
 def get_expected_head() -> str | None:
-    """Возвращает head-ревизию из каталога миграций."""
+    """Возвращает кэшированную head-ревизию из каталога миграций."""
 
     config = Config()
     config.set_main_option("script_location", str(MIGRATIONS_DIR))

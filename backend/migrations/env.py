@@ -12,6 +12,7 @@ import app.agent.models
 import app.coo.models
 import app.events.models
 import app.identity.models
+import app.observability.models
 import app.office.models
 import app.tools.models
 import app.worker.models

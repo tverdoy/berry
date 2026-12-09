@@ -305,8 +305,15 @@ def validate_settings(settings: Settings) -> None:
         problems.append("BERRY_MASTER_KEY или BERRY_MASTER_KEYS обязателен в production")
     if not settings.session_cookie_secure:
         problems.append("BERRY_SESSION_COOKIE_SECURE=true обязателен в production")
-    if settings.database_url == DEFAULT_DATABASE_URL:
-        problems.append("BERRY_DATABASE_URL не должен использовать пароль по умолчанию")
+    from sqlalchemy.engine import make_url
+
+    try:
+        db_url = make_url(settings.database_url)
+    except Exception:
+        problems.append("BERRY_DATABASE_URL имеет некорректный формат")
+    else:
+        if db_url.password == "berry" or settings.database_url == DEFAULT_DATABASE_URL:  # noqa: S105
+            problems.append("BERRY_DATABASE_URL не должен использовать пароль по умолчанию")
     if settings.git_allow_local_repos:
         problems.append("BERRY_GIT_ALLOW_LOCAL_REPOS не допускается в production")
     if settings.agent_allow_private_provider_urls:
@@ -331,6 +338,16 @@ def validate_settings(settings: Settings) -> None:
             "BERRY_SANDBOX_DOCKER_MODE=proxy не допускается в production: "
             "режим прокси допустим только в разработке"
         )
+    if settings.sandbox_docker_mode == SANDBOX_DOCKER_MODE_REMOTE:
+        host = (settings.sandbox_docker_host or "").strip()
+        if not (host.startswith("tcp://") or host.startswith("https://")):
+            problems.append(
+                "BERRY_SANDBOX_DOCKER_HOST в режиме remote обязан использовать tcp:// или https://"
+            )
+        if not (settings.sandbox_docker_cert_path or "").strip():
+            problems.append(
+                "BERRY_SANDBOX_DOCKER_CERT_PATH обязателен в production для режима remote (TLS)"
+            )
     if problems:
         raise ConfigurationError("Небезопасная конфигурация для production: " + "; ".join(problems))
 

@@ -50,6 +50,12 @@ jobs:
       - name: ИИ-харнес, архитектурные границы и документация (make check-ai)
         working-directory: ${{ github.workspace }}
         run: make check-ai
+      - name: Prometheus promtool check rules
+        working-directory: ${{ github.workspace }}
+        run: |
+          docker run --rm --entrypoint promtool \
+            -v "${{ github.workspace }}/deploy/prometheus:/etc/prometheus:ro" \
+            prom/prometheus:v2.55.1 check rules /etc/prometheus/alerts.yml
 
   openspec-checks:
     name: "OpenSpec: строгая валидация спецификаций"

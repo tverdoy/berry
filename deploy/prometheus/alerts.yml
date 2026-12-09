@@ -1,13 +1,22 @@
-# Правила алертов berry (D19).
+# Правила алертов berry v2 (D14, 10.2).
 #
-# Каждое правило ссылается на метрику, которую приложение экспортирует: сверка
-# правил с метриками проверяется тестом backend/tests/unit/test_alert_rules.py.
-# Правило с неизвестной метрикой молчит вечно, поэтому такая ссылка — падение теста.
+# Каждое правило ссылается на метрику, которую приложение экспортирует (или встроенную `up`),
+# и проверяется тестом `backend/tests/unit/test_alert_rules.py` и `promtool check rules` в CI.
 groups:
   - name: berry.hardening
     rules:
+      - alert: TargetDown
+        expr: up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Сервис berry недоступен для Prometheus"
+          description: >-
+            Таргет {{ $labels.job }} ({{ $labels.instance }}) не отвечает на /metrics более 2 минут.
+
       - alert: SandboxDaemonUnavailable
-        expr: sandbox_daemon_reachable == 0
+        expr: sandbox_daemon_reachable{job="berry-worker"} == 0
         for: 5m
         labels:
           severity: critical
@@ -18,39 +27,58 @@ groups:
             кодом sandbox_unavailable. Проверьте демон и режим доступа к нему.
 
       - alert: WorkerWaitingPoolSaturated
-        expr: increase(worker_waiting_pool_saturated_total[15m]) > 0
+        expr: increase(worker_waiting_pool_saturated_total{job="berry-worker"}[15m]) > 0
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "Пул ожидания ходов насыщен"
           description: >-
-            Ходы, ожидающие решения человека, не поместились в пул ожидания и остались
-            в активном пуле. Поднимите BERRY_AGENT_MAX_CONCURRENT_WAITING_TURNS или
-            разберитесь с очередью подтверждений.
+            Ходы, ожидающие решения человека, не поместились в пул ожидания. Поднимите
+            BERRY_AGENT_MAX_CONCURRENT_WAITING_TURNS или разберитесь с очередью подтверждений.
 
       - alert: WorkerJobPickupDelayed
         expr: >-
-          histogram_quantile(0.95, sum by (le) (rate(worker_job_pickup_delay_seconds_bucket[10m]))) > 60
-        for: 10m
+          histogram_quantile(0.95, sum by (queue, le) (rate(worker_job_pickup_delay_seconds_bucket{job="berry-worker"}[10m]))) > 2
+        for: 5m
         labels:
           severity: warning
         annotations:
-          summary: "Задержка взятия задачи выше нормы"
+          summary: "Задержка взятия задачи воркером выше 2 секунд"
           description: >-
-            95-й перцентиль задержки взятия задачи воркером выше 60 секунд: очередь
-            растёт быстрее, чем воркер её разбирает.
+            95-й перцентиль задержки взятия задачи воркером в очереди {{ $labels.queue }}
+            превысил 2 секунды: увеличьте реплики или проверьте нагрузку воркера.
+
+      - alert: WorkerDeadLetterJobs
+        expr: increase(worker_dead_letter_jobs_total{job="berry-worker"}[15m]) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Появились задачи в dead_letter"
+          description: >-
+            Фоновая задача исчерпала попытки и переведена в dead_letter. Требуется разбор.
+
+      - alert: LongRunningWriteTransaction
+        expr: pg_long_running_write_tx_seconds > 60
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Обнаружена длинная пишущая транзакция Postgres"
+          description: >-
+            Пишущая транзакция открыта дольше 60 секунд: риск блокировки xmin и роста bloat.
 
       - alert: ApiErrorRatioHigh
         expr: >-
-          sum(rate(http_errors_total[5m])) / clamp_min(sum(rate(http_requests_total[5m])), 0.001) > 0.05
+          sum(rate(http_errors_total{path!~"/health/.*|/metrics"}[5m])) / clamp_min(sum(rate(http_requests_total{path!~"/health/.*|/metrics"}[5m])), 0.001) > 0.05
         for: 10m
         labels:
           severity: warning
         annotations:
           summary: "Доля ошибок API выше 5%"
           description: >-
-            Доля ответов 5xx среди всех запросов API выше 5% за последние 10 минут.
+            Доля ответов 5xx среди бизнес-запросов API (без /health/* и /metrics) выше 5% за 10 минут.
 
       - alert: DatabaseMigrationsBehind
         expr: db_migrations_pending > 0
@@ -84,3 +112,13 @@ groups:
           description: >-
             Регулярная проверка восстановления из бэкапа в чистую базу не удалась:
             бэкап не восстанавливается или расходится с эталоном.
+
+      - alert: RestoreCheckStale
+        expr: time() - restore_check_last_success_timestamp_seconds > 604800 and restore_check_last_success_timestamp_seconds > 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Проверка восстановления устарела"
+          description: >-
+            Последняя успешная проверка восстановления из бэкапа выполнялась более 7 дней назад.

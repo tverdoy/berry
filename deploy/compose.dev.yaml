@@ -1,0 +1,135 @@
+# Профиль локальной разработки и E2E: тестовые учётные данные, local_rootful воркер и заглушки.
+# Не использовать в production.
+
+x-worker-build: &worker-build
+  build:
+    context: ../backend
+    dockerfile: Dockerfile
+    target: worker
+
+x-dev-env: &dev-env
+  BERRY_ENVIRONMENT: development
+  BERRY_LOG_FORMAT: json
+  BERRY_LOG_LEVEL: INFO
+  BERRY_DATABASE_URL: ${BERRY_DATABASE_URL:-postgresql+asyncpg://berry:berry@postgres:5432/berry}
+  BERRY_SESSION_COOKIE_SECURE: "false"
+  BERRY_OTEL_ENABLED: "true"
+  BERRY_MASTER_KEY: ${BERRY_MASTER_KEY:-}
+  BERRY_MASTER_KEYS: ${BERRY_MASTER_KEYS:-}
+  BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS: "true"
+  BERRY_GIT_API_BASE_URL: http://fake-git-host:8002
+  BERRY_GIT_ALLOW_LOCAL_REPOS: "true"
+  BERRY_SANDBOX_EGRESS_PROXY_URL: http://egress-proxy:3128
+
+services:
+  postgres:
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-berry}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-berry}
+      POSTGRES_DB: ${POSTGRES_DB:-berry}
+    ports:
+      - "5433:5432"
+
+  migrate:
+    environment: *dev-env
+
+  egress-proxy:
+    environment:
+      <<: *dev-env
+      BERRY_OTEL_SERVICE_NAME: berry-egress-proxy
+
+  api:
+    environment:
+      <<: *dev-env
+      BERRY_OTEL_SERVICE_NAME: berry-api
+    ports:
+      - "8000:8000"
+
+  sandbox-init:
+    image: alpine:3.20
+    user: "0:0"
+    command:
+      - sh
+      - -c
+      - chown -R ${BERRY_SANDBOX_UID:-10001}:${BERRY_SANDBOX_GID:-10001} /sandbox
+    volumes:
+      - ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}:/sandbox
+    restart: "no"
+
+  worker:
+    <<: *worker-build
+    command: ["python", "-m", "app.worker"]
+    environment:
+      <<: *dev-env
+      BERRY_OTEL_SERVICE_NAME: berry-worker
+      BERRY_SANDBOX_ROOT: ${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
+      BERRY_SANDBOX_HOST_ROOT: ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}
+      BERRY_SANDBOX_IMAGE: ${BERRY_SANDBOX_IMAGE:-alpine:3.20}
+      BERRY_SANDBOX_UID: ${BERRY_SANDBOX_UID:-10001}
+      BERRY_SANDBOX_GID: ${BERRY_SANDBOX_GID:-10001}
+      BERRY_SANDBOX_DOCKER_MODE: ${BERRY_SANDBOX_DOCKER_MODE:-local_rootful}
+    group_add:
+      - ${BERRY_DOCKER_GID:-0}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}:${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      sandbox-init:
+        condition: service_completed_successfully
+    networks:
+      - berry-internal
+      - berry-egress-net
+      - berry-external
+    restart: unless-stopped
+
+  fake-provider:
+    <<: *worker-build
+    command: ["python", "-m", "scripts.fake_provider", "--host", "0.0.0.0", "--port", "8001"]
+    environment:
+      <<: *dev-env
+      BERRY_OTEL_SERVICE_NAME: berry-fake-provider
+    ports:
+      - "8001:8001"
+    networks:
+      - berry-internal
+    restart: unless-stopped
+
+  fake-git-host:
+    <<: *worker-build
+    command: ["python", "-m", "scripts.fake_git_host", "--host", "0.0.0.0", "--port", "8002"]
+    environment:
+      <<: *dev-env
+      BERRY_OTEL_SERVICE_NAME: berry-fake-git-host
+    ports:
+      - "8002:8002"
+    networks:
+      - berry-internal
+    restart: unless-stopped
+
+  fake-mcp:
+    <<: *worker-build
+    command: ["python", "-m", "scripts.fake_mcp_server", "--host", "0.0.0.0", "--port", "8003"]
+    environment:
+      <<: *dev-env
+      BERRY_OTEL_SERVICE_NAME: berry-fake-mcp
+    ports:
+      - "8003:8003"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8003/health', timeout=3).status == 200 else 1)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - berry-internal
+    restart: unless-stopped
