@@ -13,7 +13,6 @@ import app.worker.handlers  # noqa: F401 - импорт регистрирует
 from app.agent.assignments import replace_chain
 from app.agent.messages import add_message
 from app.agent.models import (
-    MESSAGE_ROLE_USER,
     AgentMessage,
     AgentSession,
     AgentStreamEvent,
@@ -32,10 +31,9 @@ from app.core.db import session_scope
 from app.events.models import Event, WorkspaceActivity
 from app.identity.models import Project, User, Workspace
 from app.office.approvals import decide_approval
-from app.office.contracts import QUESTION_PENDING
+from app.office.contracts import QUESTION_PENDING, STEP_RUNNING
 from app.office.models import Approval, Question, Task, TaskStep
 from app.office.questions import answer_question
-from app.office.runner import start_step
 from app.office.steps import start_human_step
 from app.office.tasks import create_task
 from app.tools.contracts import (
@@ -444,21 +442,31 @@ class Harness:
                 task=task,
                 role_key=role_key,
             )
-            run = await start_step(session, workspace_id=self.workspace_id, step=step)
-            await add_message(
+            agent_session = await create_role_session(
                 session,
-                agent_session=run.agent_session,
-                role=MESSAGE_ROLE_USER,
-                content=content,
-                turn_id=run.turn.id,
+                workspace_id=self.workspace_id,
+                project_id=self.project_id,
+                role_key=role_key,
+                task_id=task.id,
+                step_id=step.id,
             )
-            if run.turn.job_id is None:
+            send_result = await send_message(
+                session,
+                agent_session=agent_session,
+                content=content,
+            )
+            step.session_id = agent_session.id
+            step.turn_id = send_result.turn.id
+            step.status = STEP_RUNNING
+            step.started_at = datetime.now(UTC)
+            await session.flush()
+            if send_result.turn.job_id is None:
                 raise RuntimeError("Ход создан без задачи в очереди")
-            self.job_ids.append(run.turn.job_id)
+            self.job_ids.append(send_result.turn.job_id)
             return EvalTurn(
-                session_id=run.agent_session.id,
-                turn_id=run.turn.id,
-                job_id=run.turn.job_id,
+                session_id=agent_session.id,
+                turn_id=send_result.turn.id,
+                job_id=send_result.turn.job_id,
             )
 
     async def send_turn(self, *, session_id: uuid.UUID, content: str) -> EvalTurn:

@@ -709,3 +709,28 @@ jobs:
           name: install-clean-server-report
           path: backend/verify-install.log
 
+
+  sandbox-docker-modes:
+    name: "Sandbox: проверка профилей compose и rootless/remote Docker"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Проверить синтаксис compose (dev и prod rootless/remote)
+        run: |
+          BERRY_ENVIRONMENT=development BERRY_DATABASE_URL=postgresql+asyncpg://berry:berry@postgres:5432/berry \
+            docker compose -f deploy/compose.yaml config > /dev/null
+          POSTGRES_USER=berry POSTGRES_PASSWORD=strong-secret \
+            BERRY_ENVIRONMENT=production \
+            BERRY_DATABASE_URL=postgresql+asyncpg://berry_app:strong-secret@postgres:5432/berry \
+            BERRY_MASTER_KEY=0000000000000000000000000000000000000000000000000000000000000000 \
+            BERRY_SANDBOX_IMAGE=alpine:3.20 BERRY_SANDBOX_UID=10001 BERRY_SANDBOX_GID=10001 \
+            docker compose -f deploy/compose.base.yaml -f deploy/compose.prod.yaml --profile rootless config > /dev/null
+          POSTGRES_USER=berry POSTGRES_PASSWORD=strong-secret \
+            BERRY_ENVIRONMENT=production \
+            BERRY_DATABASE_URL=postgresql+asyncpg://berry_app:strong-secret@postgres:5432/berry \
+            BERRY_MASTER_KEY=0000000000000000000000000000000000000000000000000000000000000000 \
+            BERRY_SANDBOX_IMAGE=alpine:3.20 BERRY_SANDBOX_UID=10001 BERRY_SANDBOX_GID=10001 \
+            BERRY_SANDBOX_DOCKER_HOST=tcp://sandbox-host:2376 \
+            BERRY_SANDBOX_CERT_DIR=/etc/berry/certs \
+            docker compose -f deploy/compose.base.yaml -f deploy/compose.prod.yaml --profile remote config > /dev/null

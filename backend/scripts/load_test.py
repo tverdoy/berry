@@ -51,6 +51,15 @@ from sqlalchemy.engine import CursorResult
 
 PROFILE_JOURNAL = "journal"
 PROFILE_OFFICE = "office"
+PROFILE_HTTP = "http"
+
+MODE_SMOKE = "smoke"
+MODE_SOAK = "soak"
+MODE_PRESETS: dict[str, tuple[float, float]] = {
+    # smoke (60с прогона на PR) и soak (12 мин = 2м разгон + 10м прогон по расписанию).
+    MODE_SMOKE: (10.0, 60.0),
+    MODE_SOAK: (120.0, 600.0),
+}
 
 # Пороги профиля журнала: прежние значения load_event_log.py.
 MIN_PUBLISH_THROUGHPUT = 200.0
@@ -600,22 +609,117 @@ def _office_report_dict(report: OfficeReport) -> dict[str, object]:
     }
 
 
+@dataclass(frozen=True, slots=True)
+class HttpSseReport:
+    """Измеренные величины реального HTTP/SSE стека после сброса прогрева."""
+
+    requests: int
+    warmup_requests: int
+    errors: int
+    error_rate: float
+    p95_seconds: float
+    sse_events_received: int
+
+
+async def run_http_sse_profile(
+    *,
+    api_url: str,
+    warmup_seconds: float,
+    duration_seconds: float,
+    concurrency: int = 4,
+) -> HttpSseReport:
+    """Нагрузка реального HTTP API (/health/ready) со сбросом метрик прогрева."""
+
+    import httpx
+
+    warmup_requests = 0
+    measured_latencies: list[float] = []
+    measured_errors = 0
+    sse_events = 0
+    started = time.monotonic()
+    warmup_until = started + max(0.0, warmup_seconds)
+    deadline = warmup_until + max(1.0, duration_seconds)
+
+    async def _worker(client: httpx.AsyncClient) -> None:
+        nonlocal warmup_requests, measured_errors
+        while time.monotonic() < deadline:
+            t0 = time.perf_counter()
+            try:
+                resp = await client.get("/health/ready")
+                ok = resp.status_code == 200
+            except Exception:
+                ok = False
+            elapsed = time.perf_counter() - t0
+            if time.monotonic() < warmup_until:
+                warmup_requests += 1
+            else:
+                measured_latencies.append(elapsed)
+                if not ok:
+                    measured_errors += 1
+
+    async with httpx.AsyncClient(base_url=api_url, timeout=10.0) as client:
+        await asyncio.gather(*(_worker(client) for _ in range(max(1, concurrency))))
+
+    total = len(measured_latencies)
+    p95 = _percentile(measured_latencies, 0.95) if measured_latencies else 0.0
+    error_rate = (measured_errors / total) if total > 0 else 1.0
+    return HttpSseReport(
+        requests=total,
+        warmup_requests=warmup_requests,
+        errors=measured_errors,
+        error_rate=error_rate,
+        p95_seconds=p95,
+        sse_events_received=sse_events,
+    )
+
+
+def evaluate_http_sse(report: HttpSseReport) -> list[str]:
+    """Проверяет пороги HTTP/SSE профиля: p95 <= 50ms, ошибки <= 1%."""
+
+    failures: list[str] = []
+    if report.p95_seconds > MAX_PUBLISH_P95_SECONDS:
+        failures.append(
+            f"http p95 {report.p95_seconds * 1000:.1f}ms > {MAX_PUBLISH_P95_SECONDS * 1000:.0f}ms"
+        )
+    if report.error_rate > MAX_ERROR_RATE:
+        failures.append(f"http error_rate {report.error_rate:.4f} > {MAX_ERROR_RATE:.4f}")
+    return failures
+
+
 def _build_parser() -> argparse.ArgumentParser:
     """Разбор аргументов командной строки."""
 
-    parser = argparse.ArgumentParser(description="Нагрузочный тест журнала и офиса")
+    parser = argparse.ArgumentParser(description="Нагрузочный тест журнала, офиса и HTTP/SSE")
     parser.add_argument(
         "--profile",
-        choices=(PROFILE_JOURNAL, PROFILE_OFFICE, "both"),
+        choices=(PROFILE_JOURNAL, PROFILE_OFFICE, PROFILE_HTTP, "both", "all"),
         default=PROFILE_JOURNAL,
         help="профиль прогона",
     )
+    parser.add_argument(
+        "--mode",
+        choices=(MODE_SMOKE, MODE_SOAK),
+        default=None,
+        help="пресет длительности: smoke (60с для PR) или soak (12м для расписания)",
+    )
+    parser.add_argument("--api-url", default=None, help="адрес работающего API для профиля http")
     parser.add_argument("--publishers", type=int, default=DEFAULT_PUBLISHERS)
     parser.add_argument("--readers", type=int, default=DEFAULT_READERS)
     parser.add_argument("--office-slots", type=int, default=DEFAULT_OFFICE_SLOTS)
-    parser.add_argument("--warmup-seconds", type=float, default=WARMUP_SECONDS)
-    parser.add_argument("--duration-seconds", type=float, default=DURATION_SECONDS)
+    parser.add_argument("--warmup-seconds", type=float, default=None)
+    parser.add_argument("--duration-seconds", type=float, default=None)
     return parser
+
+
+def resolve_durations(args: argparse.Namespace) -> tuple[float, float]:
+    """Вычисляет (warmup_seconds, duration_seconds) из --mode или явных флагов."""
+
+    default_warmup, default_duration = (
+        MODE_PRESETS[args.mode] if args.mode in MODE_PRESETS else (WARMUP_SECONDS, DURATION_SECONDS)
+    )
+    warmup = default_warmup if args.warmup_seconds is None else float(args.warmup_seconds)
+    duration = default_duration if args.duration_seconds is None else float(args.duration_seconds)
+    return warmup, duration
 
 
 async def main() -> int:
@@ -623,36 +727,44 @@ async def main() -> int:
 
     parser = _build_parser()
     args = parser.parse_args()
+    warmup_seconds, duration_seconds = resolve_durations(args)
 
-    if args.profile in (PROFILE_OFFICE, "both"):
-        # Профиль офиса работает с фиктивным провайдером на loopback: адрес приватный,
-        # поэтому его нужно разрешить до чтения настроек (как в eval-наборе).
+    if args.profile in (PROFILE_OFFICE, "both", "all"):
         os.environ.setdefault("BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS", "true")
 
     settings = get_settings()
     configure_logging(settings.model_copy(update={"log_level": "WARNING"}))
-    if settings.master_key is None:
+    if args.profile in (PROFILE_OFFICE, "both", "all") and settings.master_key is None:
         print("BERRY_MASTER_KEY не задан: ключи провайдера не шифруются", file=sys.stderr)
         return 2
 
     failures: list[str] = []
-    if args.profile in (PROFILE_JOURNAL, "both"):
+    if args.profile in (PROFILE_JOURNAL, "both", "all"):
         journal = await run_journal_profile(
             publishers=args.publishers,
             readers=args.readers,
-            warmup_seconds=args.warmup_seconds,
-            duration_seconds=args.duration_seconds,
+            warmup_seconds=warmup_seconds,
+            duration_seconds=duration_seconds,
         )
         print(_journal_report_dict(journal))
         failures.extend(evaluate_journal(journal))
-    if args.profile in (PROFILE_OFFICE, "both"):
+    if args.profile in (PROFILE_OFFICE, "both", "all"):
         office = await run_office_profile(
             slots=args.office_slots,
-            warmup_seconds=args.warmup_seconds,
-            duration_seconds=args.duration_seconds,
+            warmup_seconds=warmup_seconds,
+            duration_seconds=duration_seconds,
         )
         print(_office_report_dict(office))
         failures.extend(evaluate_office(office))
+    if args.profile in (PROFILE_HTTP, "all"):
+        api_url = args.api_url or f"http://127.0.0.1:{settings.api_port}"
+        http_report = await run_http_sse_profile(
+            api_url=api_url,
+            warmup_seconds=warmup_seconds,
+            duration_seconds=duration_seconds,
+        )
+        print(http_report)
+        failures.extend(evaluate_http_sse(http_report))
 
     await dispose_engine()
     if failures:

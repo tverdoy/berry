@@ -1,0 +1,98 @@
+name: Nightly Real-LLM Evals & Soak
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  UV_VERSION: "0.5.9"
+
+jobs:
+  real-llm-evals:
+    name: "Nightly: real-LLM evals"
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    if: ${{ secrets.BERRY_EVAL_API_KEY != '' }}
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: berry
+          POSTGRES_PASSWORD: berry
+          POSTGRES_DB: berry_eval
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - run: uv sync --frozen --dev
+      - name: Применить миграции
+        run: uv run alembic upgrade head
+        env:
+          BERRY_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_eval
+      - name: Запустить изолированный real-LLM eval-набор
+        run: |
+          KEY="$(uv run python -c 'import os; print(os.urandom(32).hex())')"
+          echo "::add-mask::$KEY"
+          export BERRY_MASTER_KEY="$KEY"
+          uv run python -m evals.runner --provider real
+        env:
+          BERRY_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_eval
+          BERRY_EVAL_BASE_URL: ${{ secrets.BERRY_EVAL_BASE_URL }}
+          BERRY_EVAL_API_KEY: ${{ secrets.BERRY_EVAL_API_KEY }}
+          BERRY_EVAL_MODEL: ${{ secrets.BERRY_EVAL_MODEL }}
+
+  soak-load-test:
+    name: "Nightly: 12m soak load test"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: berry
+          POSTGRES_PASSWORD: berry
+          POSTGRES_DB: berry_soak
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - run: uv sync --frozen --dev
+      - name: Применить миграции и прогнать 12m soak
+        run: |
+          KEY="$(uv run python -c 'import os; print(os.urandom(32).hex())')"
+          echo "::add-mask::$KEY"
+          export BERRY_MASTER_KEY="$KEY"
+          uv run alembic upgrade head
+          uv run python scripts/load_test.py --profile journal --mode soak
+        env:
+          BERRY_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_soak

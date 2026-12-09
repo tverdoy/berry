@@ -1,0 +1,83 @@
+"""Контрактные тесты на фиктивном провайдере (перенос fake_only eval-кейсов, 10.5).
+
+Каждый из 19 детерминированных `fake_only` сценариев запускается как отдельный
+параметризованный integration-тест pytest против локального `fake_provider` и `fake_mcp`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import socket
+import uuid
+
+import pytest
+import uvicorn
+from app.core.context import Actor, context_scope
+from evals.cases import CONTRACT_CASES, Case
+from evals.harness import EVAL_MCP_TOKEN, Harness, ProviderProfile
+from scripts.fake_mcp_server import create_app as create_mcp_app
+from scripts.fake_provider import DEFAULT_API_KEY, create_app
+
+pytestmark = pytest.mark.asyncio
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+@pytest.mark.parametrize("case", CONTRACT_CASES, ids=[c.name for c in CONTRACT_CASES])
+async def test_fake_provider_contract(case: Case) -> None:
+    """Контрактный прогон сценария против строгого fake_provider."""
+
+    provider_port = _free_port()
+    mcp_port = _free_port()
+    provider_server = uvicorn.Server(
+        uvicorn.Config(
+            create_app(),
+            host="127.0.0.1",
+            port=provider_port,
+            log_level="warning",
+            lifespan="off",
+        )
+    )
+    mcp_server = uvicorn.Server(
+        uvicorn.Config(
+            create_mcp_app(token=EVAL_MCP_TOKEN),
+            host="127.0.0.1",
+            port=mcp_port,
+            log_level="warning",
+            lifespan="off",
+        )
+    )
+    provider_task = asyncio.create_task(provider_server.serve())
+    mcp_task = asyncio.create_task(mcp_server.serve())
+    try:
+        while not (provider_server.started and mcp_server.started):  # noqa: ASYNC110
+            await asyncio.sleep(0.05)
+        profile = ProviderProfile(
+            base_url=f"http://127.0.0.1:{provider_port}/v1",
+            api_key=DEFAULT_API_KEY,
+            provider_type="openai_compatible",
+            model_id="fake-gpt",
+            fallback_model_id=None,
+            fake=True,
+            mcp_url=f"http://127.0.0.1:{mcp_port}/mcp",
+        )
+        harness = Harness(profile)
+        await harness.setup()
+        assert harness.workspace_id is not None
+        try:
+            with context_scope(
+                correlation_id=str(uuid.uuid4()),
+                workspace_id=str(harness.workspace_id),
+                actor=Actor(type="system", id="contract-test"),
+            ):
+                await case.check(harness)
+        finally:
+            await harness.cleanup()
+    finally:
+        provider_server.should_exit = True
+        mcp_server.should_exit = True
+        await asyncio.gather(provider_task, mcp_task, return_exceptions=True)
