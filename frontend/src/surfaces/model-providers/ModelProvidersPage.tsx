@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { errorMessage } from '../../api/client';
 import type {
@@ -78,9 +78,87 @@ export function ModelProvidersPage() {
   const providers = providersResource.data ?? [];
   const providersKey = providers.map((provider) => provider.id).join(',');
 
-  const modelsResource = useResource(
-    () => Promise.all(providers.map((provider) => fetchProviderModels(workspaceId, provider.id))),
-    [workspaceId, providersKey],
+  // Модели провайдеров кешируются по id и догружаются порциями по 2, чтобы
+  // не занимать все HTTP-слоты браузера при большом числе провайдеров.
+  const [modelsByProvider, setModelsByProvider] = useState<Record<string, ProviderModel[]>>({});
+  const loadedIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    loadedIdsRef.current = new Set();
+    setModelsByProvider({});
+  }, [workspaceId]);
+
+  useEffect(() => {
+    if (!canManage) {
+      loadedIdsRef.current = new Set();
+      setModelsByProvider({});
+      return undefined;
+    }
+    const ids = providersKey ? providersKey.split(',') : [];
+    const idSet = new Set(ids);
+    for (const id of loadedIdsRef.current) {
+      if (!idSet.has(id)) {
+        loadedIdsRef.current.delete(id);
+      }
+    }
+    setModelsByProvider((current) => {
+      let changed = false;
+      const next: Record<string, ProviderModel[]> = {};
+      for (const [id, list] of Object.entries(current)) {
+        if (idSet.has(id)) {
+          next[id] = list;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+
+    const missing = ids.filter((id) => !loadedIdsRef.current.has(id));
+    if (missing.length === 0) return undefined;
+
+    let cancelled = false;
+    const loadMissing = async () => {
+      const BATCH_SIZE = 2;
+      for (let index = 0; index < missing.length; index += BATCH_SIZE) {
+        if (cancelled) return;
+        const batch = missing.slice(index, index + BATCH_SIZE);
+        const results = await Promise.all(
+          batch.map(async (providerId) => {
+            try {
+              const items = await fetchProviderModels(workspaceId, providerId);
+              return [providerId, items] as const;
+            } catch {
+              return null;
+            }
+          }),
+        );
+        if (cancelled) return;
+        setModelsByProvider((current) => {
+          const next = { ...current };
+          for (const entry of results) {
+            if (entry) {
+              loadedIdsRef.current.add(entry[0]);
+              next[entry[0]] = entry[1];
+            }
+          }
+          return next;
+        });
+      }
+    };
+    void loadMissing();
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId, canManage, providersKey]);
+
+  const reloadProviderModels = useCallback(
+    async (providerId: string) => {
+      const items = await fetchProviderModels(workspaceId, providerId);
+      loadedIdsRef.current.add(providerId);
+      setModelsByProvider((current) => ({ ...current, [providerId]: items }));
+    },
+    [workspaceId],
   );
   const projectsResource = useResource(
     () => (canManage ? fetchProjects(workspaceId) : Promise.resolve<Project[]>([])),
@@ -116,21 +194,13 @@ export function ModelProvidersPage() {
   const [savingChain, setSavingChain] = useState(false);
   const [savingProjectChain, setSavingProjectChain] = useState(false);
 
-  const modelsByProvider = new Map<string, ProviderModel[]>();
-  (modelsResource.data ?? []).forEach((models, index) => {
-    const provider = providers[index];
-    if (provider) {
-      modelsByProvider.set(provider.id, models);
-    }
-  });
-
   const selectedProvider = providers.find((provider) => provider.id === selectedProviderId) ?? null;
   const selectedProviderModels = selectedProvider
-    ? (modelsByProvider.get(selectedProvider.id) ?? [])
+    ? (modelsByProvider[selectedProvider.id] ?? [])
     : [];
 
   const chainOptions: ChainOption[] = providers.flatMap((provider) =>
-    (modelsByProvider.get(provider.id) ?? []).map((model) => ({
+    (modelsByProvider[provider.id] ?? []).map((model) => ({
       id: model.id,
       label: `${provider.name} / ${model.model_id}`,
       available: model.enabled && provider.enabled,
@@ -141,11 +211,8 @@ export function ModelProvidersPage() {
   const projectAssignment = projectAssignmentResource.data;
   const projects = projectsResource.data ?? [];
   const enabledCount = providers.filter((provider) => provider.enabled).length;
-  const modelsLoaded = modelsResource.data !== null;
-  const totalModels = Array.from(modelsByProvider.values()).reduce(
-    (sum, items) => sum + items.length,
-    0,
-  );
+  const modelsLoaded = providers.every((provider) => provider.id in modelsByProvider);
+  const totalModels = Object.values(modelsByProvider).reduce((sum, items) => sum + items.length, 0);
   const firstLoad =
     canManage &&
     providersResource.loading &&
@@ -155,10 +222,6 @@ export function ModelProvidersPage() {
 
   const reloadProviders = async () => {
     await providersResource.reload();
-  };
-
-  const reloadModels = async () => {
-    await modelsResource.reload();
   };
 
   const handleToggleProvider = async (provider: ModelProvider) => {
@@ -363,7 +426,7 @@ export function ModelProvidersPage() {
           <div className="mp-providers-grid">
             {providers.map((provider) => {
               const check = checkResults[provider.id];
-              const providerModels = modelsByProvider.get(provider.id) ?? [];
+              const providerModels = modelsByProvider[provider.id];
               const isSelected = selectedProviderId === provider.id;
               const cardClass = [
                 'mp-card',
@@ -392,7 +455,7 @@ export function ModelProvidersPage() {
                           </Badge>
                         </div>
                       </div>
-                      {modelsLoaded ? (
+                      {providerModels ? (
                         <span className="bd-mono bd-num mp-muted">
                           {plural(providerModels.length, 'модель', 'модели', 'моделей')}
                         </span>
@@ -515,7 +578,7 @@ export function ModelProvidersPage() {
           provider={selectedProvider}
           models={selectedProviderModels}
           canManage={canManage}
-          onChanged={reloadModels}
+          onChanged={() => reloadProviderModels(selectedProvider.id)}
         />
       ) : null}
 
@@ -530,7 +593,7 @@ export function ModelProvidersPage() {
             ) : null}
 
             <ChainEditor
-              key={`workspace-${(workspaceAssignment?.model_ids ?? []).join(',')}`}
+              key="workspace"
               idPrefix="chain-workspace"
               heading="Цепочка workspace"
               description="Цепочка fallback по умолчанию для всех проектов workspace: от одной до пяти моделей, порядок значим."
@@ -561,21 +624,29 @@ export function ModelProvidersPage() {
                   disabled={projects.length === 0}
                 />
               </div>
-              {selectedProjectId ? (
-                <ChainEditor
-                  key={`project-${selectedProjectId}-${(projectAssignment?.model_ids ?? []).join(',')}`}
-                  idPrefix="chain-project"
-                  heading="Цепочка проекта"
-                  description="Своя цепочка проекта и эффективная цепочка этого проекта."
-                  options={chainOptions}
-                  chain={projectAssignment?.model_ids ?? []}
-                  effective={projectAssignment?.effective_model_ids ?? []}
-                  canManage={canManage}
-                  saving={savingProjectChain}
-                  error={projectChainError}
-                  onSave={handleSaveProjectChain}
-                />
-              ) : null}
+              {selectedProjectId
+                ? (() => {
+                    const activeProjectAssignment =
+                      projectAssignment?.project_id === selectedProjectId
+                        ? projectAssignment
+                        : null;
+                    return (
+                      <ChainEditor
+                        key={`project-${selectedProjectId}`}
+                        idPrefix="chain-project"
+                        heading="Цепочка проекта"
+                        description="Своя цепочка проекта и эффективная цепочка этого проекта."
+                        options={chainOptions}
+                        chain={activeProjectAssignment?.model_ids ?? []}
+                        effective={activeProjectAssignment?.effective_model_ids ?? []}
+                        canManage={canManage}
+                        saving={savingProjectChain}
+                        error={projectChainError}
+                        onSave={handleSaveProjectChain}
+                      />
+                    );
+                  })()
+                : null}
             </div>
           </div>
         </Card>

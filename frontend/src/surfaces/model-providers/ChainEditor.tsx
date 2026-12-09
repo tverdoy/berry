@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Alert, Badge, Button, SelectField } from '../../design/components';
 
@@ -50,6 +50,19 @@ export function ChainEditor({
 }: ChainEditorProps) {
   const [draft, setDraft] = useState<string[]>(chain);
   const [selected, setSelected] = useState('');
+  const dirtyRef = useRef(false);
+  const editVersionRef = useRef(0);
+  const chainKey = chain.join(',');
+  const prevChainKeyRef = useRef(chainKey);
+
+  // При догрузке цепочки с сервера синхронизируем черновик без сброса выбранной опции и фокуса.
+  useEffect(() => {
+    if (chainKey === prevChainKeyRef.current) return;
+    prevChainKeyRef.current = chainKey;
+    if (!dirtyRef.current) {
+      setDraft(chain);
+    }
+  }, [chain, chainKey]);
 
   const labels = new Map(options.map((option) => [option.id, option.label]));
   const available = options.filter((option) => !draft.includes(option.id));
@@ -67,10 +80,14 @@ export function ChainEditor({
     }
     next[index] = other;
     next[target] = current;
+    editVersionRef.current += 1;
+    dirtyRef.current = true;
     setDraft(next);
   };
 
   const remove = (index: number) => {
+    editVersionRef.current += 1;
+    dirtyRef.current = true;
     setDraft(draft.filter((_, position) => position !== index));
   };
 
@@ -78,8 +95,18 @@ export function ChainEditor({
     if (!selected) {
       return;
     }
+    editVersionRef.current += 1;
+    dirtyRef.current = true;
     setDraft([...draft, selected]);
     setSelected('');
+  };
+
+  const handleSave = async () => {
+    const version = editVersionRef.current;
+    await onSave(draft);
+    if (editVersionRef.current === version) {
+      dirtyRef.current = false;
+    }
   };
 
   const chainChanged = draft.join(',') !== chain.join(',');
@@ -183,7 +210,7 @@ export function ChainEditor({
               variant="secondary"
               loading={saving}
               disabled={draft.length === 0 || draft.length > MAX_CHAIN_LENGTH || !chainChanged}
-              onClick={() => void onSave(draft)}
+              onClick={() => void handleSave()}
             >
               Сохранить цепочку
             </Button>

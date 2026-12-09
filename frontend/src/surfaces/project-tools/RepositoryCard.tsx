@@ -154,10 +154,7 @@ export function RepositoryCard({
       ) : null}
 
       {pending ? (
-        <div className="pt-loading" role="status" aria-busy="true">
-          <Skeleton variant="lines" count={2} label="Загрузка настроек репозитория…" />
-          <p className="pt-facts">Загрузка настроек репозитория…</p>
-        </div>
+        <Skeleton variant="lines" count={2} label="Загрузка настроек репозитория…" />
       ) : (
         <>
           {configured && (repository?.provider || repository?.token_mask || repository?.url) ? (
