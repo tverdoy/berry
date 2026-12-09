@@ -201,7 +201,7 @@ async def test_backup_procedure_output_contains_no_secrets(
         )
     )
 
-    code = backup_restore._run_backup(args)
+    code = await backup_restore._run_backup(args)
 
     captured = capsys.readouterr()
     assert code == 0, captured.err

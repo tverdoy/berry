@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from evals.cases import CASES, CONTRACT_CASES, REAL_LLM_CASES
+import os
+
+from app.core.config import get_settings
 from fastapi.testclient import TestClient
 from scripts.fake_provider import (
     DEFAULT_API_KEY,
@@ -109,6 +111,23 @@ def test_load_test_smoke_and_soak_modes_and_thresholds() -> None:
 
 
 def test_contract_cases_and_real_llm_cases_partition_evals() -> None:
-    assert len(CONTRACT_CASES) >= 19
-    assert len(REAL_LLM_CASES) >= 1
-    assert len(CONTRACT_CASES) + len(REAL_LLM_CASES) == len(CASES)
+    keys = (
+        "BERRY_ENVIRONMENT",
+        "BERRY_LOG_LEVEL",
+        "BERRY_OTEL_ENABLED",
+        "BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS",
+    )
+    saved = {k: os.environ.get(k) for k in keys}
+    try:
+        from evals.cases import CASES, CONTRACT_CASES, REAL_LLM_CASES
+
+        assert len(CONTRACT_CASES) >= 19
+        assert len(REAL_LLM_CASES) >= 1
+        assert len(CONTRACT_CASES) + len(REAL_LLM_CASES) == len(CASES)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        get_settings.cache_clear()

@@ -7,16 +7,35 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import socket
 import uuid
 
 import pytest
 import uvicorn
+from app.core.config import get_settings
 from app.core.context import Actor, context_scope
-from evals.cases import CONTRACT_CASES, Case
-from evals.harness import EVAL_MCP_TOKEN, Harness, ProviderProfile
-from scripts.fake_mcp_server import create_app as create_mcp_app
-from scripts.fake_provider import DEFAULT_API_KEY, create_app
+
+_EVAL_ENV_KEYS = (
+    "BERRY_ENVIRONMENT",
+    "BERRY_LOG_LEVEL",
+    "BERRY_OTEL_ENABLED",
+    "BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS",
+)
+_SAVED_ENV = {k: os.environ.get(k) for k in _EVAL_ENV_KEYS}
+try:
+    from evals.cases import CONTRACT_CASES, Case
+    from evals.harness import EVAL_MCP_TOKEN, Harness, ProviderProfile
+finally:
+    for _k, _v in _SAVED_ENV.items():
+        if _v is None:
+            os.environ.pop(_k, None)
+        else:
+            os.environ[_k] = _v
+    get_settings.cache_clear()
+
+from scripts.fake_mcp_server import create_app as create_mcp_app  # noqa: E402
+from scripts.fake_provider import DEFAULT_API_KEY, create_app  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 
@@ -28,8 +47,11 @@ def _free_port() -> int:
 
 
 @pytest.mark.parametrize("case", CONTRACT_CASES, ids=[c.name for c in CONTRACT_CASES])
-async def test_fake_provider_contract(case: Case) -> None:
+async def test_fake_provider_contract(case: Case, monkeypatch: pytest.MonkeyPatch) -> None:
     """Контрактный прогон сценария против строгого fake_provider."""
+
+    monkeypatch.setenv("BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS", "true")
+    get_settings.cache_clear()
 
     provider_port = _free_port()
     mcp_port = _free_port()
