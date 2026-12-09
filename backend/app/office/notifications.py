@@ -163,6 +163,7 @@ async def create_notifications(
             payload={
                 "entity_id": str(notification.id),
                 "workspace_id": str(workspace_id),
+                "project_id": str(project_id),
                 "user_id": str(user_id),
                 "kind": kind,
                 "task_id": str(task_id) if task_id is not None else None,
@@ -172,6 +173,8 @@ async def create_notifications(
             },
             idempotency_key=f"notification:{notification.id}:created",
             workspace_id=workspace_id,
+            project_id=project_id,
+            task_id=task_id,
             actor=actor,
         )
         created.append(notification)

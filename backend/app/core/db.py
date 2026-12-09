@@ -100,6 +100,9 @@ async def get_db_session() -> AsyncIterator[AsyncSession]:
 
 async def dispose_engine() -> None:
     global _engine, _session_factory
+    from app.events.fanout import stop_all_fanouts
+
+    await stop_all_fanouts()
     if _engine is not None:
         await _engine.dispose()
     _engine = None

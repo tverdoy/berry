@@ -31,6 +31,7 @@ from app.api.deps import get_actor
 from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
 from app.core.errors import ValidationError
+from app.events.reader import get_head_cursor
 from app.identity.policy import Action, ActorContext, authorize
 from app.identity.workspaces import visible_project_ids
 from app.observability.metrics import record_surface_queue_item
@@ -86,11 +87,12 @@ class QueueCountsItem(BaseModel):
 
 
 class WorkspaceQueuesResponse(BaseModel):
-    """Очереди workspace: списки и счётчики одним ответом (D7)."""
+    """Очереди workspace: списки, счётчики и `head_cursor` одним ответом (D7, D10)."""
 
     questions: list[QueueQuestionItem]
     approvals: list[QueueApprovalItem]
     counts: QueueCountsItem
+    head_cursor: str
 
 
 def _question_item(question: Question) -> QueueQuestionItem:
@@ -216,6 +218,7 @@ async def workspace_queues_endpoint(
         record_surface_queue_item(kind="question", result="shown")
     for _ in queues.approvals:
         record_surface_queue_item(kind="approval", result="shown")
+    head = await get_head_cursor(session)
     return WorkspaceQueuesResponse(
         questions=[_question_item(question) for question in queues.questions],
         approvals=[_approval_item(entry) for entry in queues.approvals],
@@ -224,4 +227,5 @@ async def workspace_queues_endpoint(
             approvals=queues.counts.approvals,
             approvals_by_kind=queues.counts.approvals_by_kind,
         ),
+        head_cursor=head.format(),
     )

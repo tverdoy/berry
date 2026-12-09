@@ -54,6 +54,7 @@ async def _actor_from_token(session: AsyncSession, raw_token: str) -> ActorConte
         user_id=user.id,
         username=user.username,
         token_scopes=frozenset(token.scopes),
+        token_id=token.id,
         is_superadmin=user.is_superadmin,
     )
 

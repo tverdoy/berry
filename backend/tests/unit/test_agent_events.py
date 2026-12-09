@@ -10,10 +10,11 @@ from app.agent.events import RUNTIME_DEFINITIONS
 from app.events.registry import EventValidationError, registered_types, validate_event
 
 
-def test_every_runtime_type_is_registered_with_default_retention() -> None:
+def test_every_runtime_type_is_registered_with_expected_retention() -> None:
     for definition in RUNTIME_DEFINITIONS:
         assert definition.type in registered_types()
-        assert definition.retention_class == "default"
+        expected = "metrics" if definition.type == "agent.usage_recorded" else "default"
+        assert definition.retention_class == expected, definition.type
         assert definition.workspace_scope == "required"
 
 

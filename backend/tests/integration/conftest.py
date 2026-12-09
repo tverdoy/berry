@@ -22,6 +22,16 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 
 # Настройки БД устанавливаются ДО импорта app.* и до первого вызова get_settings().
 os.environ["BERRY_DATABASE_URL"] = TEST_DATABASE_URL
+# Локальные интеграционные live_server тесты не должны маршрутизироваться через прокси хоста.
+for _proxy_var in (
+    "ALL_PROXY",
+    "all_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+):
+    os.environ.pop(_proxy_var, None)
 
 import app.agent  # noqa: E402 - регистрация типов событий agent runtime и провайдеров
 import app.identity  # noqa: E402
@@ -57,7 +67,8 @@ def _admin_database_url() -> str:
 
 
 TRUNCATE_TABLES = (
-    "events, projection_checkpoints, projection_snapshots, workspace_activity, jobs, "
+    "events, event_idempotency, projection_checkpoints, projection_snapshots, "
+    "workspace_activity, jobs, "
     "users, workspaces, memberships, projects, project_members, sessions, invites, "
     "personal_access_tokens, login_attempts, model_assignment_targets, model_assignments, "
     "provider_models, model_providers, agent_usage, agent_stream_events, agent_messages, "

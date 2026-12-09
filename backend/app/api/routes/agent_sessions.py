@@ -12,7 +12,7 @@ import json
 import time
 import uuid
 from collections.abc import AsyncIterator
-from datetime import datetime
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
@@ -56,6 +56,8 @@ from app.core.db import get_db_session, get_session_factory, session_scope
 from app.core.errors import NotFoundError
 from app.core.logging import get_logger
 from app.core.redaction import redact
+from app.events.cursor import parse_ascii_int
+from app.identity.models import PersonalAccessToken, Session, User
 from app.identity.policy import Action, ActorContext, authorize
 from app.office.approvals import list_session_approvals
 from app.office.models import Approval
@@ -621,12 +623,36 @@ async def cancel_turn_endpoint(
 
 
 def _stream_cursor(request: Request, after_seq: int | None) -> int:
-    """Курсор потока: заголовок `Last-Event-ID` приоритетнее параметра `after_seq`."""
+    """Курсор потока сессии: `Last-Event-ID` принимает строго ASCII-цифры `[0-9]+`."""
 
     header = request.headers.get("last-event-id")
-    if header and header.isdigit():
-        return int(header)
+    if header:
+        parsed = parse_ascii_int(header)
+        if parsed is not None:
+            return parsed
     return after_seq or 0
+
+
+async def _session_stream_auth_valid(session: AsyncSession, actor: ActorContext) -> bool:
+    """Проверяет, что субъект и его сессия/токен не отозваны во время открытого SSE."""
+
+    now = datetime.now(UTC)
+    user = await session.get(User, actor.user_id)
+    if user is None or not user.is_active:
+        return False
+    if actor.session_id is not None:
+        sess = await session.get(Session, actor.session_id)
+        if sess is None or sess.revoked_at is not None or sess.expires_at <= now:
+            return False
+    if actor.token_id is not None:
+        token = await session.get(PersonalAccessToken, actor.token_id)
+        if (
+            token is None
+            or token.revoked_at is not None
+            or (token.expires_at is not None and token.expires_at <= now)
+        ):
+            return False
+    return True
 
 
 @router.get("/{session_id}/stream")
@@ -669,16 +695,24 @@ async def stream_session_events(
     async def generator() -> AsyncIterator[str]:
         position = cursor
         last_sent = time.monotonic()
+        last_auth_check = time.monotonic()
         while not await request.is_disconnected():
+            check_auth = time.monotonic() - last_auth_check >= 30.0
             async with factory() as stream_session:
+                if check_auth:
+                    last_auth_check = time.monotonic()
+                    if not await _session_stream_auth_valid(stream_session, actor):
+                        return
+                current = await stream_session.get(AgentSession, session_id)
+                if current is None:
+                    return
                 events = await read_events(
                     stream_session,
                     session_id=session_id,
                     after_seq=position,
                     limit=STREAM_BATCH_SIZE,
                 )
-                current = await stream_session.get(AgentSession, session_id)
-                expired = current is not None and await cursor_expired(
+                expired = await cursor_expired(
                     stream_session, agent_session=current, cursor=position
                 )
                 active = await find_active_turn(stream_session, session_id=session_id) is not None

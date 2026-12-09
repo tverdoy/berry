@@ -36,6 +36,7 @@ from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
 from app.core.errors import ConflictError, NotFoundError, ValidationError
 from app.core.redaction import redact
+from app.events.reader import get_head_cursor
 from app.identity.models import Membership, Project
 from app.identity.policy import Action, ActorContext, authorize
 from app.identity.roles import Role
@@ -94,6 +95,7 @@ class ApprovalListResponse(BaseModel):
     """Очередь подтверждений участника."""
 
     approvals: list[ApprovalQueueItem]
+    head_cursor: str = "0:0"
 
 
 class EntityStatus(BaseModel):
@@ -287,8 +289,10 @@ async def list_approvals_endpoint(
         stmt = stmt.where(Approval.kind == kind)
     result = await session.execute(stmt.order_by(Approval.requested_at).limit(limit))
     rows = result.all()
+    head = await get_head_cursor(session)
     return ApprovalListResponse(
-        approvals=[_queue_item(approval, project_id=project) for approval, project in rows]
+        approvals=[_queue_item(approval, project_id=project) for approval, project in rows],
+        head_cursor=head.format(),
     )
 
 

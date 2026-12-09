@@ -1,8 +1,4 @@
-"""Проекции (read-модели): применение событий, пересборка и снапшоты.
-
-Проекция строится из журнала и может быть пересобрана. Пока журнал целостен, пересборка
-идёт с начала журнала; после применения политики удержания — от последнего снапшота.
-"""
+"""Проекции (read-модели): `(txid, seq)`, `FOR UPDATE SKIP LOCKED` и `REPEATABLE READ` (v2, D10)."""
 
 from __future__ import annotations
 
@@ -11,11 +7,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 
 from app.core.logging import get_logger
+from app.events.cursor import ZERO_CURSOR, EventCursor
 from app.events.models import (
     GLOBAL_WORKSPACE_KEY,
     Event,
@@ -23,7 +20,7 @@ from app.events.models import (
     ProjectionSnapshot,
     WorkspaceActivity,
 )
-from app.events.reader import read_journal
+from app.events.reader import get_head_cursor, read_journal
 
 log = get_logger(__name__)
 
@@ -69,16 +66,41 @@ def registered_projections() -> list[Projection]:
     return [_PROJECTIONS[name] for name in sorted(_PROJECTIONS)]
 
 
-async def get_checkpoint(session: AsyncSession, name: str) -> int:
-    checkpoint = await session.get(ProjectionCheckpoint, name)
-    return 0 if checkpoint is None else checkpoint.last_seq
+async def _ensure_checkpoint_row(session: AsyncSession, name: str) -> None:
+    stmt = (
+        pg_insert(ProjectionCheckpoint)
+        .values(name=name, last_txid=0, last_seq=0)
+        .on_conflict_do_nothing(index_elements=[ProjectionCheckpoint.name])
+    )
+    await session.execute(stmt)
 
 
-async def set_checkpoint(session: AsyncSession, name: str, seq: int) -> None:
+async def get_checkpoint_cursor(session: AsyncSession, name: str) -> EventCursor:
+    """Композитная контрольная точка проекции `(last_txid, last_seq)`."""
+
     checkpoint = await session.get(ProjectionCheckpoint, name)
     if checkpoint is None:
-        session.add(ProjectionCheckpoint(name=name, last_seq=seq))
+        return ZERO_CURSOR
+    return EventCursor(txid=int(checkpoint.last_txid), seq=int(checkpoint.last_seq))
+
+
+async def get_checkpoint(session: AsyncSession, name: str) -> int:
+    """Последний применённый `seq` проекции (для обратной совместимости)."""
+
+    cursor = await get_checkpoint_cursor(session, name)
+    return cursor.seq
+
+
+async def set_checkpoint(
+    session: AsyncSession, name: str, seq: int, *, txid: int = 0
+) -> None:
+    """Устанавливает контрольную точку проекции `(txid, seq)`."""
+
+    checkpoint = await session.get(ProjectionCheckpoint, name)
+    if checkpoint is None:
+        session.add(ProjectionCheckpoint(name=name, last_txid=txid, last_seq=seq))
     else:
+        checkpoint.last_txid = txid
         checkpoint.last_seq = seq
     await session.flush()
 
@@ -96,22 +118,30 @@ class Freshness:
     head_seq: int
     lag_events: int
     eventual: bool
+    last_txid: int = 0
+    head_txid: int = 0
 
 
 async def projection_freshness(session: AsyncSession, projection: Projection) -> Freshness:
-    """Сравнивает контрольную точку проекции с головой журнала.
+    """Сравнивает композитный курсор проекции `(last_txid, last_seq)` с головой журнала."""
 
-    Отставшая проекция должна читаться с явной пометкой eventual: иначе устаревшее
-    состояние выдаётся за актуальное.
-    """
-
-    last_seq = await get_checkpoint(session, projection.name)
-    head_seq = int((await session.execute(select(func.max(Event.seq)))).scalar() or 0)
-    lag = max(0, head_seq - last_seq)
+    cursor = await get_checkpoint_cursor(session, projection.name)
+    head = await get_head_cursor(session)
+    lag = int(
+        (
+            await session.execute(
+                select(func.count())
+                .select_from(Event)
+                .where(tuple_(Event.txid, Event.seq) > (cursor.txid, cursor.seq))
+            )
+        ).scalar_one()
+    )
     return Freshness(
         projection=projection.name,
-        last_seq=last_seq,
-        head_seq=head_seq,
+        last_txid=cursor.txid,
+        last_seq=cursor.seq,
+        head_txid=head.txid,
+        head_seq=head.seq,
         lag_events=lag,
         eventual=lag > 0,
     )
@@ -120,21 +150,41 @@ async def projection_freshness(session: AsyncSession, projection: Projection) ->
 async def apply_pending(
     session: AsyncSession, projection: Projection, *, batch_size: int = BATCH_SIZE
 ) -> int:
-    """Применяет события после контрольной точки. Возвращает число применённых событий."""
+    """Применяет события после `(last_txid, last_seq)` под эксклюзивным локом чекпоинта.
 
-    last_seq = await get_checkpoint(session, projection.name)
-    events = await read_journal(session, after_seq=last_seq, limit=batch_size)
+    `SELECT ... FOR UPDATE SKIP LOCKED` гарантирует, что две параллельные реплики воркера
+    никогда не применят один и тот же батч дважды и не заблокируют друг друга.
+    """
+
+    await _ensure_checkpoint_row(session, projection.name)
+    checkpoint = (
+        await session.execute(
+            select(ProjectionCheckpoint)
+            .where(ProjectionCheckpoint.name == projection.name)
+            .with_for_update(skip_locked=True)
+        )
+    ).scalar_one_or_none()
+    if checkpoint is None:
+        return 0
+
+    cursor = EventCursor(txid=int(checkpoint.last_txid), seq=int(checkpoint.last_seq))
+    events = await read_journal(
+        session, after_cursor=cursor, limit=batch_size, only_below_xmin=True
+    )
     for event in events:
         await projection.apply(session, event)
     if events:
-        await set_checkpoint(session, projection.name, events[-1].seq)
+        last = events[-1]
+        checkpoint.last_txid = int(last.txid)
+        checkpoint.last_seq = int(last.seq)
+        await session.flush()
     return len(events)
 
 
 async def catch_up(
     session: AsyncSession, projection: Projection, *, batch_size: int = BATCH_SIZE
 ) -> int:
-    """Догоняет журнал до конца."""
+    """Догоняет журнал до текущего безопасного водяного знака `xmin`."""
 
     total = 0
     while True:
@@ -144,19 +194,79 @@ async def catch_up(
             return total
 
 
-async def snapshot_projection(session: AsyncSession, projection: Projection) -> int:
-    """Сохраняет снапшот проекции на её контрольной точке. Возвращает `base_seq`."""
+def _extract_engine(session: AsyncSession) -> AsyncEngine | None:
+    bind = session.bind
+    if isinstance(bind, AsyncEngine):
+        return bind
+    if isinstance(bind, AsyncConnection):
+        return bind.engine
+    return None
 
-    base_seq = await get_checkpoint(session, projection.name)
-    state = await projection.snapshot(session)
+
+async def snapshot_projection_cursor(
+    session: AsyncSession, projection: Projection
+) -> EventCursor:
+    """Снимает `REPEATABLE READ` снапшот проекции и возвращает `(base_txid, base_seq)`.
+
+    Если сессия не содержит незакоммиченных локальных изменений и не находится в savepoint,
+    снимок состояния и чекпоинта читается в отдельной read-only `REPEATABLE READ` транзакции
+    без блокировки писателей. Иначе снимок берётся под `FOR UPDATE` чекпоинта.
+    """
+
+    engine = _extract_engine(session)
+    use_repeatable_read = (
+        engine is not None
+        and not session.in_nested_transaction()
+        and not session.new
+        and not session.dirty
+        and not session.deleted
+    )
+
+    if use_repeatable_read and engine is not None:
+        async with engine.connect() as rr_conn:
+            rr_conn = await rr_conn.execution_options(isolation_level="REPEATABLE READ")
+            async with rr_conn.begin():
+                rr_session = AsyncSession(bind=rr_conn, expire_on_commit=False, autoflush=False)
+                try:
+                    base_cursor = await get_checkpoint_cursor(rr_session, projection.name)
+                    state = await projection.snapshot(rr_session)
+                finally:
+                    await rr_session.close()
+    else:
+        await _ensure_checkpoint_row(session, projection.name)
+        checkpoint = (
+            await session.execute(
+                select(ProjectionCheckpoint)
+                .where(ProjectionCheckpoint.name == projection.name)
+                .with_for_update()
+            )
+        ).scalar_one()
+        base_cursor = EventCursor(txid=int(checkpoint.last_txid), seq=int(checkpoint.last_seq))
+        state = await projection.snapshot(session)
+
     snapshot = await session.get(ProjectionSnapshot, projection.name)
     if snapshot is None:
-        session.add(ProjectionSnapshot(name=projection.name, base_seq=base_seq, state=state))
+        session.add(
+            ProjectionSnapshot(
+                name=projection.name,
+                base_txid=base_cursor.txid,
+                base_seq=base_cursor.seq,
+                state=state,
+            )
+        )
     else:
-        snapshot.base_seq = base_seq
+        snapshot.base_txid = base_cursor.txid
+        snapshot.base_seq = base_cursor.seq
         snapshot.state = state
     await session.flush()
-    return base_seq
+    return base_cursor
+
+
+async def snapshot_projection(session: AsyncSession, projection: Projection) -> int:
+    """Сохраняет согласованный снапшот проекции на её контрольной точке. Возвращает `base_seq`."""
+
+    cursor = await snapshot_projection_cursor(session, projection)
+    return cursor.seq
 
 
 async def rebuild(
@@ -166,26 +276,38 @@ async def rebuild(
     use_snapshot: bool = True,
     batch_size: int = BATCH_SIZE,
 ) -> int:
-    """Пересобирает проекцию.
+    """Пересобирает проекцию под эксклюзивной блокировкой чекпоинта.
 
-    С `use_snapshot=True` пересборка начинается от снапшота, если он есть (это нужно после
-    политики удержания); без снапшота — с начала журнала. `use_snapshot=False` всегда
-    пересобирает с начала журнала.
+    С `use_snapshot=True` пересборка начинается от `(base_txid, base_seq)` снапшота;
+    с `use_snapshot=False` — строго с начала журнала `(0, 0)`.
     """
+
+    await _ensure_checkpoint_row(session, projection.name)
+    checkpoint = (
+        await session.execute(
+            select(ProjectionCheckpoint)
+            .where(ProjectionCheckpoint.name == projection.name)
+            .with_for_update()
+        )
+    ).scalar_one()
 
     snapshot = await get_snapshot(session, projection.name) if use_snapshot else None
     await projection.reset(session)
     if snapshot is not None:
         await projection.restore(session, snapshot.state)
-        base_seq = snapshot.base_seq
+        base_cursor = EventCursor(txid=int(snapshot.base_txid), seq=int(snapshot.base_seq))
     else:
-        base_seq = 0
-    await set_checkpoint(session, projection.name, base_seq)
+        base_cursor = ZERO_CURSOR
+    checkpoint.last_txid = base_cursor.txid
+    checkpoint.last_seq = base_cursor.seq
+    await session.flush()
+
     total = await catch_up(session, projection, batch_size=batch_size)
     log.info(
         "projection.rebuilt",
         projection=projection.name,
-        base_seq=base_seq,
+        base_txid=base_cursor.txid,
+        base_seq=base_cursor.seq,
         applied=total,
         from_snapshot=snapshot is not None,
     )
@@ -193,7 +315,7 @@ async def rebuild(
 
 
 class WorkspaceActivityProjection(Projection):
-    """Счётчики событий по workspace и типу: минимальная read-модель для UI и метрик."""
+    """Счётчики событий по workspace и типу: read-модель с SQL-фильтрацией по workspace."""
 
     name = "workspace_activity"
 
@@ -241,18 +363,14 @@ class WorkspaceActivityProjection(Projection):
             )
         await session.flush()
 
-    async def read_state(self, session: AsyncSession) -> list[dict[str, Any]]:
-        rows = (
-            (
-                await session.execute(
-                    select(WorkspaceActivity).order_by(
-                        WorkspaceActivity.workspace_key, WorkspaceActivity.event_type
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
+    async def read_state(
+        self, session: AsyncSession, *, workspace_key: str | None = None
+    ) -> list[dict[str, Any]]:
+        stmt = select(WorkspaceActivity)
+        if workspace_key is not None:
+            stmt = stmt.where(WorkspaceActivity.workspace_key == workspace_key)
+        stmt = stmt.order_by(WorkspaceActivity.workspace_key, WorkspaceActivity.event_type)
+        rows = (await session.execute(stmt)).scalars().all()
         return [
             {
                 "workspace_key": row.workspace_key,

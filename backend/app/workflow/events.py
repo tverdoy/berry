@@ -20,6 +20,7 @@ RUN_FINISHED = "workflow.run_finished"
 RUN_CANCELLED = "workflow.run_cancelled"
 ATTEMPT_STARTED = "workflow.attempt_started"
 ATTEMPT_FINISHED = "workflow.attempt_finished"
+NODE_FINISHED = "workflow.node_finished"
 BUDGET_CHANGED = "workflow.budget_changed"
 BUDGET_EXHAUSTED = "workflow.budget_exhausted"
 LIMITS_REACHED = "workflow.limits_reached"
@@ -152,6 +153,27 @@ class AttemptFinishedPayload(WorkflowPayload):
     payload_size: int = Field(default=0, ge=0)
 
 
+class NodeFinishedPayload(WorkflowPayload):
+    """Каноническое событие завершения узла единого DAG-движка v2 (D1, D10)."""
+
+    entity_type: str = "node_execution"
+    entity_id: str
+    workspace_id: str
+    project_id: str
+    task_id: str
+    run_id: str
+    node_key: str
+    node_type: str
+    profile_key: str | None = None
+    visit_seq: int = Field(default=1, ge=1)
+    retry_seq: int = Field(default=0, ge=0)
+    status: str
+    outcome: str | None = None
+    error_code: str | None = None
+    duration_ms: int | None = Field(default=None, ge=0)
+    payload_size: int = Field(default=0, ge=0)
+
+
 class BudgetChangedPayload(WorkflowPayload):
     entity_type: str = "workflow_run"
     entity_id: str
@@ -220,11 +242,13 @@ DEFINITIONS: tuple[EventDefinition, ...] = (
     EventDefinition(
         type=RUN_FINISHED,
         payload_model=RunFinishedPayload,
+        retention_class="metrics",
         description="Завершение прогона",
     ),
     EventDefinition(
         type=RUN_CANCELLED,
         payload_model=RunCancelledPayload,
+        retention_class="metrics",
         description="Отмена прогона",
     ),
     EventDefinition(
@@ -235,7 +259,14 @@ DEFINITIONS: tuple[EventDefinition, ...] = (
     EventDefinition(
         type=ATTEMPT_FINISHED,
         payload_model=AttemptFinishedPayload,
+        retention_class="metrics",
         description="Завершение попытки ноды",
+    ),
+    EventDefinition(
+        type=NODE_FINISHED,
+        payload_model=NodeFinishedPayload,
+        retention_class="metrics",
+        description="Завершение исполнения узла DAG",
     ),
     EventDefinition(
         type=BUDGET_CHANGED,

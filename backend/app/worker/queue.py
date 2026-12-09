@@ -45,6 +45,7 @@ AGENT_QUEUE = "agent"
 # Периодические задачи: тип -> интервал в секундах.
 PERIODIC_JOBS: dict[str, int] = {
     "projection.catch_up": 5,
+    "events.ensure_partitions": 86400,
     "event_log.apply_retention": 3600,
     "agent.cleanup_stream": 3600,
     "sandbox.cleanup": 3600,

@@ -120,11 +120,24 @@ def test_office_definitions_match_design() -> None:
     assert {definition.type for definition in DEFINITIONS} == set(OFFICE_TYPES)
 
 
-def test_approval_types_are_audit_and_the_rest_are_default() -> None:
-    """Решения людей — аудит, остальные типы офиса — класс default (D11)."""
+QUESTION_TYPES = (
+    QUESTION_ASKED,
+    QUESTION_ANSWERED,
+    QUESTION_EXPIRED,
+    QUESTION_CANCELLED,
+)
+
+
+def test_approval_types_are_audit_and_question_types_are_metrics() -> None:
+    """Подтверждения — audit (365д), вопросы — metrics (365д), остальное — default (D10)."""
 
     for definition in DEFINITIONS:
-        expected = "audit" if definition.type in APPROVAL_TYPES else "default"
+        if definition.type in APPROVAL_TYPES:
+            expected = "audit"
+        elif definition.type in QUESTION_TYPES:
+            expected = "metrics"
+        else:
+            expected = "default"
         assert definition.retention_class == expected, definition.type
 
 

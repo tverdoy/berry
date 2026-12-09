@@ -16,6 +16,7 @@ from app.coo.analysis import ANALYSIS_JOB, analyze_projects
 from app.coo.projection import coo_metrics_projection
 from app.core.config import get_settings
 from app.core.logging import get_logger
+from app.events.partitions import ENSURE_PARTITIONS_JOB, ensure_event_partitions
 from app.events.projections import (
     catch_up,
     rebuild,
@@ -84,14 +85,22 @@ async def projection_rebuild_handler(session: AsyncSession, job: Job) -> None:
 
 
 async def retention_handler(session: AsyncSession, _: Job) -> None:
-    """Применяет политику удержания event log."""
+    """Применяет политику удержания event log через DETACH PARTITION CONCURRENTLY."""
 
     result = await apply_retention(session)
     log.info(
         "event_log.retention_job",
         deleted=result.deleted,
+        detached_partitions=len(result.detached_partitions),
         protected_by_projections=result.protected_by_projections,
     )
+
+
+async def ensure_partitions_handler(session: AsyncSession, _: Job) -> None:
+    """Заблаговременно создаёт будущие месячные партиции журнала событий."""
+
+    created = await ensure_event_partitions(session, months_back=0, months_ahead=3)
+    log.info("event_log.ensure_partitions_job", created_count=len(created))
 
 
 async def run_turn_handler(session: AsyncSession, job: Job) -> None:
@@ -278,6 +287,7 @@ register_handler(CLEANUP_STREAM_JOB, cleanup_stream_handler)
 register_handler("projection.catch_up", projection_catch_up_handler)
 register_handler("projection.rebuild", projection_rebuild_handler)
 register_handler("event_log.apply_retention", retention_handler)
+register_handler(ENSURE_PARTITIONS_JOB, ensure_partitions_handler)
 register_handler("sandbox.cleanup", sandbox_cleanup_handler)
 register_handler("sandbox.daemon_check", sandbox_daemon_check_handler)
 register_handler("worker.migration_check", migration_check_handler)

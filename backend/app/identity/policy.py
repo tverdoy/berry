@@ -215,6 +215,7 @@ class ActorContext:
     session_id: uuid.UUID | None = None
     csrf_token: str | None = None
     token_scopes: frozenset[str] | None = None
+    token_id: uuid.UUID | None = None
     is_superadmin: bool = False
 
     @property

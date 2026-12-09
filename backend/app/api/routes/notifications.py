@@ -23,6 +23,7 @@ from app.api.deps import get_actor, require_csrf
 from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
 from app.core.errors import NotFoundError
+from app.events.reader import get_head_cursor
 from app.identity.models import Membership
 from app.identity.policy import Action, ActorContext, authorize
 from app.office.models import Notification
@@ -59,12 +60,14 @@ class NotificationListResponse(BaseModel):
     """Список своих уведомлений от новых к старым."""
 
     notifications: list[NotificationItem]
+    head_cursor: str
 
 
 class UnreadCountResponse(BaseModel):
     """Счётчик непрочитанных уведомлений для шапки (D10)."""
 
     unread_count: int
+    head_cursor: str
 
 
 class ReadAllResponse(BaseModel):
@@ -150,7 +153,11 @@ async def list_notifications_endpoint(
         key=lambda notification: (notification.created_at, notification.id), reverse=True
     )
     page = notifications[offset : offset + limit]
-    return NotificationListResponse(notifications=[_item(notification) for notification in page])
+    head = await get_head_cursor(session)
+    return NotificationListResponse(
+        notifications=[_item(notification) for notification in page],
+        head_cursor=head.format(),
+    )
 
 
 @router.get("/unread-count", response_model=UnreadCountResponse)
@@ -166,7 +173,8 @@ async def unread_count_endpoint(
         unread_count += await count_unread_notifications(
             session, user_id=actor.user_id, workspace_id=workspace_id
         )
-    return UnreadCountResponse(unread_count=unread_count)
+    head = await get_head_cursor(session)
+    return UnreadCountResponse(unread_count=unread_count, head_cursor=head.format())
 
 
 @router.post("/{notification_id}/read", response_model=NotificationItem)

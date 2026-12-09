@@ -5,8 +5,8 @@ Payload — только идентификаторы, виды, статусы,
 попадают: модели payload запрещают лишние поля, поэтому публикация с текстом отклоняется
 целиком (D16).
 
-Классы удержания: `imp.decided` и `imp.converted` — `audit`, `coo.analysis_finished` —
-`metrics`, остальные — `default` (D10, D16).
+Классы удержания: `imp.decided` и `imp.converted` — `audit`, `coo.*` —
+`metrics`, `imp.created` — `default` (D10, D16).
 """
 
 from __future__ import annotations
@@ -114,6 +114,7 @@ DEFINITIONS: tuple[EventDefinition, ...] = (
     EventDefinition(
         type=COO_ANALYSIS_STARTED,
         payload_model=AnalysisStartedPayload,
+        retention_class="metrics",
         description="Запуск анализа проекта",
     ),
     EventDefinition(
@@ -125,6 +126,7 @@ DEFINITIONS: tuple[EventDefinition, ...] = (
     EventDefinition(
         type=COO_FINDING_DETECTED,
         payload_model=FindingDetectedPayload,
+        retention_class="metrics",
         description="Находка правила детекции",
     ),
     EventDefinition(

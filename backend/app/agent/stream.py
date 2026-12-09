@@ -499,7 +499,8 @@ async def cursor_expired(
     if cursor <= 0 or cursor >= agent_session.last_stream_seq:
         return False
     oldest = await oldest_seq(session, session_id=agent_session.id)
-    return oldest is None or cursor < oldest
+    # Если cursor == oldest - 1, следующее событие (oldest) всё ещё доступно: потери нет.
+    return oldest is None or cursor < oldest - 1
 
 
 async def purge_expired(

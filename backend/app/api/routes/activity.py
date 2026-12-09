@@ -14,6 +14,7 @@ from app.api.deps import get_actor
 from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
 from app.events.projections import projection_freshness, workspace_activity_projection
+from app.events.reader import get_head_cursor
 from app.identity.policy import Action, ActorContext, authorize
 
 router = APIRouter(
@@ -34,6 +35,7 @@ class ActivityResponse(BaseModel):
     projection: str
     consistency: Literal["current", "eventual"]
     lag_events: int
+    head_cursor: str
     items: list[ActivityItem]
 
 
@@ -43,7 +45,7 @@ async def workspace_activity(
     actor: ActorContext = Depends(get_actor),
     session: AsyncSession = Depends(get_db_session),
 ) -> ActivityResponse:
-    """Счётчики событий workspace из проекции.
+    """Счётчики событий workspace из проекции с SQL-фильтрацией по workspace_id.
 
     Проекция может отставать от журнала: ответ помечается `consistency: eventual` и
     содержит `lag_events`, чтобы устаревшее состояние не выдавалось за актуальное.
@@ -51,12 +53,13 @@ async def workspace_activity(
 
     await authorize(session, actor, Action.EVENTS_READ, workspace_id=workspace_id)
     freshness = await projection_freshness(session, workspace_activity_projection)
-    rows = await workspace_activity_projection.read_state(session)
-    key = str(workspace_id)
+    head = await get_head_cursor(session)
+    rows = await workspace_activity_projection.read_state(session, workspace_key=str(workspace_id))
     return ActivityResponse(
         projection=freshness.projection,
         consistency="eventual" if freshness.eventual else "current",
         lag_events=freshness.lag_events,
+        head_cursor=head.format(),
         items=[
             ActivityItem(
                 event_type=str(row["event_type"]),
@@ -65,6 +68,5 @@ async def workspace_activity(
                 last_occurred_at=datetime.fromisoformat(str(row["last_occurred_at"])),
             )
             for row in rows
-            if row["workspace_key"] == key
         ],
     )

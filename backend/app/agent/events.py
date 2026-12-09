@@ -287,6 +287,7 @@ RUNTIME_DEFINITIONS: tuple[EventDefinition, ...] = (
     EventDefinition(
         type=AGENT_USAGE_RECORDED,
         payload_model=AgentUsageRecordedPayload,
+        retention_class="metrics",
         description="Учёт токенов и стоимости вызова модели",
     ),
 )

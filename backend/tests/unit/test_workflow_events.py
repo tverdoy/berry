@@ -25,6 +25,7 @@ from app.workflow.events import (
     BUDGET_EXHAUSTED,
     DEFINITIONS,
     LIMITS_REACHED,
+    NODE_FINISHED,
     PLAN_CREATED,
     RUN_CANCELLED,
     RUN_FINISHED,
@@ -45,13 +46,15 @@ WORKFLOW_TYPES = (
     RUN_CANCELLED,
     ATTEMPT_STARTED,
     ATTEMPT_FINISHED,
+    NODE_FINISHED,
     BUDGET_CHANGED,
     BUDGET_EXHAUSTED,
     LIMITS_REACHED,
 )
 
-# Решения человека по плану и бюджету — аудит, остальные типы движка — класс default (D14).
+# Решения человека — audit (365д), метрики прогона и узлов — metrics (365д), остальное — default.
 AUDIT_TYPES = (VERSION_APPROVED, VERSION_REJECTED, BUDGET_CHANGED)
+METRICS_TYPES = (RUN_FINISHED, RUN_CANCELLED, ATTEMPT_FINISHED, NODE_FINISHED)
 
 
 def _ids() -> dict[str, str]:
@@ -117,7 +120,12 @@ def test_workflow_definitions_match_design() -> None:
 
 def test_decisions_and_budget_change_are_audit() -> None:
     for definition in DEFINITIONS:
-        expected = "audit" if definition.type in AUDIT_TYPES else "default"
+        if definition.type in AUDIT_TYPES:
+            expected = "audit"
+        elif definition.type in METRICS_TYPES:
+            expected = "metrics"
+        else:
+            expected = "default"
         assert definition.retention_class == expected, definition.type
 
 

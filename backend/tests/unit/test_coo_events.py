@@ -73,9 +73,9 @@ def test_definitions_cover_designed_types_and_retention_classes() -> None:
 
     classes = {definition.type: definition.retention_class for definition in DEFINITIONS}
     assert classes == {
-        COO_ANALYSIS_STARTED: "default",
+        COO_ANALYSIS_STARTED: "metrics",
         COO_ANALYSIS_FINISHED: "metrics",
-        COO_FINDING_DETECTED: "default",
+        COO_FINDING_DETECTED: "metrics",
         IMP_CREATED: "default",
         IMP_DECIDED: "audit",
         IMP_CONVERTED: "audit",

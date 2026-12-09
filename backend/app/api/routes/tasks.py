@@ -22,7 +22,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,6 +30,7 @@ from app.api.deps import get_actor, require_csrf
 from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
 from app.core.errors import NotFoundError
+from app.events.reader import get_head_cursor
 from app.identity.models import Project
 from app.identity.policy import Action, ActorContext, authorize
 from app.office.models import Approval, Artifact, Question, Task, TaskComment, TaskStep
@@ -193,7 +194,7 @@ class TimelineEntryResponse(BaseModel):
 
 
 class TaskCardResponse(BaseModel):
-    """Карточка задачи: задача и её таймлайн."""
+    """Карточка задачи: задача, таймлайн и `head_cursor` журнала."""
 
     task: TaskResponse
     steps: list[StepResponse]
@@ -203,6 +204,7 @@ class TaskCardResponse(BaseModel):
     artifacts: list[ArtifactResponse]
     comments: list[CommentResponse]
     timeline: list[TimelineEntryResponse]
+    head_cursor: str = "0:0"
 
 
 async def _workspace_of_project(session: AsyncSession, *, project_id: uuid.UUID) -> uuid.UUID:
@@ -363,7 +365,7 @@ def _comment_response(comment: TaskComment) -> CommentResponse:
     )
 
 
-def _card_response(card: TaskCard) -> TaskCardResponse:
+def _card_response(card: TaskCard, *, head_cursor: str = "0:0") -> TaskCardResponse:
     """Карточка задачи с таймлайном в ответе API."""
 
     return TaskCardResponse(
@@ -378,12 +380,14 @@ def _card_response(card: TaskCard) -> TaskCardResponse:
             TimelineEntryResponse(kind=entry.kind, id=entry.id, created_at=entry.created_at)
             for entry in card.timeline
         ],
+        head_cursor=head_cursor,
     )
 
 
 @router.get("/projects/{project_id}/tasks", response_model=list[TaskSummaryResponse])
 async def list_project_tasks_endpoint(
     project_id: uuid.UUID,
+    response: Response,
     actor: ActorContext = Depends(get_actor),
     session: AsyncSession = Depends(get_db_session),
 ) -> list[TaskSummaryResponse]:
@@ -393,7 +397,9 @@ async def list_project_tasks_endpoint(
     await authorize(
         session, actor, Action.TASK_READ, workspace_id=workspace_id, project_id=project_id
     )
+    head = await get_head_cursor(session)
     summaries = await list_project_tasks(session, workspace_id=workspace_id, project_id=project_id)
+    response.headers["X-Berry-Head-Cursor"] = head.format()
     return [_summary_response(summary) for summary in summaries]
 
 
@@ -438,8 +444,9 @@ async def get_task_endpoint(
         workspace_id=task.workspace_id,
         project_id=task.project_id,
     )
+    head = await get_head_cursor(session)
     card = await get_task_card(session, workspace_id=task.workspace_id, task_id=task_id)
-    return _card_response(card)
+    return _card_response(card, head_cursor=head.format())
 
 
 @router.post("/tasks/{task_id}/comments", status_code=201, response_model=CommentResponse)

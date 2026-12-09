@@ -250,6 +250,7 @@ class NotificationCreatedPayload(OfficePayload):
     entity_type: str = "notification"
     entity_id: str
     workspace_id: str
+    project_id: str | None = None
     user_id: str
     kind: str
     task_id: str | None = None
@@ -308,21 +309,25 @@ DEFINITIONS: tuple[EventDefinition, ...] = (
     EventDefinition(
         type=QUESTION_ASKED,
         payload_model=QuestionAskedPayload,
+        retention_class="metrics",
         description="Вопрос роли человеку",
     ),
     EventDefinition(
         type=QUESTION_ANSWERED,
         payload_model=QuestionAnsweredPayload,
+        retention_class="metrics",
         description="Ответ человека на вопрос роли",
     ),
     EventDefinition(
         type=QUESTION_EXPIRED,
         payload_model=QuestionClosedPayload,
+        retention_class="metrics",
         description="Истечение срока ожидания ответа",
     ),
     EventDefinition(
         type=QUESTION_CANCELLED,
         payload_model=QuestionClosedPayload,
+        retention_class="metrics",
         description="Отмена вопроса",
     ),
     EventDefinition(
