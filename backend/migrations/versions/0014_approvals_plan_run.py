@@ -37,7 +37,14 @@ def upgrade() -> None:
         ["id"],
         ondelete="CASCADE",
     )
-    op.create_index(op.f("ix_approvals_run_id"), "approvals", ["run_id"], unique=False)
+    with op.get_context().autocommit_block():
+        op.create_index(
+            op.f("ix_approvals_run_id"),
+            "approvals",
+            ["run_id"],
+            unique=False,
+            postgresql_concurrently=True,
+        )
     # Подтверждение версии плана может создать человек: сессии и хода у него нет.
     op.alter_column(
         "approvals", "session_id", existing_type=postgresql.UUID(as_uuid=True), nullable=True

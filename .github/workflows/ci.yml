@@ -11,6 +11,9 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -24,6 +27,7 @@ jobs:
   backend-checks:
     name: "Backend: линт и типы"
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: backend
@@ -42,11 +46,25 @@ jobs:
       - name: ruff format
         run: uv run ruff format --check .
       - name: mypy
-        run: uv run mypy app tests
+        run: uv run mypy app tests scripts
+
+  openspec-checks:
+    name: "OpenSpec: строгая валидация спецификаций"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Установить Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: openspec validate --strict
+        run: npx --yes @fission-ai/openspec validate --all --strict
 
   backend-tests:
     name: "Backend: unit и integration тесты"
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: backend
@@ -103,12 +121,15 @@ jobs:
           BERRY_SANDBOX_IMAGE: alpine:3.20
       - name: Eval-набор на фиктивном провайдере
         run: |
-          export BERRY_MASTER_KEY="$(uv run python -c 'import os; print(os.urandom(32).hex())')"
+          KEY="$(uv run python -c 'import os; print(os.urandom(32).hex())')"
+          echo "::add-mask::$KEY"
+          export BERRY_MASTER_KEY="$KEY"
           uv run python -m evals.runner --provider fake
 
   frontend-checks:
     name: "Frontend: линт, типы, сборка"
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: frontend
@@ -132,12 +153,15 @@ jobs:
         run: pnpm format
       - name: TypeScript
         run: pnpm typecheck
+      - name: Проверки дизайн-системы и поверхностей
+        run: pnpm check
       - name: Сборка
         run: pnpm build
 
   e2e:
     name: "E2E: сквозной сценарий"
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16-alpine
@@ -188,7 +212,10 @@ jobs:
         run: uv run alembic upgrade head
         working-directory: backend
       - name: Сгенерировать мастер-ключ
-        run: echo "BERRY_MASTER_KEY=$(uv run python -c 'import os; print(os.urandom(32).hex())')" >> "$GITHUB_ENV"
+        run: |
+          KEY="$(uv run python -c 'import os; print(os.urandom(32).hex())')"
+          echo "::add-mask::$KEY"
+          echo "BERRY_MASTER_KEY=$KEY" >> "$GITHUB_ENV"
         working-directory: backend
       - name: Запустить API
         run: nohup uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 > /tmp/api.log 2>&1 &
@@ -281,6 +308,7 @@ jobs:
   e2e-scenario:
     name: "E2E: полный сценарий офиса"
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       BERRY_ENVIRONMENT: test
       BERRY_LOG_LEVEL: WARNING
@@ -322,7 +350,10 @@ jobs:
         run: pnpm exec playwright install --with-deps chromium
         working-directory: frontend
       - name: Сгенерировать мастер-ключ
-        run: echo "BERRY_MASTER_KEY=$(python3 -c 'import os; print(os.urandom(32).hex())')" >> "$GITHUB_ENV"
+        run: |
+          KEY="$(python3 -c 'import os; print(os.urandom(32).hex())')"
+          echo "::add-mask::$KEY"
+          echo "BERRY_MASTER_KEY=$KEY" >> "$GITHUB_ENV"
       - name: Группа сокета Docker
         # Воркер запускает контейнеры песочницы: группа сокета задаёт доступ (D5).
         run: echo "BERRY_DOCKER_GID=$(stat -c %g /var/run/docker.sock)" >> "$GITHUB_ENV"
@@ -344,6 +375,7 @@ jobs:
   upgrade-path:
     name: "Upgrade: путь с предыдущего релиза"
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16-alpine
@@ -464,6 +496,7 @@ jobs:
   load-test:
     name: "Load: нагрузочный тест"
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16-alpine
@@ -501,7 +534,10 @@ jobs:
         run: uv run alembic upgrade head
         working-directory: backend
       - name: Сгенерировать мастер-ключ
-        run: echo "BERRY_MASTER_KEY=$(uv run python -c 'import os; print(os.urandom(32).hex())')" >> "$GITHUB_ENV"
+        run: |
+          KEY="$(uv run python -c 'import os; print(os.urandom(32).hex())')"
+          echo "::add-mask::$KEY"
+          echo "BERRY_MASTER_KEY=$KEY" >> "$GITHUB_ENV"
         working-directory: backend
       - name: Нагрузочный тест
         run: |
@@ -518,6 +554,7 @@ jobs:
   backup-restore:
     name: "Backup: бэкап и проверенное восстановление"
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:16-alpine
@@ -553,7 +590,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y postgresql-client-16 || sudo apt-get install -y postgresql-client
       - name: Сгенерировать мастер-ключ
-        run: echo "BERRY_MASTER_KEY=$(uv run python -c 'import os; print(os.urandom(32).hex())')" >> "$GITHUB_ENV"
+        run: |
+          KEY="$(uv run python -c 'import os; print(os.urandom(32).hex())')"
+          echo "::add-mask::$KEY"
+          echo "BERRY_MASTER_KEY=$KEY" >> "$GITHUB_ENV"
         working-directory: backend
       - name: Применить миграции
         run: uv run alembic upgrade head
@@ -605,6 +645,7 @@ jobs:
   install-clean-server:
     name: "Install: установка на чистом сервере"
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Установить uv
@@ -618,14 +659,17 @@ jobs:
         working-directory: backend
       - name: Подготовить окружение установки
         run: |
-          echo "BERRY_MASTER_KEY=$(cd backend && uv run python -c 'import os; print(os.urandom(32).hex())')" > .env
+          KEY="$(cd backend && uv run python -c 'import os; print(os.urandom(32).hex())')"
+          echo "::add-mask::$KEY"
+          umask 077
+          printf 'BERRY_MASTER_KEY=%s\n' "$KEY" > .env
           cat >> .env <<'ENV'
           BERRY_ENVIRONMENT=development
           BERRY_LOG_FORMAT=json
           BERRY_LOG_LEVEL=INFO
           BERRY_DATABASE_URL=postgresql+asyncpg://berry:berry@localhost:5433/berry
           ENV
-          cat .env
+          echo "Файл .env создан (значения секретов скрыты)"
       - name: Поднять стек compose
         run: make up
       - name: Состояние сервисов

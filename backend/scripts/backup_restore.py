@@ -172,10 +172,10 @@ def resolve_tools(
         )
     dump = pg_dump or shutil.which("pg_dump")
     restore = pg_restore or shutil.which("pg_restore")
-    missing = [
-        name for name, value in (("pg_dump", dump), ("pg_restore", restore)) if value is None
-    ]
-    if missing:
+    if dump is None or restore is None:
+        missing = [
+            name for name, value in (("pg_dump", dump), ("pg_restore", restore)) if value is None
+        ]
         raise BackupError(
             "утилиты Postgres не найдены в PATH: "
             + ", ".join(missing)

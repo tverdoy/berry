@@ -40,6 +40,20 @@ async def test_repository_without_token_is_rejected() -> None:
     assert response.json()["message"] == "Bad credentials"
 
 
+async def test_repository_without_token_logs_authorized_false() -> None:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app()),
+        base_url="http://fake-git",
+    ) as client:
+        response = await client.get("/repos/berry/tools")
+        log = await client.get("/_fake/requests")
+
+    assert response.status_code == 401
+    entries = log.json()["requests"]
+    assert entries[-1]["path"] == "/repos/berry/tools"
+    assert entries[-1]["authorized"] is False
+
+
 async def test_wrong_token_is_rejected() -> None:
     async with _client(api_token="expected-token") as client:
         response = await client.get("/repos/berry/tools")

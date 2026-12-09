@@ -206,7 +206,7 @@ def create_app(*, api_token: str | None = None) -> FastAPI:
         log.add(
             "GET",
             f"/repos/{owner}/{repo}",
-            authorized=authorized is not None,
+            authorized=authorization is not None,
             api_version=x_github_api_version,
         )
         if not authorized(authorization):

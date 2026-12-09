@@ -154,14 +154,118 @@ def test_expand_migration_passes(tmp_path: Path) -> None:
         tmp_path,
         "9007_expand",
         '    op.add_column("tasks", sa.Column("summary", sa.Text(), nullable=True))\n'
-        '    op.create_index("ix_tasks_summary", "tasks", ["summary"])',
-        "Добавляет столбец и индекс",
+        "    op.create_index(\n"
+        '        "ix_tasks_summary", "tasks", ["summary"], postgresql_concurrently=True\n'
+        "    )",
+        "Добавляет столбец и неблокирующий индекс",
     )
 
     violations, warnings = check_migrations(tmp_path, baseline="0011_approvals")
 
     assert not violations
     assert not warnings
+
+
+def test_alter_column_new_column_name_is_reported(tmp_path: Path) -> None:
+    _write_migration(
+        tmp_path,
+        "9010_rename_col",
+        '    op.alter_column("tasks", "title", new_column_name="subject")',
+        "Переименовывает столбец через реальный API Alembic",
+    )
+
+    violations, _ = check_migrations(tmp_path, baseline="0011_approvals")
+
+    assert violations
+    assert "переименование объекта" in violations[0]
+
+
+def test_alter_column_nullable_false_is_reported(tmp_path: Path) -> None:
+    _write_migration(
+        tmp_path,
+        "9011_not_null",
+        '    op.alter_column("tasks", "description", existing_type=sa.Text(), nullable=False)',
+        "Ужесточает NOT NULL",
+    )
+
+    violations, _ = check_migrations(tmp_path, baseline="0011_approvals")
+
+    assert violations
+    assert "NOT NULL" in violations[0]
+
+
+def test_add_column_not_null_without_default_is_reported(tmp_path: Path) -> None:
+    _write_migration(
+        tmp_path,
+        "9012_add_not_null",
+        '    op.add_column("tasks", sa.Column("priority", sa.Integer(), nullable=False))',
+        "Добавляет NOT NULL без server_default",
+    )
+
+    violations, _ = check_migrations(tmp_path, baseline="0011_approvals")
+
+    assert violations
+    assert "NOT NULL" in violations[0]
+
+
+def test_add_column_not_null_with_server_default_passes(tmp_path: Path) -> None:
+    _write_migration(
+        tmp_path,
+        "9013_add_default",
+        "    op.add_column(\n"
+        '        "tasks", sa.Column("priority", sa.Integer(), nullable=False, server_default="0")\n'
+        "    )",
+        "Добавляет NOT NULL с server_default",
+    )
+
+    violations, _ = check_migrations(tmp_path, baseline="0011_approvals")
+
+    assert not violations
+
+
+def test_batch_alter_table_is_reported(tmp_path: Path) -> None:
+    _write_migration(
+        tmp_path,
+        "9014_batch",
+        '    with op.batch_alter_table("tasks") as batch:\n'
+        '        batch.add_column(sa.Column("x", sa.Text(), nullable=True))',
+        "Использует batch_alter_table",
+    )
+
+    violations, _ = check_migrations(tmp_path, baseline="0011_approvals")
+
+    assert violations
+    assert "batch_alter_table" in violations[0]
+
+
+def test_direct_text_raw_sql_and_blocking_index_are_reported(tmp_path: Path) -> None:
+    _write_migration(
+        tmp_path,
+        "9015_raw_and_idx",
+        '    op.execute(text("ALTER TABLE tasks ALTER COLUMN title SET NOT NULL"))\n'
+        '    op.create_index("ix_tasks_title", "tasks", ["title"])',
+        "Сырой text() и блокирующий индекс",
+    )
+
+    violations, _ = check_migrations(tmp_path, baseline="0011_approvals")
+
+    assert len(violations) == 2
+    assert any("NOT NULL" in v for v in violations)
+    assert any("CONCURRENTLY" in v for v in violations)
+
+
+def test_index_on_newly_created_table_passes(tmp_path: Path) -> None:
+    _write_migration(
+        tmp_path,
+        "9016_new_table",
+        '    op.create_table("new_items", sa.Column("id", sa.UUID(), primary_key=True))\n'
+        '    op.create_index("ix_new_items_id", "new_items", ["id"])',
+        "Новая таблица с индексом",
+    )
+
+    violations, _ = check_migrations(tmp_path, baseline="0011_approvals")
+
+    assert not violations
 
 
 def test_deprecation_note_allows_destructive_operation(tmp_path: Path) -> None:
