@@ -606,7 +606,10 @@ async def test_sandbox_of_session_returns_last_run(
     assert body["status"] == "stopped"
     assert body["image"] == "alpine:3.20"
     assert body["container_name"] == "berry-sandbox-1"
-    assert body["workspace_path"] == "/var/lib/berry/sandbox/workspace"
+    assert "workspace_path" not in body
+    assert body["docker_mode"] == "unknown"
+    assert body["network_mode"] == "none"
+    assert body["mount_mode"] == "volume"
     assert body["branch"] == "agent/abcdef12/34567890"
     assert body["turn_id"] == str(turn_id)
 

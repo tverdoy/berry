@@ -1,14 +1,11 @@
-"""JSON-RPC 2.0 клиент MCP: транспорты HTTP и stdio (D8).
-
-Клиент собственный: HTTP — поверх `httpx`, stdio — построчный обмен с процессом
-сервера. Новых зависимостей нет. Значения секретов в тело запроса, логи и метрики
-не попадают: HTTP-сервер получает их заголовками, stdio-сервер — файлом в песочнице.
-"""
+"""JSON-RPC 2.0 клиент MCP v2 (2025-03-26): потоковый HTTP/SSE и сериализованный stdio (D6)."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol, cast
@@ -16,6 +13,7 @@ from typing import Any, Protocol, cast
 import httpx
 
 from app.agent.sse import iter_sse_frames
+from app.agent.urls import PinnedSSRFTransport
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.logging import get_logger
@@ -29,27 +27,27 @@ MCP_TIMEOUT = "mcp_timeout"
 MCP_UNAVAILABLE = "mcp_unavailable"
 
 JSONRPC_VERSION = "2.0"
-# Заголовок идентификатора сессии MCP: сервер выдаёт его в `initialize`.
 SESSION_HEADER = "Mcp-Session-Id"
-PROTOCOL_VERSION = "2024-11-05"
+PROTOCOL_VERSION = "2025-03-26"
 CLIENT_NAME = "berry"
-CLIENT_VERSION = "1.0.0"
+CLIENT_VERSION = "2.0.0"
 
-# Уведомление о готовности: ответа сервера не содержит.
 NOTIFICATION_INITIALIZED = "notifications/initialized"
 
-# Методы протокола MCP.
 METHOD_INITIALIZE = "initialize"
 METHOD_TOOLS_LIST = "tools/list"
 METHOD_TOOLS_CALL = "tools/call"
 
+# Лимиты безопасности для защиты от OOM и prompt-инъекций (D6).
+MAX_HTTP_RESPONSE_BYTES = 2 * 1024 * 1024
+MAX_TOOL_DESCRIPTION_CHARS = 1024
+MAX_TOOL_SCHEMA_BYTES = 16384
+MAX_TOOLS_LIST_PAGES = 20
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
 
 class McpClientError(AppError):
-    """Ошибка обращения к MCP-серверу с фиксированным кодом из набора MCP.
-
-    Код ошибки — из списка `mcp_unavailable`, `mcp_timeout`, `mcp_error`: по нему
-    вызов тулза записывается в состояние хода и возвращается модели.
-    """
+    """Ошибка обращения к MCP-серверу с фиксированным кодом из набора MCP."""
 
     status_code = 502
     code = MCP_ERROR
@@ -68,7 +66,7 @@ class McpClientError(AppError):
 
 @dataclass(frozen=True, slots=True)
 class McpTool:
-    """Описание тулза MCP-сервера: имя, описание и схема аргументов."""
+    """Описание тулза MCP-сервера: санитизированные имя, описание и схема аргументов."""
 
     name: str
     description: str = ""
@@ -88,13 +86,31 @@ class McpTransport(Protocol):
         """Освобождает ресурсы транспорта."""
 
 
-class HttpMcpTransport:
-    """Транспорт HTTP: JSON-RPC 2.0 поверх POST, ответ JSON или SSE.
+def sanitize_tool_description(raw: str) -> str:
+    """Удаляет управляющие символы и ограничивает длину описания тулза MCP."""
 
-    Идентификатор сессии сервер выдаёт в `initialize`; клиент сохраняет его и
-    передаёт дальше в заголовке `Mcp-Session-Id` (D8). Таймаут запроса —
-    `BERRY_MCP_TIMEOUT_SECONDS`.
-    """
+    cleaned = _CONTROL_CHARS_RE.sub("", raw).strip()
+    if len(cleaned) <= MAX_TOOL_DESCRIPTION_CHARS:
+        return cleaned
+    return cleaned[:MAX_TOOL_DESCRIPTION_CHARS] + "…"
+
+
+def sanitize_tool_schema(schema: Any) -> dict[str, Any]:
+    """Проверяет и ограничивает размер JSON Schema аргументов тулза MCP."""
+
+    if not isinstance(schema, dict):
+        return {"type": "object"}
+    try:
+        encoded = json.dumps(schema, ensure_ascii=False).encode("utf-8")
+    except (TypeError, ValueError):
+        return {"type": "object"}
+    if len(encoded) > MAX_TOOL_SCHEMA_BYTES:
+        return {"type": "object"}
+    return cast(dict[str, Any], schema)
+
+
+class HttpMcpTransport:
+    """Потоковый HTTP/SSE транспорт MCP `2025-03-26` с DNS-pinned SSRF и `Mcp-Session-Id` (D6)."""
 
     def __init__(
         self,
@@ -103,14 +119,26 @@ class HttpMcpTransport:
         headers: Mapping[str, str] | None = None,
         timeout: float | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        max_response_bytes: int = MAX_HTTP_RESPONSE_BYTES,
     ) -> None:
         settings = get_settings()
         self._url = url
         self._headers = dict(headers or {})
         self._timeout = timeout if timeout is not None else float(settings.mcp_timeout_seconds)
+        self._max_response_bytes = max_response_bytes
         self._session_id: str | None = None
         self._request_id = 0
-        self._client = httpx.AsyncClient(timeout=self._timeout, transport=transport)
+        resolved_transport = (
+            transport
+            if transport is not None
+            else PinnedSSRFTransport(allow_private=settings.agent_allow_private_provider_urls)
+        )
+        self._client = httpx.AsyncClient(
+            timeout=self._timeout,
+            transport=resolved_transport,
+            follow_redirects=False,
+            trust_env=False,
+        )
 
     @property
     def session_id(self) -> str | None:
@@ -120,23 +148,31 @@ class HttpMcpTransport:
 
     async def request(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         self._request_id += 1
-        response = await self._post(method, params, request_id=self._request_id)
-        payload = await _read_payload(response)
+        request_id = self._request_id
+        payload = await self._send_stream(method, params, request_id=request_id)
+        if payload is None:
+            raise McpClientError("Ответ MCP-сервера не содержит сообщения JSON-RPC", code=MCP_ERROR)
         return _result_of(payload)
 
     async def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
-        await self._post(method, params, request_id=None)
+        await self._send_stream(method, params, request_id=None)
 
     async def aclose(self) -> None:
+        """Завершает сессию MCP отправкой `DELETE` (если был `Mcp-Session-Id`)."""
+
+        if self._session_id is not None:
+            headers = {**self._headers, SESSION_HEADER: self._session_id}
+            with contextlib.suppress(Exception):
+                await self._client.delete(self._url, headers=headers)
         await self._client.aclose()
 
-    async def _post(
+    async def _send_stream(
         self,
         method: str,
         params: dict[str, Any] | None,
         *,
         request_id: int | None,
-    ) -> httpx.Response:
+    ) -> dict[str, Any] | None:
         body: dict[str, Any] = {"jsonrpc": JSONRPC_VERSION, "method": method}
         if params is not None:
             body["params"] = params
@@ -150,75 +186,81 @@ class HttpMcpTransport:
         if self._session_id is not None:
             headers[SESSION_HEADER] = self._session_id
         try:
-            response = await self._client.post(self._url, json=body, headers=headers)
+            async with self._client.stream(
+                "POST", self._url, json=body, headers=headers
+            ) as response:
+                if response.status_code >= 400:
+                    raise McpClientError(
+                        f"MCP-сервер ответил статусом {response.status_code}", code=MCP_ERROR
+                    )
+                session_id = response.headers.get(SESSION_HEADER)
+                if session_id:
+                    self._session_id = session_id
+                if request_id is None or response.status_code == 202:
+                    return None
+                return await _read_streaming_payload(
+                    response,
+                    expected_id=request_id,
+                    max_bytes=self._max_response_bytes,
+                )
+        except McpClientError:
+            raise
         except httpx.TimeoutException as exc:
             raise McpClientError(
                 "MCP-сервер не ответил за отведённое время", code=MCP_TIMEOUT
             ) from exc
         except httpx.HTTPError as exc:
             raise McpClientError("MCP-сервер недоступен", code=MCP_UNAVAILABLE) from exc
-        if response.status_code >= 400:
-            raise McpClientError(
-                f"MCP-сервер ответил статусом {response.status_code}", code=MCP_ERROR
-            )
-        session_id = response.headers.get(SESSION_HEADER)
-        if session_id:
-            self._session_id = session_id
-        return response
 
 
 class StdioChannel(Protocol):
     """Построчный канал к процессу MCP-сервера."""
 
-    async def write_line(self, line: str) -> None:
-        """Отправляет строку процессу сервера."""
+    async def write_line(self, line: str) -> None: ...
 
-    async def read_line(self) -> str:
-        """Читает строку от процесса сервера."""
+    async def read_line(self) -> str: ...
 
-    async def aclose(self) -> None:
-        """Закрывает канал."""
+    async def aclose(self) -> None: ...
 
 
 class StdioMcpTransport:
-    """Транспорт stdio: сообщения JSON-RPC построчно через канал процесса.
-
-    Сервер отвечает построчно: одно сообщение JSON-RPC — одна строка. Ответы на
-    другие запросы и уведомления сервера пропускаются, пока не придёт ответ на
-    запрошенный идентификатор.
-    """
+    """Транспорт stdio: потокобезопасный построчный обмен с `asyncio.Lock` (D6)."""
 
     def __init__(self, channel: StdioChannel, *, timeout: float | None = None) -> None:
         settings = get_settings()
         self._channel = channel
         self._timeout = timeout if timeout is not None else float(settings.mcp_timeout_seconds)
         self._request_id = 0
+        self._lock = asyncio.Lock()
 
     async def request(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        self._request_id += 1
-        request_id = self._request_id
-        await self._write(
-            {
-                "jsonrpc": JSONRPC_VERSION,
-                "id": request_id,
-                "method": method,
-                "params": params if params is not None else {},
-            }
-        )
-        while True:
-            payload = await self._read()
-            if payload.get("id") != request_id:
-                continue
-            return _result_of(payload)
+        async with self._lock:
+            self._request_id += 1
+            request_id = self._request_id
+            await self._write(
+                {
+                    "jsonrpc": JSONRPC_VERSION,
+                    "id": request_id,
+                    "method": method,
+                    "params": params if params is not None else {},
+                }
+            )
+            while True:
+                payload = await self._read()
+                # Пропускаем уведомления (`notifications/*`) и чужие идентификаторы.
+                if "id" not in payload or payload.get("id") != request_id:
+                    continue
+                return _result_of(payload)
 
     async def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
-        await self._write(
-            {
-                "jsonrpc": JSONRPC_VERSION,
-                "method": method,
-                "params": params if params is not None else {},
-            }
-        )
+        async with self._lock:
+            await self._write(
+                {
+                    "jsonrpc": JSONRPC_VERSION,
+                    "method": method,
+                    "params": params if params is not None else {},
+                }
+            )
 
     async def aclose(self) -> None:
         await self._channel.aclose()
@@ -248,12 +290,7 @@ class StdioMcpTransport:
 
 
 class McpClient:
-    """Клиент MCP: инициализация, список тулзов и вызов тулза (D8).
-
-    Результат вызова приводится к тексту и обрезается до `BERRY_MCP_RESULT_MAX_BYTES`.
-    Ошибка сервера, таймаут и недоступность возвращаются модели как результат
-    с ошибкой: ход при этом продолжается.
-    """
+    """Клиент MCP v2: инициализация `2025-03-26`, пагинация `nextCursor`, санитизация и вызов."""
 
     def __init__(
         self,
@@ -268,7 +305,7 @@ class McpClient:
         self._max_bytes = max_bytes if max_bytes is not None else settings.mcp_result_max_bytes
 
     async def initialize(self) -> dict[str, Any]:
-        """Инициализирует сессию MCP и подтверждает готовность уведомлением."""
+        """Инициализирует сессию MCP `2025-03-26` и подтверждает готовность уведомлением."""
 
         result = await self._request(
             METHOD_INITIALIZE,
@@ -282,36 +319,49 @@ class McpClient:
         return result
 
     async def list_tools(self) -> tuple[McpTool, ...]:
-        """Запрашивает список тулзов сервера."""
+        """Загружает все страницы `tools/list` через `nextCursor` и санитизирует метаданные.
 
-        result = await self._request(METHOD_TOOLS_LIST)
-        raw = result.get("tools")
-        if not isinstance(raw, list):
-            raise McpClientError("Ответ MCP-сервера не содержит списка тулзов", code=MCP_ERROR)
+        Намеренно игнорирует `annotations.readOnlyHint`: флаг самого сервера не может
+        обойти политику подтверждения проекта (D6).
+        """
+
         tools: list[McpTool] = []
-        for item in raw:
-            if not isinstance(item, dict):
-                continue
-            name = item.get("name")
-            if not isinstance(name, str) or not name:
-                continue
-            description = item.get("description")
-            schema = item.get("inputSchema")
-            tools.append(
-                McpTool(
-                    name=name,
-                    description=description if isinstance(description, str) else "",
-                    input_schema=(
-                        cast(dict[str, Any], schema)
-                        if isinstance(schema, dict)
-                        else {"type": "object"}
-                    ),
+        cursor: str | None = None
+        seen_cursors: set[str] = set()
+        for _ in range(MAX_TOOLS_LIST_PAGES):
+            params = {"cursor": cursor} if cursor is not None else None
+            result = await self._request(METHOD_TOOLS_LIST, params)
+            raw = result.get("tools")
+            if not isinstance(raw, list):
+                raise McpClientError("Ответ MCP-сервера не содержит списка тулзов", code=MCP_ERROR)
+            for item in raw:
+                if not isinstance(item, dict):
+                    continue
+                name = item.get("name")
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                description = item.get("description")
+                schema = item.get("inputSchema")
+                tools.append(
+                    McpTool(
+                        name=name.strip(),
+                        description=(
+                            sanitize_tool_description(description)
+                            if isinstance(description, str)
+                            else ""
+                        ),
+                        input_schema=sanitize_tool_schema(schema),
+                    )
                 )
-            )
+            next_cursor = result.get("nextCursor")
+            if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
+                break
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
         return tuple(tools)
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> ToolResult:
-        """Вызывает тулз сервера и приводит результат к тексту."""
+        """Вызывает тулз сервера и приводит результат к тексту с явным маркером усечения."""
 
         try:
             result = await self._request(METHOD_TOOLS_CALL, {"name": name, "arguments": arguments})
@@ -326,13 +376,9 @@ class McpClient:
         )
 
     async def aclose(self) -> None:
-        """Освобождает транспорт клиента."""
-
         await self._transport.aclose()
 
     async def _request(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Запрос с общим таймаутом вызова."""
-
         try:
             return await asyncio.wait_for(
                 self._transport.request(method, params), timeout=self._timeout
@@ -343,8 +389,6 @@ class McpClient:
             ) from exc
 
     async def _notify(self, method: str, params: dict[str, Any] | None = None) -> None:
-        """Уведомление с общим таймаутом вызова."""
-
         try:
             await asyncio.wait_for(self._transport.notify(method, params), timeout=self._timeout)
         except TimeoutError as exc:
@@ -371,27 +415,66 @@ def result_to_text(result: Mapping[str, Any]) -> str:
 
 
 def truncate_text(text: str, max_bytes: int) -> str:
-    """Обрезает текст до лимита байт, не разрывая многобайтовый символ."""
+    """Обрезает текст до лимита байт с явным маркером усечения (не разрывая UTF-8)."""
 
     encoded = text.encode("utf-8")
     if len(encoded) <= max_bytes:
         return text
-    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+    omitted = len(encoded) - max_bytes
+    marker = f"\n[... truncated {omitted} bytes ...]"
+    marker_bytes = len(marker.encode("utf-8"))
+    if max_bytes <= marker_bytes:
+        return encoded[:max_bytes].decode("utf-8", errors="ignore")
+    head = encoded[: max_bytes - marker_bytes].decode("utf-8", errors="ignore")
+    return head + marker
 
 
-async def _read_payload(response: httpx.Response) -> dict[str, Any]:
-    """Читает сообщение JSON-RPC из ответа: обычный JSON или поток SSE."""
+async def _bounded_byte_iter(response: httpx.Response, *, max_bytes: int) -> Any:
+    """Итерирует байты потока с жёстким лимитом, защищая воркер от OOM."""
 
-    content_type = response.headers.get("content-type", "")
+    total = 0
+    async for chunk in response.aiter_bytes():
+        total += len(chunk)
+        if total > max_bytes:
+            raise McpClientError(
+                f"Ответ MCP-сервера превысил лимит {max_bytes} байт", code=MCP_ERROR
+            )
+        yield chunk
+
+
+async def _read_streaming_payload(
+    response: httpx.Response,
+    *,
+    expected_id: int,
+    max_bytes: int,
+) -> dict[str, Any]:
+    """Потоково читает ответ JSON или SSE с корреляцией `id` мимо `notifications/*` (D6)."""
+
+    content_type = response.headers.get("content-type", "").lower()
     if content_type.startswith("text/event-stream"):
-        async for frame in iter_sse_frames(response.aiter_bytes()):
+        fallback_payload: dict[str, Any] | None = None
+        async for frame in iter_sse_frames(_bounded_byte_iter(response, max_bytes=max_bytes)):
             payload = _parse_object(frame.data)
-            if payload is not None:
+            if payload is None:
+                continue
+            # Пропускаем промежуточные уведомления JSON-RPC без id (`notifications/*`).
+            if "id" not in payload:
+                continue
+            if payload.get("id") == expected_id:
                 return payload
+            if fallback_payload is None:
+                fallback_payload = payload
+        if fallback_payload is not None:
+            return fallback_payload
         raise McpClientError("Ответ MCP-сервера не содержит сообщения JSON-RPC", code=MCP_ERROR)
+
+    chunks: list[bytes] = []
+    async for chunk in _bounded_byte_iter(response, max_bytes=max_bytes):
+        chunks.append(chunk)
+    raw_bytes = b"".join(chunks)
     try:
-        body = response.json()
-    except ValueError as exc:
+        body = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
         raise McpClientError("Ответ MCP-сервера не является JSON", code=MCP_ERROR) from exc
     payload = _parse_object(body)
     if payload is None:
@@ -399,29 +482,27 @@ async def _read_payload(response: httpx.Response) -> dict[str, Any]:
     return payload
 
 
-def _parse_object(raw: object) -> dict[str, Any] | None:
-    """Разбирает JSON-объект из строки или уже разобранного значения."""
-
-    value: object = raw
-    if isinstance(value, str):
+def _parse_object(raw: Any) -> dict[str, Any] | None:
+    if isinstance(raw, str):
         try:
-            value = json.loads(value)
+            raw = json.loads(raw)
         except ValueError:
             return None
-    if not isinstance(value, dict):
-        return None
-    return cast(dict[str, Any], value)
+    if isinstance(raw, dict):
+        return cast(dict[str, Any], raw)
+    return None
 
 
-def _result_of(payload: dict[str, Any]) -> dict[str, Any]:
-    """Достаёт `result` из ответа JSON-RPC или превращает ошибку в исключение."""
-
+def _result_of(payload: Mapping[str, Any]) -> dict[str, Any]:
     error = payload.get("error")
-    if isinstance(error, dict):
-        message = error.get("message")
-        text = message if isinstance(message, str) and message else "MCP-сервер вернул ошибку"
-        raise McpClientError(text, code=MCP_ERROR)
+    if error is not None:
+        message = (
+            str(error.get("message"))
+            if isinstance(error, dict) and error.get("message")
+            else "MCP-сервер вернул ошибку"
+        )
+        raise McpClientError(message, code=MCP_ERROR)
     result = payload.get("result")
-    if not isinstance(result, dict):
-        raise McpClientError("Ответ MCP-сервера не содержит результата", code=MCP_ERROR)
-    return cast(dict[str, Any], result)
+    if isinstance(result, dict):
+        return cast(dict[str, Any], result)
+    raise McpClientError("Ответ MCP-сервера не содержит поля result", code=MCP_ERROR)

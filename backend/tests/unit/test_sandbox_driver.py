@@ -167,10 +167,13 @@ async def test_start_contains_isolation_flags_and_labels(tmp_path: Path) -> None
     assert args[args.index("--cpus") + 1] == "2"
     assert args[args.index("--pids-limit") + 1] == "128"
     assert args[args.index("--user") + 1] == "1000:1000"
+    assert "--read-only" in args
+    assert args[args.index("--ipc") + 1] == "private"
     assert args.count("--tmpfs") == 2
-    assert "/tmp" in args  # noqa: S108 - путь tmpfs контейнера
-    assert "/run/berry" in args
+    assert any(a.startswith("/tmp:rw,noexec,nosuid,size=") for a in args)  # noqa: S108 - tmpfs контейнера
+    assert any(a.startswith("/run/berry:rw,noexec,nosuid,size=") for a in args)
     assert "GIT_OPTIONAL_LOCKS=0" in args
+    assert "berry.managed=true" in args
     assert "berry.sandbox=true" in args
     assert f"berry.run_id={run_id.hex}" in args
     assert f"{spec.workspace_path}:/workspace" in args
@@ -189,11 +192,11 @@ async def test_start_sets_run_dir_owner_for_mcp_uid(tmp_path: Path) -> None:
 
     args = runner.calls[0]
     assert args.count("--tmpfs") == 2
-    assert "/run/berry:uid=65534,gid=65534,mode=0700" in args
+    assert "/run/berry:uid=65534,gid=65534,mode=0700,noexec,nosuid,size=16m" in args
 
 
 async def test_start_without_mcp_uid_uses_plain_run_dir(tmp_path: Path) -> None:
-    """Без заданного uid каталог секретов остаётся обычным tmpfs."""
+    """Без заданного uid каталог секретов остаётся ограниченным tmpfs без uid=."""
 
     runner = FakeRunner()
     driver = _driver(runner)
@@ -201,8 +204,8 @@ async def test_start_without_mcp_uid_uses_plain_run_dir(tmp_path: Path) -> None:
     await driver.start(_spec(tmp_path, uuid.uuid4()))
 
     args = runner.calls[0]
-    assert "/run/berry" in args
-    assert not any(argument.startswith("/run/berry:") for argument in args)
+    assert "/run/berry:rw,noexec,nosuid,size=16m" in args
+    assert not any("uid=" in argument and argument.startswith("/run/berry:") for argument in args)
 
 
 async def test_no_docker_call_uses_privileged(tmp_path: Path) -> None:

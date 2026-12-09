@@ -95,6 +95,9 @@ class Task(Base):
     )
     # Роль, которая сейчас ведёт задачу; пусто, пока шаг не создан.
     current_role: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # Персистентная ветка задачи и последний зафиксированный коммит (v2, D5).
+    git_branch: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    head_commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # Автор-человек; у задачи, созданной агентом, автора нет.
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True

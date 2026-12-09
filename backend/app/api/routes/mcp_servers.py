@@ -43,6 +43,7 @@ router = APIRouter(
 )
 
 McpTransport = Literal["http", "stdio"]
+McpNetworkMode = Literal["none", "egress_proxy"]
 
 # Лимиты схемы запроса: размер значений секретов и число аргументов ограничены (D8).
 MCP_HEADERS_MAX_COUNT = 32
@@ -67,6 +68,9 @@ class McpServerItem(BaseModel):
     url: str | None = None
     command: str | None = None
     args: list[str] = Field(default_factory=list)
+    image: str | None = None
+    network_mode: str = "none"
+    allowed_domains: list[str] = Field(default_factory=list)
     header_names: list[str] = Field(default_factory=list)
     env_names: list[str] = Field(default_factory=list)
     enabled: bool
@@ -86,6 +90,9 @@ class McpServerCreateRequest(BaseModel):
     url: str | None = Field(default=None, max_length=512)
     command: str | None = Field(default=None, max_length=512)
     args: list[McpArg] = Field(default_factory=list, max_length=MCP_ARGS_MAX_COUNT)
+    image: str | None = Field(default=None, max_length=256)
+    network_mode: McpNetworkMode = "none"
+    allowed_domains: list[str] = Field(default_factory=list, max_length=64)
     headers: dict[str, McpSecretValue] = Field(
         default_factory=dict, max_length=MCP_HEADERS_MAX_COUNT
     )
@@ -103,6 +110,9 @@ class McpServerUpdateRequest(BaseModel):
     url: str | None = Field(default=None, max_length=512)
     command: str | None = Field(default=None, max_length=512)
     args: list[McpArg] | None = Field(default=None, max_length=MCP_ARGS_MAX_COUNT)
+    image: str | None = Field(default=None, max_length=256)
+    network_mode: McpNetworkMode | None = None
+    allowed_domains: list[str] | None = Field(default=None, max_length=64)
     headers: dict[str, McpSecretValue] | None = Field(
         default=None, max_length=MCP_HEADERS_MAX_COUNT
     )
@@ -144,6 +154,9 @@ def _server_response(server: McpServer) -> McpServerItem:
         url=server.url,
         command=server.command,
         args=list(server.args),
+        image=server.image,
+        network_mode=server.network_mode,
+        allowed_domains=list(server.allowed_domains),
         header_names=list(server.header_names),
         env_names=list(server.env_names),
         enabled=server.enabled,
@@ -192,6 +205,9 @@ async def create_mcp_server_endpoint(
         url=payload.url,
         command=payload.command,
         args=payload.args,
+        image=payload.image,
+        network_mode=payload.network_mode,
+        allowed_domains=payload.allowed_domains,
         headers=payload.headers,
         env=payload.env,
         enabled=payload.enabled,
@@ -241,6 +257,9 @@ async def update_mcp_server_endpoint(
         url=payload.url,
         command=payload.command,
         args=payload.args,
+        image=payload.image,
+        network_mode=payload.network_mode,
+        allowed_domains=payload.allowed_domains,
         headers=payload.headers,
         env=payload.env,
         enabled=payload.enabled,

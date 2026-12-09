@@ -1,26 +1,42 @@
-"""Открытые pull request'ы проекта: запись состояния и событие аудита (D7).
-
-Запись PR хранит номер, адрес и ветки: по проекту видно, что агент публиковал.
-Открытие PR публикуется событием git.pull_request_opened в той же транзакции,
-что и запись (D3, D10).
-"""
+"""Pull request'ы проекта v2: идемпотентный upsert, задача и синхронизация CI/ревью (D5)."""
 
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.context import Actor
 from app.core.logging import get_logger
 from app.events.publisher import publish
-from app.tools.events import GIT_PULL_REQUEST_OPENED
+from app.tools.events import GIT_PULL_REQUEST_OPENED, GIT_PULL_REQUEST_UPDATED
 from app.tools.models import PullRequest
 
 log = get_logger(__name__)
 
-# Статус открытого pull request'а.
 PULL_REQUEST_OPEN = "open"
+
+
+async def find_open_pull_request(
+    session: AsyncSession,
+    *,
+    project_id: uuid.UUID,
+    head_branch: str,
+    base_branch: str | None = None,
+) -> PullRequest | None:
+    """Ищет открытый PR проекта по ветке `head_branch` (и опционально `base_branch`)."""
+
+    stmt = select(PullRequest).where(
+        PullRequest.project_id == project_id,
+        PullRequest.head_branch == head_branch,
+        PullRequest.status == PULL_REQUEST_OPEN,
+    )
+    if base_branch is not None:
+        stmt = stmt.where(PullRequest.base_branch == base_branch)
+    stmt = stmt.order_by(PullRequest.created_at.desc()).limit(1)
+    return (await session.execute(stmt)).scalar_one_or_none()
 
 
 async def record_pull_request(
@@ -36,15 +52,76 @@ async def record_pull_request(
     url: str | None = None,
     session_id: uuid.UUID | None = None,
     turn_id: uuid.UUID | None = None,
+    task_id: uuid.UUID | None = None,
     workspace_id: uuid.UUID | None = None,
     status: str = PULL_REQUEST_OPEN,
+    ci_status: str | None = None,
+    review_summary: dict[str, Any] | None = None,
 ) -> PullRequest:
-    """Сохраняет открытый pull request и публикует событие аудита."""
+    """Идемпотентно создаёт или обновляет открытый pull request и публикует событие аудита (D5)."""
+
+    resolved_task_id = task_id
+    if resolved_task_id is None and session_id is not None:
+        from app.agent.models import AgentSession
+
+        agent_session = await session.get(AgentSession, session_id)
+        if agent_session is not None:
+            resolved_task_id = agent_session.task_id
+
+    existing = await find_open_pull_request(
+        session, project_id=project_id, head_branch=head_branch, base_branch=base_branch
+    )
+    if existing is not None:
+        existing.provider = provider
+        existing.repository = repository
+        if number is not None:
+            existing.number = number
+        if url is not None:
+            existing.url = url
+        if title:
+            existing.title = title
+        existing.status = status
+        if ci_status is not None:
+            existing.ci_status = ci_status
+        if review_summary is not None:
+            existing.review_summary = review_summary
+        if resolved_task_id is not None and existing.task_id is None:
+            existing.task_id = resolved_task_id
+        if turn_id is not None:
+            existing.turn_id = turn_id
+        await session.flush()
+        await publish(
+            session,
+            event_type=GIT_PULL_REQUEST_UPDATED,
+            payload={
+                "entity_id": str(existing.id),
+                "project_id": str(project_id),
+                "provider": existing.provider,
+                "repository": existing.repository,
+                "number": existing.number,
+                "url": existing.url,
+                "head_branch": existing.head_branch,
+                "base_branch": existing.base_branch,
+                "status": existing.status,
+                "ci_status": existing.ci_status,
+            },
+            idempotency_key=f"pull_request:{existing.id}:updated:{uuid.uuid4()}",
+            workspace_id=workspace_id,
+        )
+        log.info(
+            "git.pull_request_updated",
+            project_id=str(project_id),
+            provider=provider,
+            repository=repository,
+            number=existing.number,
+        )
+        return existing
 
     row = PullRequest(
         project_id=project_id,
         session_id=session_id,
         turn_id=turn_id,
+        task_id=resolved_task_id,
         provider=provider,
         repository=repository,
         number=number,
@@ -53,6 +130,8 @@ async def record_pull_request(
         head_branch=head_branch,
         base_branch=base_branch,
         status=status,
+        ci_status=ci_status,
+        review_summary=review_summary,
     )
     session.add(row)
     await session.flush()
@@ -86,20 +165,58 @@ async def record_pull_request(
     return row
 
 
+async def update_pull_request_sync(
+    session: AsyncSession,
+    *,
+    row: PullRequest,
+    workspace_id: uuid.UUID | None,
+    status: str | None = None,
+    ci_status: str | None = None,
+    review_summary: dict[str, Any] | None = None,
+    actor: Actor | None = None,
+) -> bool:
+    """Обновляет статус PR / CI / ревью из вебхука или периодического синка и публикует событие."""
+
+    changed = False
+    if status is not None and row.status != status:
+        row.status = status
+        changed = True
+    if ci_status is not None and row.ci_status != ci_status:
+        row.ci_status = ci_status
+        changed = True
+    if review_summary is not None and row.review_summary != review_summary:
+        row.review_summary = review_summary
+        changed = True
+    if not changed:
+        return False
+    await session.flush()
+    await publish(
+        session,
+        event_type=GIT_PULL_REQUEST_UPDATED,
+        payload={
+            "entity_id": str(row.id),
+            "project_id": str(row.project_id),
+            "provider": row.provider,
+            "repository": row.repository,
+            "number": row.number,
+            "url": row.url,
+            "head_branch": row.head_branch,
+            "base_branch": row.base_branch,
+            "status": row.status,
+            "ci_status": row.ci_status,
+        },
+        idempotency_key=f"pull_request:{row.id}:sync:{uuid.uuid4()}",
+        workspace_id=workspace_id,
+        actor=actor,
+    )
+    return True
+
+
 async def _create_step_artifact(session: AsyncSession, *, row: PullRequest) -> None:
-    """Артефакт вида `pull_request` у задачи шага, которому принадлежит ход (D9).
-
-    Ход вне шага задачи артефакта не создаёт: PR основной сессии и саб-агента к задаче
-    не относится. Артефакт создаётся в той же транзакции, что и запись PR: откат
-    отменяет и PR, и артефакт.
-
-    Данные провайдера не должны ломать запись PR: название без текста заменяется
-    названием по номеру, а название и адрес обрезаются по границам колонок артефакта.
-    """
+    """Артефакт вида `pull_request` у задачи шага, которому принадлежит ход (D9)."""
 
     if row.session_id is None:
         return
-    # Локальный импорт: слой тулзов зависит от офиса, а офис — от контрактов тулзов.
     from app.agent.models import AgentSession
     from app.office.artifacts import MAX_TITLE_LENGTH, MAX_URL_LENGTH, create_artifact
     from app.office.contracts import ARTIFACT_PULL_REQUEST
@@ -133,8 +250,6 @@ async def _create_step_artifact(session: AsyncSession, *, row: PullRequest) -> N
 
 
 def _artifact_title(row: PullRequest, *, limit: int) -> str:
-    """Название артефакта: заголовок PR или его номер, если провайдер не дал заголовка."""
-
     title = (row.title or "").strip()
     if not title:
         title = f"Pull request #{row.number}" if row.number is not None else "Pull request"
@@ -142,8 +257,6 @@ def _artifact_title(row: PullRequest, *, limit: int) -> str:
 
 
 def _artifact_location(row: PullRequest) -> str:
-    """Содержимое артефакта без адреса: репозиторий, номер и ветки PR."""
-
     number = f"#{row.number}" if row.number is not None else ""
     return f"Pull request {number} в {row.repository}: {row.head_branch} -> {row.base_branch}"
 

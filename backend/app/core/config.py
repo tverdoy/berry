@@ -110,9 +110,17 @@ class Settings(BaseSettings):
     sandbox_memory: str = "1g"
     sandbox_cpus: str = "1"
     sandbox_pids_limit: int = Field(default=256, ge=1)
+    sandbox_nofile_limit: int = Field(default=1024, ge=64)
+    sandbox_tmpfs_size_mb: int = Field(default=256, ge=16)
+    sandbox_disk_quota_mb: int = Field(default=4096, ge=64)
     sandbox_exec_timeout_seconds: int = Field(default=120, ge=1)
     sandbox_output_max_bytes: int = Field(default=65536, ge=1)
     sandbox_mcp_uid: int = Field(default=65534, ge=1)
+    # Berry Egress Proxy для stdio MCP (`egress_proxy`), Phase 1 сборок и хостового git (v2, D4/D6).
+    sandbox_egress_proxy_url: str | None = None
+    sandbox_egress_network: str = "berry-egress-net"
+    # Каталог с предсобранными статическими бинарниками `berry-sandbox-agent` (v2, D4).
+    sandbox_agent_bin_dir: str | None = None
     # uid и gid процесса кода агента в контейнере: без них берётся владелец каталога
     # песочниц, который в типовой развёртке оказывается root (D5).
     sandbox_uid: int | None = None
@@ -127,10 +135,11 @@ class Settings(BaseSettings):
     sandbox_docker_host: str | None = None
     # Каталог сертификатов TLS демона: ca.pem, cert.pem и key.pem.
     sandbox_docker_cert_path: str | None = None
-    # Git: первый провайдер — GitHub, базовый адрес настраивается (D7).
+    # Git: провайдеры GitHub/GitLab/Gitea, базовый адрес и потоковый лимит bundle (v2, D5).
     git_api_base_url: str = "https://api.github.com"
     git_author_name: str = "berry-agent"
     git_author_email: str = "berry-agent@localhost"
+    git_max_bundle_bytes: int = Field(default=256 * 1024 * 1024, ge=1024 * 1024)
     # Локальные репозитории — только вне production: адрес репозитория задаёт
     # пользователь, а чтение с хоста выполняет сервер.
     git_allow_local_repos: bool = False

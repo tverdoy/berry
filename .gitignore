@@ -42,6 +42,7 @@ frontend/dist/
 # Журналы раннера полного сценария и каталоги песочниц
 .e2e-scenario/
 .berry-sandbox/
+backend/sandbox_agent/bin/
 
 # Агентское состояние
 .minimax/

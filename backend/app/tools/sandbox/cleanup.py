@@ -46,10 +46,12 @@ class CleanupDriver(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class CleanupResult:
-    """Итог уборки: остановленные песочницы, удалённые контейнеры и рабочие копии."""
+    """Итог уборки: остановленные песочницы, контейнеры, сети, тома и рабочие копии."""
 
     runs_stopped: int = 0
     containers_removed: int = 0
+    networks_removed: int = 0
+    volumes_removed: int = 0
     workspaces_removed: int = 0
 
 
@@ -98,6 +100,7 @@ async def cleanup_orphaned_sandboxes(
         run.status = SANDBOX_STOPPED
         run.reason = REASON_ORPHANED
         run.finished_at = moment
+        run.workspace_cleaned_at = moment
         stopped += 1
         await publish(
             session,
@@ -212,6 +215,7 @@ async def cleanup_orphaned_sandboxes_detached(
                 run.status = SANDBOX_STOPPED
                 run.reason = REASON_ORPHANED
                 run.finished_at = moment
+                run.workspace_cleaned_at = moment
                 runs_stopped += 1
                 await publish(
                     write_session,
@@ -229,14 +233,34 @@ async def cleanup_orphaned_sandboxes_detached(
                 )
             await write_session.commit()
 
-    # Скан неучтённых контейнеров демона также выполняется вне транзакции БД.
+    # Унифицированная уборка управляемых ресурсов Docker строго в порядке:
+    # containers -> networks -> ephemeral volumes (вне транзакции БД, D4).
+    networks_removed = 0
+    volumes_removed = 0
     if driver is not None:
+        live_run_hexes: set[str] = set()
+        async with session_factory() as active_session:
+            active_rows = (
+                await active_session.execute(
+                    select(SandboxRun.id, SandboxRun.container_name).where(
+                        SandboxRun.status.in_(LIVE_SANDBOX_STATUSES)
+                    )
+                )
+            ).all()
+            live_run_hexes = {row[0].hex for row in active_rows}
+            live_containers = {row[1] for row in active_rows if row[1]}
+
+        # 1. Контейнеры (`berry.managed=true` и `berry.sandbox=true`).
         try:
             daemon_containers = await driver.list_sandbox_containers()
         except Exception as exc:
             log.warning("sandbox.cleanup_list_failed", error=str(exc))
             daemon_containers = []
-        unknown = [name for name in daemon_containers if name not in live_containers]
+        unknown = [
+            name
+            for name in daemon_containers
+            if name not in live_containers and not any(h in name for h in live_run_hexes)
+        ]
         if unknown:
             async with session_factory() as check_session:
                 still_live = {name for name in unknown if await _has_live_run(check_session, name)}
@@ -246,15 +270,51 @@ async def cleanup_orphaned_sandboxes_detached(
                 await _stop_container(driver, name)
                 containers_removed += 1
 
+        # 2. Управляемые `--internal` сети (после остановки контейнеров).
+        if hasattr(driver, "list_managed_networks") and hasattr(driver, "remove_network"):
+            try:
+                daemon_networks = await driver.list_managed_networks()
+            except Exception as exc:
+                log.warning("sandbox.cleanup_networks_list_failed", error=str(exc))
+                daemon_networks = []
+            for net_name in daemon_networks:
+                if any(h in net_name for h in live_run_hexes):
+                    continue
+                try:
+                    await driver.remove_network(net_name)
+                    networks_removed += 1
+                except Exception as exc:
+                    log.warning("sandbox.cleanup_network_failed", network=net_name, error=str(exc))
+
+        # 3. Управляемые эфемерные рабочие тома (никогда не трогаем agent_binary и cache).
+        if hasattr(driver, "list_managed_ephemeral_volumes") and hasattr(driver, "remove_volume"):
+            try:
+                daemon_volumes = await driver.list_managed_ephemeral_volumes()
+            except Exception as exc:
+                log.warning("sandbox.cleanup_volumes_list_failed", error=str(exc))
+                daemon_volumes = []
+            for vol_name in daemon_volumes:
+                if any(h in vol_name for h in live_run_hexes):
+                    continue
+                try:
+                    await driver.remove_volume(vol_name)
+                    volumes_removed += 1
+                except Exception as exc:
+                    log.warning("sandbox.cleanup_volume_failed", volume=vol_name, error=str(exc))
+
     log.info(
         "sandbox.cleanup_finished",
         runs_stopped=runs_stopped,
         containers_removed=containers_removed,
+        networks_removed=networks_removed,
+        volumes_removed=volumes_removed,
         workspaces_removed=workspaces_removed,
     )
     return CleanupResult(
         runs_stopped=runs_stopped,
         containers_removed=containers_removed,
+        networks_removed=networks_removed,
+        volumes_removed=volumes_removed,
         workspaces_removed=workspaces_removed,
     )
 

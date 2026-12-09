@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import select, union
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -208,10 +209,96 @@ async def jobs_cleanup_handler(session: AsyncSession, _: Job) -> None:
     log.info("worker.jobs_cleanup_job", deleted=deleted)
 
 
-async def git_sync_pr_status_handler(_: AsyncSession, __: Job) -> None:
-    """Периодическая синхронизация статусов PR/CI (расширяется в Group 4)."""
+async def git_sync_pr_status_handler(session: AsyncSession, _: Job) -> None:
+    """Периодическая синхронизация статусов открытых PR/CI вне транзакции БД (D5, D11)."""
 
-    log.debug("git.sync_pr_status_noop")
+    from app.identity.models import Project
+    from app.tools.git.providers import build_git_provider
+    from app.tools.git.pull_requests import PULL_REQUEST_OPEN, update_pull_request_sync
+    from app.tools.models import ProjectRepository, PullRequest
+    from app.tools.sandbox.git import repository_config
+
+    if session.in_transaction():
+        await session.commit()
+
+    factory = get_session_factory()
+    # Фаза 1: короткое чтение открытых PR и настроек репозиториев.
+    candidates: list[tuple[uuid.UUID, uuid.UUID | None, int, str, Any]] = []
+    async with factory() as read_session:
+        open_prs = list(
+            (
+                await read_session.execute(
+                    select(PullRequest)
+                    .where(PullRequest.status == PULL_REQUEST_OPEN, PullRequest.number.is_not(None))
+                    .limit(50)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        repo_cache: dict[uuid.UUID, Any] = {}
+        ws_cache: dict[uuid.UUID, uuid.UUID | None] = {}
+        for pr in open_prs:
+            if pr.number is None:
+                continue
+            if pr.project_id not in repo_cache:
+                repo_row = (
+                    await read_session.execute(
+                        select(ProjectRepository).where(
+                            ProjectRepository.project_id == pr.project_id
+                        )
+                    )
+                ).scalar_one_or_none()
+                repo_cache[pr.project_id] = (
+                    repository_config(repo_row) if repo_row is not None else None
+                )
+                proj = await read_session.get(Project, pr.project_id)
+                ws_cache[pr.project_id] = proj.workspace_id if proj is not None else None
+            cfg = repo_cache[pr.project_id]
+            if cfg is not None:
+                candidates.append((pr.id, ws_cache[pr.project_id], pr.number, pr.repository, cfg))
+
+    if not candidates:
+        return
+
+    # Фаза 2: опрос внешних git-провайдеров полностью вне транзакции БД.
+    updates: list[tuple[uuid.UUID, uuid.UUID | None, Any]] = []
+    for pr_id, ws_id, pr_number, repo_slug, cfg in candidates:
+        try:
+            provider = build_git_provider(cfg.provider, api_base_url=cfg.api_base_url)
+            sync_data = await provider.fetch_pull_request_status(
+                repository=repo_slug, number=pr_number, token=cfg.token
+            )
+            updates.append((pr_id, ws_id, sync_data))
+        except Exception as exc:
+            log.warning(
+                "git.sync_pr_status_error",
+                pr_id=str(pr_id),
+                provider=cfg.provider,
+                error=type(exc).__name__,
+            )
+
+    if not updates:
+        return
+
+    # Фаза 3: короткая фиксация обновлённых статусов и публикация событий.
+    updated_count = 0
+    async with factory() as write_session:
+        for pr_id, ws_id, sync_data in updates:
+            row = await write_session.get(PullRequest, pr_id)
+            if row is None:
+                continue
+            if await update_pull_request_sync(
+                write_session,
+                row=row,
+                workspace_id=ws_id,
+                status=sync_data.status,
+                ci_status=sync_data.ci_status,
+                review_summary=sync_data.review_summary,
+            ):
+                updated_count += 1
+        await write_session.commit()
+    log.info("git.sync_pr_status_finished", checked=len(candidates), updated=updated_count)
 
 
 async def _dead_letter_turn_hook(session: AsyncSession, job: Job) -> None:
@@ -343,15 +430,18 @@ async def _lost_turn_ids(session: AsyncSession, *, now: datetime) -> list[uuid.U
         .join(AgentTurn, AgentTurn.id == AgentToolCall.turn_id)
         .where(
             AgentToolCall.status.in_((TOOL_CALL_PENDING_APPROVAL, TOOL_CALL_RUNNING)),
-            AgentTurn.status != TURN_RUNNING,
+            AgentTurn.status.notin_((TURN_RUNNING, "waiting_human")),
         )
     )
-    # Выбирается идентификатор хода, а не `Approval.turn_id`: у подтверждения версии плана
-    # хода может не быть, а внутреннее соединение такие строки отбрасывает (D7).
+    # Выбирается идентификатор хода, а не `Approval.turn_id`: безмодельные подтверждения
+    # `human_approval` (turn_id IS NULL) и ходы в durable `waiting_human` не отменяются (D4, D7).
     pending_approvals = (
         select(AgentTurn.id)
         .join(Approval, Approval.turn_id == AgentTurn.id)
-        .where(Approval.status == APPROVAL_PENDING, AgentTurn.status != TURN_RUNNING)
+        .where(
+            Approval.status == APPROVAL_PENDING,
+            AgentTurn.status.notin_((TURN_RUNNING, "waiting_human")),
+        )
     )
     orphaned_runs = select(SandboxRun.turn_id).where(
         SandboxRun.reason == REASON_ORPHANED,

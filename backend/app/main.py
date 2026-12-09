@@ -24,6 +24,7 @@ from app.api.routes import (
     auth,
     coo,
     diagnostics,
+    environments,
     events,
     improvements,
     mcp_servers,
@@ -39,6 +40,7 @@ from app.api.routes import (
     tasks,
     tokens,
     tools,
+    webhooks,
     workflow,
     workspaces,
 )
@@ -182,6 +184,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Очереди человека workspace (Phase 6): вопросы и подтверждения одним ответом.
     app.include_router(queues.router, prefix="/api")
     app.include_router(repositories.router, prefix="/api")
+    app.include_router(environments.router, prefix="/api")
+    app.include_router(webhooks.router, prefix="/api")
     app.include_router(mcp_servers.router, prefix="/api")
     app.include_router(tokens.router, prefix="/api")
     app.include_router(events.router, prefix="/api")

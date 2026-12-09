@@ -82,6 +82,24 @@ MCP_TRANSPORT_HTTP = "http"
 MCP_TRANSPORT_STDIO = "stdio"
 MCP_TRANSPORTS = (MCP_TRANSPORT_HTTP, MCP_TRANSPORT_STDIO)
 
+# Сетевая политика stdio MCP-сервера (v2, D6).
+MCP_NETWORK_NONE = "none"
+MCP_NETWORK_EGRESS_PROXY = "egress_proxy"
+MCP_NETWORK_MODES = (MCP_NETWORK_NONE, MCP_NETWORK_EGRESS_PROXY)
+
+# Провайдеры git (v2, D5).
+GIT_PROVIDER_GITHUB = "github"
+GIT_PROVIDER_GITLAB = "gitlab"
+GIT_PROVIDER_GITEA = "gitea"
+GIT_PROVIDERS = (GIT_PROVIDER_GITHUB, GIT_PROVIDER_GITLAB, GIT_PROVIDER_GITEA)
+
+# Статусы сборки среды выполнения проекта (v2, D4).
+ENV_BUILD_IDLE = "idle"
+ENV_BUILD_BUILDING = "building"
+ENV_BUILD_READY = "ready"
+ENV_BUILD_FAILED = "failed"
+ENV_BUILD_STATUSES = (ENV_BUILD_IDLE, ENV_BUILD_BUILDING, ENV_BUILD_READY, ENV_BUILD_FAILED)
+
 
 class ToolsError(AppError):
     """Ошибка слоя тулзов."""
@@ -240,15 +258,15 @@ class SandboxRunInfo:
     image: str | None = None
     # uid процесса кода агента в контейнере: по нему проверяется изоляция stdio-сервера MCP (D8).
     sandbox_uid: int | None = None
+    workspace_volume: str | None = None
+    network_mode: str = "none"
+    mount_mode: str = "volume"
+    docker_mode: str = "unknown"
 
 
 @dataclass(frozen=True, slots=True)
 class SandboxSpec:
-    """Параметры контейнера песочницы: образ, лимиты и точки монтирования.
-
-    `workspace_path` — рабочая копия на хосте (rw), `mirror_path` — зеркало
-    репозитория, доступное только на чтение (D5, D6).
-    """
+    """Параметры контейнера песочницы: образ, лимиты, изоляция и точки монтирования (v2, D4)."""
 
     image: str
     workspace_path: str
@@ -263,6 +281,18 @@ class SandboxSpec:
     run_id: uuid.UUID | None = None
     # uid владельца tmpfs `/run/berry`: каталог секретов stdio-серверов MCP (D8).
     mcp_uid: int | None = None
+    # Усиленные параметры изоляции v2 (D4).
+    read_only_rootfs: bool = True
+    ipc_mode: str = "private"
+    nofile_limit: int = 1024
+    tmpfs_size_mb: int = 256
+    disk_quota_mb: int = 4096
+    mount_mode: str = "volume"
+    workspace_volume: str | None = None
+    agent_volume: str | None = None
+    extra_mounts: tuple[str, ...] = ()
+    extra_env: tuple[tuple[str, str], ...] = ()
+    resource_kind: str = "sandbox"
 
 
 @dataclass(frozen=True, slots=True)

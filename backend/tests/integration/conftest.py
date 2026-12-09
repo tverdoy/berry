@@ -73,7 +73,8 @@ TRUNCATE_TABLES = (
     "personal_access_tokens, login_attempts, model_assignment_targets, model_assignments, "
     "provider_models, model_providers, agent_usage, agent_stream_events, agent_messages, "
     "agent_turns, agent_sessions, agent_tool_calls, approvals, project_tool_policies, "
-    "sandbox_runs, project_repositories, pull_requests, mcp_servers, tasks, task_steps, "
+    "sandbox_runs, project_repositories, project_environments, pull_requests, mcp_servers, "
+    "tasks, task_steps, "
     "task_comments, questions, artifacts, notifications, workflow_plans, workflow_versions, "
     "workflow_runs, node_attempts, coo_metric_buckets, coo_analyses, coo_findings, improvements"
 )

@@ -204,14 +204,16 @@ class ToolCallListResponse(BaseModel):
 
 
 class SandboxRunResponse(BaseModel):
-    """Песочница сессии: контейнер, рабочая копия и ветка (D14)."""
+    """Песочница сессии без раскрытия внутренних путей ФС хоста воркера (v2, D4)."""
 
     id: uuid.UUID
     turn_id: uuid.UUID
     status: str
+    docker_mode: str
+    network_mode: str
+    mount_mode: str
     image: str
     container_name: str | None
-    workspace_path: str
     branch: str | None
     base_commit: str | None
     started_at: datetime | None
@@ -341,15 +343,17 @@ def _tool_call_response(call: AgentToolCall, approval: Approval | None) -> ToolC
 
 
 def _sandbox_response(run: SandboxRun) -> SandboxRunResponse:
-    """Песочница сессии в ответе API (D14)."""
+    """Песочница сессии в ответе API без внутренних путей хоста (v2, D4)."""
 
     return SandboxRunResponse(
         id=run.id,
         turn_id=run.turn_id,
         status=run.status,
+        docker_mode=run.docker_mode,
+        network_mode=run.network_mode,
+        mount_mode=run.mount_mode,
         image=run.image,
         container_name=run.container_name,
-        workspace_path=run.workspace_path,
         branch=run.branch,
         base_commit=run.base_commit,
         started_at=run.started_at,

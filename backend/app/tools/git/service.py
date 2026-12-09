@@ -1,23 +1,8 @@
-"""Сервис git-тулзов: состояние, diff, журнал, коммит, публикация и PR (D3, D6, D7).
-
-Сервис реализует протокол GitService поверх операций хоста (HostGitService),
-настроек репозитория проекта и провайдера открытия pull request.
-
-Все операции записи в git выполняет хост: контейнер песочницы видит зеркало только
-на чтение, поэтому код агента не может изменить метаданные репозитория (D6).
-
-Границы, которые сервис держит сам (ревью безопасности):
-
-- перед любой командой git в рабочей копии проверяются метаданные: подменённый
-  файл .git даёт git_metadata_tampered, а не чтение чужого репозитория хоста;
-- публикуется только ветка песочницы агента (agent/<session8>/<turn8>);
-- ветка-приёмник PR должна существовать в зеркале;
-- вывод git проходит редакцию секретов до того, как попадёт к агенту (D6, D8).
-"""
+"""Сервис git-тулзов v2: состояние, diff, журнал, выборочный коммит, публикация и upsert PR (D5)."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,7 +14,7 @@ from app.core.logging import get_logger
 from app.core.redaction import MASK, redact
 from app.observability.metrics import record_pull_request as record_pull_request_metric
 from app.tools.contracts import ToolResult, ToolRunContext
-from app.tools.git.providers import GitProvider, repository_slug
+from app.tools.git.providers import GitProvider, GitProviderV2, build_git_provider, repository_slug
 from app.tools.git.pull_requests import record_pull_request
 from app.tools.models import ProjectRepository
 from app.tools.sandbox.driver import SandboxUnavailableError
@@ -39,21 +24,20 @@ from app.tools.sandbox.git import (
     PushRejectedError,
     RepositoryConfig,
     RepositoryNotConfiguredError,
+    is_agent_owned_branch,
+    is_protected_branch,
     repository_config,
-    sandbox_branch,
+    session_branch,
 )
 
 log = get_logger(__name__)
 
-# Фабрика сессии БД: сервис открывает короткие транзакции настроек и PR.
 SessionFactory = Callable[[], AsyncSession]
 
-# Число коммитов по умолчанию в журнале.
 DEFAULT_LOG_LIMIT = 20
-# Предел числа коммитов в журнале: больше не нужно модели.
 MAX_LOG_LIMIT = 200
-# Префикс ветки песочницы: публикуются только такие ветки (D6).
-SANDBOX_BRANCH_PREFIX = "agent/"
+# Поддерживаются ветки v2 (`berry/*`) и legacy (`agent/*`).
+SANDBOX_BRANCH_PREFIXES = ("berry/", "agent/")
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,18 +52,14 @@ class WorktreeContext:
 
 
 class GitToolService:
-    """Сервис git-тулзов: операции хоста над рабочей копией песочницы.
-
-    Репозиторий берётся из настроек проекта, токен расшифровывается на время
-    операции и не попадает ни в аргументы команд, ни в логи, ни в ответы (D6, D8).
-    """
+    """Сервис git-тулзов v2: персистентные ветки задач, выборочный коммит и мульти-провайдер PR."""
 
     def __init__(
         self,
         *,
         session_factory: SessionFactory,
         git: HostGitService,
-        provider: GitProvider,
+        provider: GitProvider | None = None,
         settings: Settings | None = None,
     ) -> None:
         self._session_factory = session_factory
@@ -88,8 +68,6 @@ class GitToolService:
         self._settings = settings or get_settings()
 
     async def status(self, ctx: ToolRunContext) -> ToolResult:
-        """Состояние рабочей копии: ветка и список изменений."""
-
         worktree = await self._worktree(ctx)
         output = await self._output(worktree, ["status", "--porcelain", "--branch"])
         return ToolResult(content=output or "Рабочая копия чистая")
@@ -97,8 +75,6 @@ class GitToolService:
     async def diff(
         self, ctx: ToolRunContext, *, path: str | None = None, cached: bool = False
     ) -> ToolResult:
-        """Изменения рабочей копии: незакоммиченные или подготовленные к коммиту."""
-
         worktree = await self._worktree(ctx)
         args = ["diff"]
         if cached:
@@ -109,8 +85,6 @@ class GitToolService:
         return ToolResult(content=output or "Изменений нет")
 
     async def log(self, ctx: ToolRunContext, *, limit: int = DEFAULT_LOG_LIMIT) -> ToolResult:
-        """Журнал коммитов ветки песочницы."""
-
         worktree = await self._worktree(ctx)
         count = max(1, min(int(limit), MAX_LOG_LIMIT))
         output = await self._output(
@@ -119,23 +93,31 @@ class GitToolService:
         )
         return ToolResult(content=output or "Журнал коммитов пуст")
 
-    async def commit(self, ctx: ToolRunContext, *, message: str) -> ToolResult:
-        """Коммит всех изменений рабочей копии от имени агента (D6)."""
+    async def commit(
+        self,
+        ctx: ToolRunContext,
+        *,
+        message: str,
+        paths: Sequence[str] | None = None,
+    ) -> ToolResult:
+        """Коммит изменений (по `paths` или целиком) с обновлением `Task.head_commit_sha`."""
 
         worktree = await self._worktree(ctx)
-        commit = await self._git.commit_changes(
+        commit_sha = await self._git.commit_changes(
             workdir=worktree.workspace_path,
             mirror=worktree.mirror_path,
             message=message,
+            paths=paths,
         )
-        return ToolResult(content=f"Коммит создан: {commit}")
+        await self._update_task_head_commit(ctx, branch=worktree.branch, commit_sha=commit_sha)
+        return ToolResult(content=f"Коммит создан: {commit_sha}")
 
     async def push(self, ctx: ToolRunContext, *, branch: str | None = None) -> ToolResult:
-        """Публикация ветки песочницы в удалённый репозиторий (D6)."""
+        """Публикация ветки агента в удалённый репозиторий с защитой защищённых веток (D5)."""
 
         worktree = await self._worktree(ctx)
         target = branch or worktree.branch
-        self._require_sandbox_branch(target)
+        self._require_sandbox_branch(target, default_branch=worktree.config.default_branch)
         await self._git.publish_branch(
             mirror=worktree.mirror_path,
             branch=target,
@@ -151,15 +133,16 @@ class GitToolService:
         title: str,
         body: str = "",
         base: str | None = None,
+        draft: bool = False,
     ) -> ToolResult:
-        """Публикация ветки и открытие pull request (D7)."""
+        """Публикация ветки и идемпотентный upsert pull request (D5)."""
 
         worktree = await self._worktree(ctx)
         base_branch = base or worktree.config.default_branch
         token = worktree.config.token
         if not token:
             raise RepositoryNotConfiguredError("Токен репозитория не настроен")
-        self._require_sandbox_branch(worktree.branch)
+        self._require_sandbox_branch(worktree.branch, default_branch=worktree.config.default_branch)
         await self._require_branch(worktree.mirror_path, base_branch)
         await self._git.publish_branch(
             mirror=worktree.mirror_path,
@@ -168,15 +151,27 @@ class GitToolService:
             config=worktree.config,
         )
         repository = repository_slug(worktree.config.url)
+        provider = self._resolve_provider(worktree.config)
         try:
-            ref = await self._provider.create_pull_request(
-                repository=repository,
-                head=worktree.branch,
-                base=base_branch,
-                title=title,
-                body=body,
-                token=token,
-            )
+            if isinstance(provider, GitProviderV2):
+                ref = await provider.upsert_pull_request(
+                    repository=repository,
+                    head=worktree.branch,
+                    base=base_branch,
+                    title=title,
+                    body=body,
+                    token=token,
+                    draft=draft,
+                )
+            else:
+                ref = await provider.create_pull_request(
+                    repository=repository,
+                    head=worktree.branch,
+                    base=base_branch,
+                    title=title,
+                    body=body,
+                    token=token,
+                )
         except Exception:
             record_pull_request_metric(result="error")
             raise
@@ -189,6 +184,9 @@ class GitToolService:
             title=ref.title,
             head_branch=ref.head_branch,
             base_branch=ref.base_branch,
+            status=ref.status,
+            ci_status=ref.ci_status,
+            review_summary=ref.review_summary,
         )
         record_pull_request_metric(result="success")
         if ref.url:
@@ -197,11 +195,34 @@ class GitToolService:
             location = f"#{ref.number}"
         else:
             location = repository
+        verb = "открыт" if ref.created else "обновлён"
         return ToolResult(
             content=(
-                f"Pull request открыт: {location} (ветка {ref.head_branch} -> {ref.base_branch})"
+                f"Pull request {verb}: {location} (ветка {ref.head_branch} -> {ref.base_branch})"
             )
         )
+
+    def _resolve_provider(self, config: RepositoryConfig) -> GitProvider:
+        if self._provider is not None:
+            return self._provider
+        return build_git_provider(config.provider, api_base_url=config.api_base_url)
+
+    async def _update_task_head_commit(
+        self, ctx: ToolRunContext, *, branch: str, commit_sha: str
+    ) -> None:
+        from app.agent.models import AgentSession
+        from app.office.models import Task
+
+        async with self._session_factory() as session:
+            agent_session = await session.get(AgentSession, ctx.session_id)
+            if agent_session is None or agent_session.task_id is None:
+                return
+            task = await session.get(Task, agent_session.task_id)
+            if task is None:
+                return
+            task.git_branch = branch
+            task.head_commit_sha = commit_sha
+            await session.commit()
 
     async def _save_pull_request(
         self,
@@ -214,9 +235,10 @@ class GitToolService:
         title: str,
         head_branch: str,
         base_branch: str,
+        status: str = "open",
+        ci_status: str | None = None,
+        review_summary: dict[str, object] | None = None,
     ) -> None:
-        """Сохраняет открытый PR и публикует событие аудита в одной транзакции."""
-
         async with self._session_factory() as session:
             await record_pull_request(
                 session,
@@ -231,31 +253,22 @@ class GitToolService:
                 session_id=ctx.session_id,
                 turn_id=ctx.turn_id,
                 workspace_id=ctx.workspace_id,
+                status=status,
+                ci_status=ci_status,
+                review_summary=review_summary,
             )
             await session.commit()
 
     async def _worktree(self, ctx: ToolRunContext) -> WorktreeContext:
-        """Настройки репозитория и рабочая копия песочницы.
-
-        Без настроек репозитория git-тулзы отвечают repository_not_configured,
-        без песочницы — sandbox_unavailable: рабочей копии нет.
-        """
-
         config = await self._load_config(ctx)
         sandbox = ctx.services.sandbox
         if sandbox is None:
             raise SandboxUnavailableError("Песочница недоступна: нет рабочей копии")
         info = await sandbox.ensure(ctx)
-        branch = info.branch or sandbox_branch(ctx.session_id, ctx.turn_id)
-        base_commit = info.base_commit
-        if not base_commit:
-            raise RepositoryNotConfiguredError(
-                "Рабочая копия не подготовлена: операция git невозможна"
-            )
+        branch = info.branch or session_branch(ctx.session_id)
+        base_commit = info.base_commit or ""
         mirror_path = self._git.mirror_path(ctx.project_id)
         workspace_path = Path(info.workspace_path)
-        # Перед любой командой git проверяются метаданные рабочей копии: код агента
-        # не должен направить хостовый git в чужой репозиторий хоста (D6).
         self._git.verify_git_file(workspace_path, mirror_path)
         return WorktreeContext(
             config=config,
@@ -266,8 +279,6 @@ class GitToolService:
         )
 
     async def _load_config(self, ctx: ToolRunContext) -> RepositoryConfig:
-        """Настройки репозитория проекта с расшифрованным токеном (только на время операции)."""
-
         async with self._session_factory() as session:
             row = (
                 await session.execute(
@@ -278,43 +289,40 @@ class GitToolService:
             raise RepositoryNotConfiguredError("Репозиторий проекта не настроен")
         return repository_config(row)
 
-    def _require_sandbox_branch(self, branch: str) -> None:
-        """Публикуется только ветка песочницы агента: ветка по умолчанию неприкосновенна."""
+    def _require_sandbox_branch(self, branch: str, *, default_branch: str | None = None) -> None:
+        """Публикуются только ветки агента (`berry/*`, `agent/*`); защищённые заблокированы."""
 
-        if not branch.startswith(SANDBOX_BRANCH_PREFIX):
+        if is_protected_branch(branch, default_branch=default_branch) or not is_agent_owned_branch(
+            branch
+        ):
             raise PushRejectedError(
-                "Публикуется только ветка песочницы агента (agent/<сессия>/<ход>)"
+                "Публикуются только ветки агента (berry/*, agent/*); защищённые ветки заблокированы"
             )
 
     async def _require_branch(self, mirror_path: Path, branch: str) -> None:
-        """Ветка-приёмник должна существовать в зеркале: иначе PR некуда открывать."""
-
         result = await self._git.run_git(
-            ["-C", str(mirror_path), "rev-parse", "--verify", f"refs/heads/{branch}"],
+            [
+                "-C",
+                str(mirror_path),
+                "show-ref",
+                "--verify",
+                "--quiet",
+                "--",
+                f"refs/heads/{branch}",
+            ],
             cwd=mirror_path,
         )
         if result.returncode != 0:
             raise PushRejectedError(f"Ветка-приёмник не найдена в зеркале: {branch}")
 
     async def _output(self, worktree: WorktreeContext, args: list[str]) -> str:
-        """Вывод команды git в рабочей копии: секреты редактируются (D6)."""
-
-        token = worktree.config.token
         result = await self._git.run_git(
             ["-C", str(worktree.workspace_path), *args],
             cwd=worktree.workspace_path,
         )
-        stdout = self._mask(result.stdout.decode("utf-8", errors="replace"), token)
-        stderr = self._mask(result.stderr.decode("utf-8", errors="replace"), token)
         if result.returncode != 0:
-            raise GitCommandError(stderr or "Команда git завершилась ошибкой")
-        return stdout.rstrip("\n")
-
-    def _mask(self, text: str, token: str | None) -> str:
-        """Редакция секретов в выводе git: значение токена и секреты по образцу (D6, D8)."""
-
-        masked = text
-        if token:
-            masked = masked.replace(token, MASK)
-        redacted = redact(masked)
-        return redacted if isinstance(redacted, str) else masked
+            raise GitCommandError("Команда git завершилась ошибкой")
+        text = result.stdout.decode("utf-8", errors="replace").strip()
+        if worktree.config.token:
+            text = text.replace(worktree.config.token, MASK)
+        return str(redact(text))

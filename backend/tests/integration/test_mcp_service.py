@@ -278,7 +278,7 @@ async def test_discovery_lists_tools_with_server_prefix(
     spec = bindings[0].spec
     assert spec.kind == TOOL_KIND_MCP
     assert spec.default_mode == TOOL_MODE_APPROVAL_REQUIRED
-    assert spec.approval_mandatory is True
+    assert spec.approval_mandatory is False
     assert spec.requires_sandbox is False
     assert bindings[0].mcp_server_id == http_server.id
     assert bindings[0].mcp_tool_name == "echo"
@@ -437,7 +437,8 @@ async def test_stdio_server_is_called_in_sandbox(
     result = await service.call(bindings[0], {"text": "привет"}, ctx)
 
     assert [binding.name for binding in bindings] == ["mcp__local__echo"]
-    assert bindings[0].spec.requires_sandbox is True
+    # В v2 stdio MCP живёт в собственном выделенном контейнере и не зависит от песочницы хода (D6).
+    assert bindings[0].spec.requires_sandbox is False
     assert result.content == "привет"
     assert result.is_error is False
     await service.aclose()

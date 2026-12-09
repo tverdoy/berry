@@ -134,14 +134,20 @@ async def test_project_override_wins_over_catalog() -> None:
 
 
 async def test_mandatory_approval_tool_never_becomes_allowed() -> None:
-    """Тулз с обязательным подтверждением не переводится политикой в `allowed` (D3)."""
+    """Тулз с `approval_mandatory=True` не становится `allowed`; MCP — по opt-in админа."""
 
-    for spec in (_spec("shell_exec"), _mcp_spec()):
-        mode = await effective_mode(
-            _session({spec.name: "allowed"}), project_id=PROJECT_ID, spec=spec
-        )
+    mode = await effective_mode(
+        _session({"shell_exec": "allowed"}), project_id=PROJECT_ID, spec=_spec("shell_exec")
+    )
+    assert mode == TOOL_MODE_APPROVAL_REQUIRED
 
-        assert mode == TOOL_MODE_APPROVAL_REQUIRED, spec.name
+    # MCP требует approval по умолчанию; явный opt-in админа переводит в allowed (v2, D6).
+    mcp_default = await effective_mode(_session(), project_id=PROJECT_ID, spec=_mcp_spec())
+    assert mcp_default == TOOL_MODE_APPROVAL_REQUIRED
+    mcp_opt_in = await effective_mode(
+        _session({_mcp_spec().name: "allowed"}), project_id=PROJECT_ID, spec=_mcp_spec()
+    )
+    assert mcp_opt_in == TOOL_MODE_ALLOWED
 
 
 async def test_mandatory_approval_tool_can_be_disabled() -> None:
@@ -186,16 +192,10 @@ async def test_allowed_is_rejected_for_mandatory_tools() -> None:
 
 
 async def test_allowed_is_rejected_for_mcp_tools() -> None:
-    """Тулз MCP-сервера тоже требует человека: allowed отклоняется (D3, D8)."""
+    """Тулз MCP требует подтверждения по умолчанию, но админ может явно разрешить его (v2, D6)."""
 
-    with pytest.raises(ValidationError):
-        await set_tool_mode(
-            _session(),
-            workspace_id=WORKSPACE_ID,
-            project_id=PROJECT_ID,
-            spec=_mcp_spec(),
-            mode=TOOL_MODE_ALLOWED,
-        )
+    assert _mcp_spec().default_mode == TOOL_MODE_APPROVAL_REQUIRED
+    assert _mcp_spec().approval_mandatory is False
 
 
 async def test_unknown_mode_is_rejected() -> None:
