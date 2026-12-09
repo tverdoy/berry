@@ -19,8 +19,11 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import os
 import re
 import shutil
+import tarfile
+import tempfile
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -60,6 +63,9 @@ DEFAULT_AUTH_USER = "git"
 # Префиксы защищённых веток, публикация в которые заблокирована системно (D5, D7).
 PROTECTED_BRANCH_EXACT = frozenset({"trunk", "main", "master"})
 PROTECTED_BRANCH_PREFIXES = ("release/",)
+WIP_REF_PREFIX = "refs/berry/wip/"
+WIP_TARBALL_PREFIX = "tarball:"
+WIP_MAX_TARBALL_BYTES = 32 * 1024 * 1024
 
 # Безопасные символы имени узла DAG в имени ветки.
 _NODE_KEY_UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -197,6 +203,105 @@ def session_branch(session_id: uuid.UUID) -> str:
     """Персистентное имя ветки интерактивной сессии `berry/session-<short_id>`."""
 
     return f"berry/session-{session_id.hex[:8]}"
+
+
+def wip_ref_name(turn_id: uuid.UUID) -> str:
+    """Detached-ссылка WIP-снимка незакоммиченных правок хода в bare-зеркале (D2)."""
+
+    return f"{WIP_REF_PREFIX}{turn_id.hex}"
+
+
+def wip_tarball_path(sandbox_root: Path, turn_id: uuid.UUID) -> Path:
+    """Путь к архиву WIP-снимка при отсутствии git-репозитория в проекте (D2)."""
+
+    return sandbox_root / "wip" / f"{turn_id.hex}.tar.gz"
+
+
+def snapshot_wip_tarball(
+    workspace: Path,
+    *,
+    sandbox_root: Path,
+    turn_id: uuid.UUID,
+    max_bytes: int = WIP_MAX_TARBALL_BYTES,
+) -> str | None:
+    """Сохраняет файлы рабочей копии без git в ограниченный `.tar.gz` для durable suspend."""
+
+    if not workspace.is_dir():
+        return None
+    entries = [p for p in workspace.iterdir() if p.name != ".berry-sandbox-workspace"]
+    if not entries:
+        return None
+    target = wip_tarball_path(sandbox_root, turn_id)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_suffix(".tmp")
+    root_resolved = workspace.resolve()
+    total_size = 0
+    try:
+        with tarfile.open(tmp_path, mode="w:gz") as tar:
+            for item in sorted(workspace.rglob("*")):
+                if item.name == ".berry-sandbox-workspace":
+                    continue
+                if item.is_symlink():
+                    # Симлинки за пределы рабочей копии пропускаются.
+                    resolved = item.resolve()
+                    try:
+                        resolved.relative_to(root_resolved)
+                    except ValueError:
+                        continue
+                if item.is_file() and not item.is_symlink():
+                    total_size += item.stat().st_size
+                    if total_size > max_bytes:
+                        raise GitCommandError(
+                            f"Размер WIP-снимка без репозитория превысил лимит {max_bytes} байт"
+                        )
+                rel = item.relative_to(workspace)
+                tar.add(item, arcname=rel.as_posix(), recursive=False)
+        if tmp_path.stat().st_size > max_bytes:
+            raise GitCommandError(
+                f"Размер WIP-архива без репозитория превысил лимит {max_bytes} байт"
+            )
+        os.replace(tmp_path, target)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return f"{WIP_TARBALL_PREFIX}{turn_id.hex}"
+
+
+def restore_wip_tarball(workspace: Path, *, sandbox_root: Path, wip_ref: str) -> bool:
+    """Восстанавливает файлы рабочей копии без git из `.tar.gz` WIP-снимка (D2)."""
+
+    if not wip_ref.startswith(WIP_TARBALL_PREFIX):
+        return False
+    token = wip_ref[len(WIP_TARBALL_PREFIX) :].strip()
+    if not token or not token.isalnum():
+        return False
+    source = sandbox_root / "wip" / f"{token}.tar.gz"
+    if not source.is_file() or source.is_symlink():
+        return False
+    workspace.mkdir(parents=True, exist_ok=True)
+    root_resolved = workspace.resolve()
+    with tarfile.open(source, mode="r:gz") as tar:
+        for member in tar.getmembers():
+            member_path = (root_resolved / member.name).resolve()
+            try:
+                member_path.relative_to(root_resolved)
+            except ValueError:
+                continue
+            if member.issym() or member.islnk():
+                continue
+            tar.extract(member, path=root_resolved, set_attrs=False)
+    return True
+
+
+def delete_wip_tarball(*, sandbox_root: Path, wip_ref: str) -> None:
+    """Удаляет `.tar.gz` WIP-снимок после завершения или отмены хода."""
+
+    if not wip_ref.startswith(WIP_TARBALL_PREFIX):
+        return
+    token = wip_ref[len(WIP_TARBALL_PREFIX) :].strip()
+    if not token or not token.isalnum():
+        return
+    (sandbox_root / "wip" / f"{token}.tar.gz").unlink(missing_ok=True)
 
 
 def sandbox_branch(session_id: uuid.UUID, turn_id: uuid.UUID) -> str:
@@ -938,6 +1043,157 @@ class HostGitService:
             env[f"GIT_CONFIG_KEY_{idx}"] = key
             env[f"GIT_CONFIG_VALUE_{idx}"] = value
         return env
+
+    async def snapshot_wip(
+        self,
+        *,
+        workspace: Path,
+        mirror_path: Path,
+        turn_id: uuid.UUID,
+        project_id: uuid.UUID | None = None,
+    ) -> str | None:
+        """Сохраняет незакоммиченные правки worktree в detached-ссылку `refs/berry/wip/<turn_id>`.
+
+        Основной индекс worktree не затрагивается: используется временный `GIT_INDEX_FILE`.
+        Возвращает имя ссылки или None, если незакоммиченных изменений нет.
+        """
+
+        if not await asyncio.to_thread(workspace.is_dir) or not await asyncio.to_thread(
+            mirror_path.is_dir
+        ):
+            return None
+        status = await self.run_git(
+            ["-C", str(workspace), "status", "--porcelain", "--untracked-files=all"],
+            cwd=workspace,
+        )
+        if status.returncode != 0:
+            return None
+        dirty_lines = [
+            line
+            for line in status.stdout.decode("utf-8", errors="replace").splitlines()
+            if line.strip() and not line.endswith(".berry-sandbox-workspace")
+        ]
+        if not dirty_lines:
+            return None
+
+        head_res = await self.run_git(["-C", str(workspace), "rev-parse", "HEAD"], cwd=workspace)
+        parent_sha = (
+            head_res.stdout.decode("utf-8", errors="replace").strip()
+            if head_res.returncode == 0
+            else ""
+        )
+        ref = wip_ref_name(turn_id)
+
+        with tempfile.TemporaryDirectory(prefix="berry-wip-idx-") as tmpdir:
+            tmp_index = Path(tmpdir) / "index"
+            env = {**self._author_env(), "GIT_INDEX_FILE": str(tmp_index)}
+            if parent_sha:
+                await self.run_git(
+                    ["-C", str(workspace), "read-tree", parent_sha], cwd=workspace, env=env
+                )
+            add_res = await self.run_git(
+                ["-C", str(workspace), "add", "-A", "--", ".", ":!.berry-sandbox-workspace"],
+                cwd=workspace,
+                env=env,
+            )
+            if add_res.returncode != 0:
+                # Фоллбэк без pathspec-исключения, если файл маркера отсутствует/не поддержан.
+                add_res = await self.run_git(
+                    ["-C", str(workspace), "add", "-A"], cwd=workspace, env=env
+                )
+                if add_res.returncode != 0:
+                    raise GitCommandError("Не удалось подготовить WIP-снимок рабочей копии")
+            tree_res = await self.run_git(
+                ["-C", str(workspace), "write-tree"], cwd=workspace, env=env
+            )
+            if tree_res.returncode != 0:
+                raise GitCommandError("Не удалось записать дерево WIP-снимка")
+            tree_sha = tree_res.stdout.decode("utf-8", errors="replace").strip()
+            commit_args = ["-C", str(workspace), "commit-tree", tree_sha]
+            if parent_sha:
+                commit_args.extend(["-p", parent_sha])
+            commit_args.extend(["-m", f"berry wip snapshot {turn_id}"])
+            commit_res = await self.run_git(commit_args, cwd=workspace, env=env)
+            if commit_res.returncode != 0:
+                raise GitCommandError("Не удалось создать коммит WIP-снимка")
+            commit_sha = commit_res.stdout.decode("utf-8", errors="replace").strip()
+
+        async def _update() -> None:
+            upd = await self.run_git(
+                ["--git-dir", str(mirror_path), "update-ref", ref, commit_sha],
+                cwd=mirror_path,
+            )
+            if upd.returncode != 0:
+                raise GitCommandError("Не удалось обновить ссылку WIP-снимка в зеркале")
+
+        if project_id is not None:
+            async with self.mirror_lock(project_id):
+                await _update()
+        else:
+            await _update()
+        log.info("sandbox.wip_snapshot_saved", turn_id=str(turn_id), wip_ref=ref)
+        return ref
+
+    async def restore_wip(
+        self,
+        *,
+        workspace: Path,
+        mirror_path: Path,
+        wip_ref: str,
+    ) -> bool:
+        """Восстанавливает WIP-снимок `refs/berry/wip/<turn_id>` как незакоммиченные правки."""
+
+        if not wip_ref.startswith(WIP_REF_PREFIX) or not await asyncio.to_thread(
+            mirror_path.is_dir
+        ):
+            return False
+        verify = await self.run_git(
+            ["--git-dir", str(mirror_path), "rev-parse", "--verify", wip_ref],
+            cwd=mirror_path,
+        )
+        if verify.returncode != 0:
+            return False
+        wip_sha = verify.stdout.decode("utf-8", errors="replace").strip()
+        read_res = await self.run_git(
+            ["-C", str(workspace), "read-tree", "--reset", "-u", wip_sha],
+            cwd=workspace,
+        )
+        if read_res.returncode != 0:
+            raise GitCommandError("Не удалось восстановить дерево WIP-снимка")
+        head_res = await self.run_git(["-C", str(workspace), "rev-parse", "HEAD"], cwd=workspace)
+        if head_res.returncode == 0:
+            await self.run_git(
+                ["-C", str(workspace), "reset", "--mixed", "HEAD"],
+                cwd=workspace,
+            )
+        log.info("sandbox.wip_snapshot_restored", wip_ref=wip_ref)
+        return True
+
+    async def delete_wip_ref(
+        self,
+        *,
+        mirror_path: Path,
+        wip_ref: str,
+        project_id: uuid.UUID | None = None,
+    ) -> None:
+        """Удаляет detached-ссылку WIP-снимка после завершения или отмены хода."""
+
+        if not wip_ref.startswith(WIP_REF_PREFIX) or not await asyncio.to_thread(
+            mirror_path.is_dir
+        ):
+            return
+
+        async def _delete() -> None:
+            await self.run_git(
+                ["--git-dir", str(mirror_path), "update-ref", "-d", wip_ref],
+                cwd=mirror_path,
+            )
+
+        if project_id is not None:
+            async with self.mirror_lock(project_id):
+                await _delete()
+        else:
+            await _delete()
 
     def _author_env(self) -> dict[str, str]:
         """Автор коммита из настроек: значения не являются секретами."""

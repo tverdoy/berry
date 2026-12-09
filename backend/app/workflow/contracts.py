@@ -119,6 +119,7 @@ PROVIDER_ERROR_CODES = (
     "provider_bad_request",
     "context_too_large",
     "provider_protocol",
+    "incomplete_stream",
 )
 
 ATTEMPT_ERROR_CODES = (

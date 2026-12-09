@@ -33,7 +33,8 @@ TOOL_KIND_MCP = "mcp"
 TOOL_KIND_SUBAGENT = "subagent"
 TOOL_KINDS = (TOOL_KIND_BUILTIN, TOOL_KIND_MCP, TOOL_KIND_SUBAGENT)
 
-# Статусы вызова тулза в таблице состояния (D2).
+# Статусы вызова тулза в таблице состояния (D2, D8).
+TOOL_CALL_QUEUED = "queued"
 TOOL_CALL_PENDING_APPROVAL = "pending_approval"
 TOOL_CALL_RUNNING = "running"
 TOOL_CALL_SUCCEEDED = "succeeded"
@@ -41,6 +42,7 @@ TOOL_CALL_FAILED = "failed"
 TOOL_CALL_DENIED = "denied"
 TOOL_CALL_CANCELLED = "cancelled"
 TOOL_CALL_STATUSES = (
+    TOOL_CALL_QUEUED,
     TOOL_CALL_PENDING_APPROVAL,
     TOOL_CALL_RUNNING,
     TOOL_CALL_SUCCEEDED,
@@ -489,6 +491,41 @@ class ToolRunContext:
     emit_output_chunk: ToolOutputChunkCallback | None = None
 
 
+class TurnSuspendRequested(Exception):  # noqa: N818 - доменный сигнал приостановки хода
+    """Сигнал двухфазной приостановки хода на ожидании подтверждения человека (D2, D8)."""
+
+    def __init__(
+        self,
+        *,
+        call_id: uuid.UUID,
+        provider_call_id: str,
+        tool_name: str,
+        arguments: dict[str, Any],
+        kind: str,
+        mcp_server_id: uuid.UUID | None = None,
+    ) -> None:
+        super().__init__(f"Требуется подтверждение для вызова {tool_name}")
+        self.call_id = call_id
+        self.provider_call_id = provider_call_id
+        self.tool_name = tool_name
+        self.arguments = arguments
+        self.kind = kind
+        self.mcp_server_id = mcp_server_id
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedToolCall:
+    """Предзаписанный вызов тулза батча в статусе `queued` для durable suspend/resume."""
+
+    call_id: uuid.UUID
+    provider_call_id: str
+    name: str
+    arguments: dict[str, Any]
+    iteration: int
+    position: int
+    arguments_error: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class ToolCallRequest:
     """Запрос на вызов тулза: имя, аргументы и положение в ходе.
@@ -503,6 +540,7 @@ class ToolCallRequest:
     iteration: int
     position: int
     call_id: str
+    arguments_error: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -520,6 +558,7 @@ class ToolOutcome:
     sandbox_run_id: uuid.UUID | None = None
     subagent_session_id: uuid.UUID | None = None
     mcp_server_id: uuid.UUID | None = None
+    provider_call_id: str | None = None
 
 
 class ToolExecutor(Protocol):
@@ -549,6 +588,7 @@ class TurnToolScope:
     turn_id: uuid.UUID
     registry: ToolRegistry
     deadline: datetime | None = None
+    is_subagent: bool = False
 
 
 # Фабрика исполнителя хода: собирается на каждый ход из сервисов и реестра.
@@ -645,6 +685,7 @@ class ApprovalDecisionInfo:
     id: uuid.UUID
     status: str
     comment: str | None = None
+    expires_at: datetime | None = None
 
 
 @runtime_checkable
@@ -663,6 +704,21 @@ class ApprovalBackend(Protocol):
         arguments: dict[str, Any],
         deadline: datetime | None,
     ) -> uuid.UUID: ...
+
+    async def get_approval(
+        self,
+        session: AsyncSession,
+        *,
+        approval_id: uuid.UUID,
+    ) -> ApprovalDecisionInfo | None: ...
+
+    async def expire_approval(
+        self,
+        session: AsyncSession,
+        *,
+        workspace_id: uuid.UUID,
+        approval_id: uuid.UUID,
+    ) -> ApprovalDecisionInfo | None: ...
 
     async def wait_for_decision(
         self,

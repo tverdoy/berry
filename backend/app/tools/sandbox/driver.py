@@ -217,6 +217,12 @@ class SubprocessCommandRunner:
             process.kill()
             await process.communicate()
             raise CommandTimeoutError("Процесс не завершился за отведённое время") from None
+        except asyncio.CancelledError:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(process.wait(), timeout=2.0)
+            raise
         returncode = process.returncode if process.returncode is not None else 0
         return CommandResult(returncode=returncode, stdout=stdout, stderr=stderr)
 

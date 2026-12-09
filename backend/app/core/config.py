@@ -83,10 +83,14 @@ class Settings(BaseSettings):
 
     # Agent runtime: вызовы моделей, ходы, поток и компактизация контекста.
     agent_provider_timeout_seconds: float = Field(default=60.0, gt=0)
+    agent_provider_connect_timeout_seconds: float = Field(default=10.0, gt=0)
+    agent_provider_write_timeout_seconds: float = Field(default=30.0, gt=0)
+    agent_provider_max_retries: int = Field(default=2, ge=0, le=5)
     agent_turn_timeout_seconds: float = Field(default=600.0, gt=0)
     agent_compaction_threshold: float = Field(default=0.8, gt=0, le=1)
     agent_compaction_keep_messages: int = Field(default=6, ge=1)
     agent_stream_retention_hours: int = Field(default=24, ge=1)
+    agent_stream_batch_ms: int = Field(default=75, ge=0, le=5000)
     agent_max_concurrent_turns: int = Field(default=4, ge=1)
     # Предел ходов, ожидающих решения человека: они не занимают слот активного пула (D8).
     agent_max_concurrent_waiting_turns: int = Field(default=16, ge=1)
@@ -99,6 +103,7 @@ class Settings(BaseSettings):
     agent_approval_timeout_seconds: int = Field(default=600, ge=1)
     agent_approval_poll_seconds: float = Field(default=1.0, gt=0)
     agent_subagent_max_iterations: int = Field(default=10, ge=1)
+    agent_subagent_timeout_seconds: float = Field(default=180.0, gt=0)
     tool_result_max_bytes: int = Field(default=65536, ge=1)
 
     # Песочница: контейнер на ход и рабочая копия репозитория (D5, D6, D18).

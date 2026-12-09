@@ -102,6 +102,8 @@ class TurnResponse(BaseModel):
     attempts: list[dict[str, object]]
     error_code: str | None
     cancel_requested: bool
+    current_iteration: int = 0
+    active_elapsed_ms: int = 0
     started_at: datetime | None
     finished_at: datetime | None
     created_at: datetime
@@ -116,6 +118,7 @@ class MessageResponse(BaseModel):
     session_id: uuid.UUID
     role: str
     content: str
+    blocks: list[dict[str, object]] | None = None
     seq: int
     client_message_id: str | None
     covers_through_seq: int | None
@@ -144,7 +147,9 @@ class SessionTotalsResponse(BaseModel):
     input_tokens: int
     output_tokens: int
     cached_tokens: int
-    costs: dict[str, float]
+    cache_creation_tokens: int = 0
+    reasoning_tokens: int = 0
+    costs: dict[str, str]
 
 
 class UsageResponse(BaseModel):
@@ -158,6 +163,8 @@ class UsageResponse(BaseModel):
     input_tokens: int
     output_tokens: int
     cached_tokens: int
+    cache_creation_tokens: int = 0
+    reasoning_tokens: int = 0
     # Стоимость — точная десятичная строка: float потерял бы разряды цены.
     cost: str | None
     currency: str | None
@@ -182,6 +189,7 @@ class ToolCallResponse(BaseModel):
     turn_id: uuid.UUID
     seq: int
     iteration: int
+    provider_call_id: str | None = None
     name: str
     kind: str
     arguments: dict[str, object]
@@ -252,6 +260,8 @@ def _turn_response(turn: AgentTurn) -> TurnResponse:
         attempts=list(turn.attempts),
         error_code=turn.error_code,
         cancel_requested=turn.cancel_requested,
+        current_iteration=turn.current_iteration,
+        active_elapsed_ms=turn.active_elapsed_ms,
         started_at=turn.started_at,
         finished_at=turn.finished_at,
         created_at=turn.created_at,
@@ -274,6 +284,7 @@ def _message_response(message: AgentMessage) -> MessageResponse:
         session_id=message.session_id,
         role=message.role,
         content=message.content,
+        blocks=list(message.blocks) if message.blocks is not None else None,
         seq=message.seq,
         client_message_id=message.client_message_id,
         covers_through_seq=message.covers_through_seq,
@@ -293,6 +304,8 @@ def _usage_response(row: AgentUsage) -> UsageResponse:
         input_tokens=row.input_tokens,
         output_tokens=row.output_tokens,
         cached_tokens=row.cached_tokens,
+        cache_creation_tokens=row.cache_creation_tokens,
+        reasoning_tokens=row.reasoning_tokens,
         cost=None if row.cost is None else str(row.cost),
         currency=row.currency,
         purpose=row.purpose,
@@ -314,6 +327,7 @@ def _tool_call_response(call: AgentToolCall, approval: Approval | None) -> ToolC
         turn_id=call.turn_id,
         seq=call.seq,
         iteration=call.iteration,
+        provider_call_id=call.provider_call_id,
         name=call.name,
         kind=call.kind,
         arguments=safe_args if isinstance(safe_args, dict) else {},
@@ -531,7 +545,9 @@ async def session_totals_endpoint(
         input_tokens=totals.input_tokens,
         output_tokens=totals.output_tokens,
         cached_tokens=totals.cached_tokens,
-        costs={currency: float(amount) for currency, amount in totals.costs.items()},
+        cache_creation_tokens=totals.cache_creation_tokens,
+        reasoning_tokens=totals.reasoning_tokens,
+        costs={currency: str(amount) for currency, amount in totals.costs.items()},
     )
 
 

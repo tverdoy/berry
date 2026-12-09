@@ -134,12 +134,12 @@ async def test_successful_turn_streams_events_and_records_usage(
         (MESSAGE_ROLE_ASSISTANT, "Привет, мир"),
     ]
     events = await read_stream_events(db_session, setup.session_id)
-    assert [event.type for event in events] == [
-        STREAM_TURN_STARTED,
-        STREAM_DELTA,
-        STREAM_DELTA,
-        STREAM_TURN_COMPLETED,
-    ]
+    # Батчинг дельт (50–100 мс) может объединить быстрые фрагменты в один `delta`.
+    assert events[0].type == STREAM_TURN_STARTED
+    assert events[-1].type == STREAM_TURN_COMPLETED
+    delta_events = [event for event in events if event.type == STREAM_DELTA]
+    assert len(delta_events) >= 1
+    assert "".join(str(event.data.get("text") or "") for event in delta_events) == "Привет, мир"
     assert stream_text(events) == "Привет, мир"
     assert events[-1].data["input_tokens"] == 1000
     assert events[-1].data["cost"] == "0.005730"
@@ -267,12 +267,11 @@ async def test_failure_after_first_fragment_fails_turn_and_keeps_partial_text(
     assert messages[-1].role == MESSAGE_ROLE_ASSISTANT
     assert messages[-1].content == "часть ответа"
     events = await read_stream_events(db_session, setup.session_id)
-    assert [event.type for event in events] == [
-        STREAM_TURN_STARTED,
-        STREAM_DELTA,
-        STREAM_DELTA,
-        STREAM_TURN_FAILED,
-    ]
+    assert events[0].type == STREAM_TURN_STARTED
+    assert events[-1].type == STREAM_TURN_FAILED
+    delta_events = [event for event in events if event.type == STREAM_DELTA]
+    assert len(delta_events) >= 1
+    assert "".join(str(event.data.get("text") or "") for event in delta_events) == "часть ответа"
 
 
 async def test_exhausted_chain_fails_turn_with_all_attempts(
@@ -531,7 +530,9 @@ async def test_compaction_creates_summary_before_model_call(
     assert len(messages) == 11
     assert _text(adapter.requests[0].messages[0]) == COMPACTION_SYSTEM_PROMPT
     assert len(adapter.requests[0].messages) == 4
-    assert len(adapter.requests[1].messages) == 8
+    # Санитайзер гарантирует ведущее `user`-сообщение сразу после summary, не начиная с `assistant`.
+    assert len(adapter.requests[1].messages) == 9
+    assert adapter.requests[1].messages[2].role == "user"
     # Идентификатор диалога одинаков для сжатия и для ответа: шлюз маршрутизирует по нему.
     assert [item.session_id for item in adapter.requests] == [str(setup.session_id)] * 2
     assert SUMMARY_PREFIX in _text(adapter.requests[1].messages[1])

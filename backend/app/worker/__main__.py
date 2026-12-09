@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import signal
 
+from app.agent.adapters import close_shared_clients
 from app.bootstrap import ensure_bootstrapped
 from app.core.config import Settings, get_settings, validate_settings
 from app.core.db import dispose_engine
@@ -54,6 +55,7 @@ async def main() -> None:
             serve_metrics(settings.worker_metrics_host, settings.worker_metrics_port, stop),
         )
     finally:
+        await close_shared_clients()
         shutdown_tracing()
         await dispose_engine()
 

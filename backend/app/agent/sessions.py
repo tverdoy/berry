@@ -47,6 +47,8 @@ class SessionTotals:
     output_tokens: int
     cached_tokens: int
     costs: dict[str, Decimal]
+    cache_creation_tokens: int = 0
+    reasoning_tokens: int = 0
 
 
 async def create_session(
@@ -272,6 +274,8 @@ async def session_totals(session: AsyncSession, *, agent_session: AgentSession) 
                 func.coalesce(func.sum(AgentUsage.input_tokens), 0),
                 func.coalesce(func.sum(AgentUsage.output_tokens), 0),
                 func.coalesce(func.sum(AgentUsage.cached_tokens), 0),
+                func.coalesce(func.sum(AgentUsage.cache_creation_tokens), 0),
+                func.coalesce(func.sum(AgentUsage.reasoning_tokens), 0),
             ).where(AgentUsage.session_id == agent_session.id)
         )
     ).one()
@@ -293,6 +297,8 @@ async def session_totals(session: AsyncSession, *, agent_session: AgentSession) 
         output_tokens=int(tokens[1]),
         cached_tokens=int(tokens[2]),
         costs=totals,
+        cache_creation_tokens=int(tokens[3]),
+        reasoning_tokens=int(tokens[4]),
     )
 
 

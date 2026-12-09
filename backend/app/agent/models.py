@@ -53,11 +53,14 @@ MESSAGE_ROLE_SUMMARY = "summary"
 MESSAGE_ROLE_TOOL = "tool"
 TURN_QUEUED = "queued"
 TURN_RUNNING = "running"
+TURN_WAITING_HUMAN = "waiting_human"
 TURN_SUCCEEDED = "succeeded"
 TURN_FAILED = "failed"
 TURN_CANCELLED = "cancelled"
 STREAM_TURN_STARTED = "turn_started"
 STREAM_DELTA = "delta"
+STREAM_THINKING_DELTA = "thinking_delta"
+STREAM_TURN_WAITING_HUMAN = "turn_waiting_human"
 STREAM_TURN_COMPLETED = "turn_completed"
 STREAM_TURN_FAILED = "turn_failed"
 STREAM_TURN_CANCELLED = "turn_cancelled"
@@ -90,6 +93,8 @@ STREAM_EVENT_TYPES = (
     STREAM_QUESTION_ANSWERED,
     STREAM_SURFACE_OPEN,
     STREAM_TOOL_OUTPUT_CHUNK,
+    STREAM_THINKING_DELTA,
+    STREAM_TURN_WAITING_HUMAN,
 )
 # Ограничение типа события потока собирается из списка типов: набор один.
 STREAM_EVENT_TYPE_CHECK = (
@@ -125,6 +130,10 @@ class ModelProvider(Base):
     base_url: Mapped[str] = mapped_column(String(512), nullable=False)
     encrypted_key: Mapped[str] = mapped_column(Text, nullable=False)
     key_mask: Mapped[str] = mapped_column(String(32), nullable=False)
+    # Пользовательские HTTP-заголовки провайдера (v2, D8; без глобального x-opencode-session).
+    extra_headers: Mapped[dict[str, str]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -160,11 +169,29 @@ class ProviderModel(Base):
     supports_tools: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     supports_images: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     supports_prompt_caching: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    supports_extended_thinking: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    supports_stream_options: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    supports_temperature: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    max_tokens_param: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="max_tokens", server_default="max_tokens"
+    )
     context_window: Mapped[int] = mapped_column(Integer, nullable=False)
     max_output_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
     input_price_per_million: Mapped[Decimal | None] = mapped_column(Numeric(14, 6), nullable=True)
     output_price_per_million: Mapped[Decimal | None] = mapped_column(Numeric(14, 6), nullable=True)
     cached_price_per_million: Mapped[Decimal | None] = mapped_column(Numeric(14, 6), nullable=True)
+    cache_creation_price_per_million: Mapped[Decimal | None] = mapped_column(
+        Numeric(14, 6), nullable=True
+    )
+    reasoning_price_per_million: Mapped[Decimal | None] = mapped_column(
+        Numeric(14, 6), nullable=True
+    )
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default=CURRENCY_USD)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -323,14 +350,14 @@ class AgentTurn(Base):
     __tablename__ = "agent_turns"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')",
+            "status IN ('queued', 'running', 'waiting_human', 'succeeded', 'failed', 'cancelled')",
             name="agent_turns_status",
         ),
         Index(
             "uq_agent_turns_active",
             "session_id",
             unique=True,
-            postgresql_where=text("status IN ('queued', 'running')"),
+            postgresql_where=text("status IN ('queued', 'running', 'waiting_human')"),
         ),
         Index("ix_agent_turns_session_id", "session_id"),
         Index(
@@ -360,6 +387,13 @@ class AgentTurn(Base):
     lease_expires_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    current_iteration: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    active_elapsed_ms: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    wip_ref: Mapped[str | None] = mapped_column(String(256), nullable=True)
     attempts: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -403,6 +437,7 @@ class AgentMessage(Base):
     )
     role: Mapped[str] = mapped_column(String(16), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    blocks: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
     seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
     client_message_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     covers_through_seq: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
@@ -477,6 +512,12 @@ class AgentUsage(Base):
     input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     cached_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cache_creation_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    reasoning_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     cost: Mapped[Decimal | None] = mapped_column(Numeric(14, 6), nullable=True)
     currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
     purpose: Mapped[str] = mapped_column(String(16), nullable=False, default=USAGE_PURPOSE_TURN)

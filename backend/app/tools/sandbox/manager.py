@@ -62,10 +62,15 @@ from app.tools.sandbox.driver import (
     SubprocessCommandRunner,
 )
 from app.tools.sandbox.git import (
+    WIP_REF_PREFIX,
+    WIP_TARBALL_PREFIX,
     HostGitService,
     RepositoryConfig,
+    delete_wip_tarball,
     repository_config,
+    restore_wip_tarball,
     session_branch,
+    snapshot_wip_tarball,
     task_branch,
 )
 
@@ -428,13 +433,47 @@ class SandboxManagerImpl:
                 return task_branch(agent_session.task_id)
         return session_branch(ctx.session_id)
 
-    async def _prepare_workspace(self, ctx: ToolRunContext, state: SandboxState) -> None:
-        """Готовит рабочую копию на персистентной ветке задачи/сессии в зеркале проекта (D5)."""
+    async def snapshot_wip(self, turn_id: uuid.UUID) -> str | None:
+        """Сохраняет незакоммиченные правки текущей песочницы в WIP-снимок для durable suspend."""
 
+        state = self._state
+        if state is None:
+            return None
+        if state.mirror_path is not None and self._git is not None:
+            return await self._git.snapshot_wip(
+                workspace=state.workspace_path,
+                mirror_path=state.mirror_path,
+                turn_id=turn_id,
+            )
+        return snapshot_wip_tarball(
+            state.workspace_path,
+            sandbox_root=self.sandbox_root,
+            turn_id=turn_id,
+        )
+
+    async def _load_turn_wip_ref(self, turn_id: uuid.UUID) -> str | None:
+        from app.agent.models import AgentTurn
+
+        async with self._session_factory() as session:
+            turn = await session.get(AgentTurn, turn_id)
+            return turn.wip_ref if turn is not None else None
+
+    async def _prepare_workspace(self, ctx: ToolRunContext, state: SandboxState) -> None:
+        """Готовит рабочую копию на персистентной ветке задачи/сессии и восстанавливает WIP."""
+
+        wip_ref = await self._load_turn_wip_ref(ctx.turn_id)
         if self._git is None:
+            if wip_ref and wip_ref.startswith(WIP_TARBALL_PREFIX):
+                restore_wip_tarball(
+                    state.workspace_path, sandbox_root=self.sandbox_root, wip_ref=wip_ref
+                )
             return
         config = await self._load_repository(ctx)
         if config is None:
+            if wip_ref and wip_ref.startswith(WIP_TARBALL_PREFIX):
+                restore_wip_tarball(
+                    state.workspace_path, sandbox_root=self.sandbox_root, wip_ref=wip_ref
+                )
             return
         branch = await self._resolve_branch(ctx)
         worktree = await self._git.prepare_worktree(
@@ -443,6 +482,12 @@ class SandboxManagerImpl:
         state.branch = worktree.branch
         state.base_commit = worktree.base_commit
         state.mirror_path = worktree.mirror_path
+        if wip_ref and wip_ref.startswith(WIP_REF_PREFIX):
+            await self._git.restore_wip(
+                workspace=state.workspace_path,
+                mirror_path=worktree.mirror_path,
+                wip_ref=wip_ref,
+            )
         if config.token:
             self._secrets.append(config.token)
 
@@ -754,6 +799,29 @@ class SandboxManagerImpl:
                 idempotency_key=f"sandbox_run:{state.id}:failed",
                 workspace_id=state.workspace_id,
             )
+
+
+async def cleanup_turn_wip_snapshot(
+    *,
+    sandbox_root: Path,
+    project_id: uuid.UUID,
+    wip_ref: str | None,
+    git: HostGitService | None = None,
+) -> None:
+    """Удаляет WIP-снимок (detached git ref или tarball) после финализации или отмены хода."""
+
+    if not wip_ref:
+        return
+    resolved_root = await asyncio.to_thread(sandbox_root.resolve)
+    if wip_ref.startswith(WIP_TARBALL_PREFIX):
+        await asyncio.to_thread(delete_wip_tarball, sandbox_root=resolved_root, wip_ref=wip_ref)
+        return
+    if wip_ref.startswith(WIP_REF_PREFIX):
+        mirror = resolved_root / "mirrors" / f"{project_id}.git"
+        if not await asyncio.to_thread(mirror.is_dir):
+            return
+        service = git or HostGitService(sandbox_root=resolved_root)
+        await service.delete_wip_ref(mirror_path=mirror, wip_ref=wip_ref, project_id=project_id)
 
 
 def _elapsed_seconds(started_at: datetime | None) -> float:

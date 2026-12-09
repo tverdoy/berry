@@ -158,6 +158,7 @@ class AgentToolCall(Base):
     seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
     iteration: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    provider_call_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     kind: Mapped[str] = mapped_column(
         String(16), nullable=False, default=TOOL_KIND_BUILTIN, server_default=TOOL_KIND_BUILTIN

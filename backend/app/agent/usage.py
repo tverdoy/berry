@@ -11,7 +11,7 @@ import uuid
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.adapters import Usage
@@ -41,28 +41,98 @@ class Cost:
     currency: str
 
 
-def calculate_cost(model: ProviderModel, usage: Usage) -> Cost | None:
-    """Стоимость вызова по ценам модели; без цен входа и выхода стоимости нет.
+@dataclass(frozen=True, slots=True)
+class TurnUsageTotals:
+    """Точная сводка расхода по всем записям `AgentUsage` одного хода (включая саб-агентов)."""
 
-    `usage.input_tokens` включает кэшированные токены: они тарифицируются по цене кэша,
-    а если она не задана — по цене входа. Так входные токены не считаются дважды.
+    input_tokens: int
+    output_tokens: int
+    cached_tokens: int
+    cache_creation_tokens: int
+    reasoning_tokens: int
+    costs: dict[str, Decimal]
+
+
+def calculate_cost(model: ProviderModel, usage: Usage) -> Cost | None:
+    """Стоимость вызова по ценам модели (v2, D8): cache_read, cache_creation и reasoning.
+
+    `usage.input_tokens` включает кэшированные токены (`cached_tokens` и
+    `cache_creation_tokens`), `usage.output_tokens` включает `reasoning_tokens` —
+    так входные и выходные токены никогда не тарифицируются дважды.
     """
 
     if model.input_price_per_million is None or model.output_price_per_million is None:
         return None
-    cached_price = model.cached_price_per_million
-    if cached_price is None:
-        cached_price = model.input_price_per_million
-    cached = min(usage.cached_tokens, usage.input_tokens)
-    fresh = usage.input_tokens - cached
+    cached_price = (
+        model.cached_price_per_million
+        if model.cached_price_per_million is not None
+        else model.input_price_per_million
+    )
+    cache_creation_price = (
+        model.cache_creation_price_per_million
+        if model.cache_creation_price_per_million is not None
+        else model.input_price_per_million
+    )
+    reasoning_price = (
+        model.reasoning_price_per_million
+        if model.reasoning_price_per_million is not None
+        else model.output_price_per_million
+    )
+    cached_read = min(max(usage.cached_tokens, 0), max(usage.input_tokens, 0))
+    remaining_input = max(usage.input_tokens - cached_read, 0)
+    cache_create = min(max(usage.cache_creation_tokens, 0), remaining_input)
+    fresh_input = max(remaining_input - cache_create, 0)
+
+    reasoning = min(max(usage.reasoning_tokens, 0), max(usage.output_tokens, 0))
+    regular_output = max(usage.output_tokens - reasoning, 0)
+
     total = (
-        Decimal(fresh) * model.input_price_per_million
-        + Decimal(cached) * cached_price
-        + Decimal(usage.output_tokens) * model.output_price_per_million
+        Decimal(fresh_input) * model.input_price_per_million
+        + Decimal(cached_read) * cached_price
+        + Decimal(cache_create) * cache_creation_price
+        + Decimal(regular_output) * model.output_price_per_million
+        + Decimal(reasoning) * reasoning_price
     ) / TOKENS_PER_PRICE_UNIT
     return Cost(
         amount=total.quantize(COST_QUANTUM, rounding=ROUND_HALF_UP),
         currency=model.currency,
+    )
+
+
+async def turn_usage_totals(session: AsyncSession, *, turn_id: uuid.UUID) -> TurnUsageTotals:
+    """Суммирует токены и точные десятичные стоимости всех вызовов хода (включая саб-агентов)."""
+
+    tokens = (
+        await session.execute(
+            select(
+                func.coalesce(func.sum(AgentUsage.input_tokens), 0),
+                func.coalesce(func.sum(AgentUsage.output_tokens), 0),
+                func.coalesce(func.sum(AgentUsage.cached_tokens), 0),
+                func.coalesce(func.sum(AgentUsage.cache_creation_tokens), 0),
+                func.coalesce(func.sum(AgentUsage.reasoning_tokens), 0),
+            ).where(AgentUsage.turn_id == turn_id)
+        )
+    ).one()
+    cost_rows = await session.execute(
+        select(AgentUsage.currency, func.sum(AgentUsage.cost))
+        .where(
+            AgentUsage.turn_id == turn_id,
+            AgentUsage.cost.is_not(None),
+            AgentUsage.currency.is_not(None),
+        )
+        .group_by(AgentUsage.currency)
+    )
+    costs: dict[str, Decimal] = {}
+    for currency, total in cost_rows.all():
+        if currency is not None and total is not None:
+            costs[str(currency)] = Decimal(total).quantize(COST_QUANTUM, rounding=ROUND_HALF_UP)
+    return TurnUsageTotals(
+        input_tokens=int(tokens[0]),
+        output_tokens=int(tokens[1]),
+        cached_tokens=int(tokens[2]),
+        cache_creation_tokens=int(tokens[3]),
+        reasoning_tokens=int(tokens[4]),
+        costs=costs,
     )
 
 
@@ -109,6 +179,8 @@ async def record_usage(
         input_tokens=usage.input_tokens,
         output_tokens=usage.output_tokens,
         cached_tokens=usage.cached_tokens,
+        cache_creation_tokens=usage.cache_creation_tokens,
+        reasoning_tokens=usage.reasoning_tokens,
         cost=cost.amount if cost is not None else None,
         currency=cost.currency if cost is not None else None,
         purpose=purpose,
@@ -130,6 +202,8 @@ async def record_usage(
             "input_tokens": usage.input_tokens,
             "output_tokens": usage.output_tokens,
             "cached_tokens": usage.cached_tokens,
+            "cache_creation_tokens": usage.cache_creation_tokens,
+            "reasoning_tokens": usage.reasoning_tokens,
             # Стоимость — точная десятичная строка: float потерял бы разряды цены.
             "cost": str(cost.amount) if cost is not None else None,
             "currency": cost.currency if cost is not None else None,

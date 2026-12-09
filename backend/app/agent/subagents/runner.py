@@ -1,14 +1,20 @@
-"""Порождение саб-агента: дочерняя сессия, свой ход и урезанный реестр тулзов (D9).
+"""Порождение саб-агента v2: `child_turn_id`, наследование роли/цепочки и таймаут (D8, D9).
 
-Саб-агент — дочерняя сессия агента с собственным ходом: задание приходит сообщением
-пользователя, ответ — сообщением ассистента. Набор тулзов сужается до набора роли
-родительской сессии без `subagent_spawn` (глубина 1) и, если модель указала
-`allowed_tools`, до перечисленных. Песочница — родительского хода, а расход моделей
-пишется в сессию родителя с назначением `subagent` и ссылкой на дочернюю сессию.
+Ключевые исправления v2:
+- `TurnToolScope` дочернего хода получает `turn_id=child_turn_id` и `is_subagent=True`:
+  очистка при завершении саб-агента затрагивает ТОЛЬКО дочерний ход и никогда не отменяет
+  открытые вызовы/подтверждения родителя.
+- Дочерняя сессия наследует `role_key` и цепочку моделей родителя.
+- Исполнение саб-агента ограничено отдельным таймаутом `BERRY_AGENT_SUBAGENT_TIMEOUT_SECONDS`.
+- Возвращается полный структурированный итог работы саб-агента, а расход агрегируется в
+  родительском ходе (`STREAM_TURN_COMPLETED` / `GET .../usage`).
+- Интерактивное подтверждение в саб-агенте запрещено: `approval_required` тулзы скрываются
+  из `definitions()`, а при явном вызове получают `subagent_approval_not_supported`.
 """
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -38,20 +44,20 @@ from app.agent.runtime import (
     MODEL_NOT_CONFIGURED_CODE,
     TurnState,
     UsageTarget,
-    compact_conversation,
     run_turn_loop,
     turn_cancel_probe,
 )
 from app.agent.sessions import create_subagent_session
 from app.agent.stream import append_event, subagent_completed_data, subagent_started_data
 from app.agent.subagents.deps import SubagentDeps
-from app.agent.turns import FINAL_STATUSES, fail_turn, mark_running, start_child_turn
+from app.agent.turns import FINAL_STATUSES, cancel_turn, fail_turn, mark_running, start_child_turn
 from app.core.config import get_settings
 from app.core.db import session_scope
 from app.events.publisher import publish
 from app.identity.models import Project
 from app.observability.metrics import record_subagent
 from app.tools.contracts import (
+    TOOL_MODE_APPROVAL_REQUIRED,
     ToolBinding,
     ToolCancelled,
     ToolRegistry,
@@ -66,38 +72,48 @@ from app.tools.models import AgentToolCall
 SUBAGENT_TOOL_NAME = "subagent_spawn"
 SUBAGENT_TITLE = "Саб-агент"
 SUBAGENT_EMPTY_ANSWER = "Саб-агент не ответил"
+SUBAGENT_TIMEOUT_CODE = "subagent_timeout"
 MAX_ALLOWED_TOOLS = 32
+MAX_SUMMARY_CHARS = 16_000
 
 
 class _SubagentRegistry:
-    """Реестр саб-агента: подмножество тулзов родителя (D9)."""
+    """Реестр саб-агента: тулзы родителя без `subagent_spawn` и `approval_required`."""
 
     def __init__(self, parent: ToolRegistry, names: tuple[str, ...]) -> None:
         self._parent = parent
         self._names = names
 
     def definitions(self) -> tuple[ToolDefinition, ...]:
-        return tuple(item for item in self._parent.definitions() if item.name in self._names)
+        mode_fn = cast("Callable[[str], str | None] | None", getattr(self._parent, "mode", None))
+        result: list[ToolDefinition] = []
+        for item in self._parent.definitions():
+            if item.name not in self._names:
+                continue
+            # Скрываем из описаний модели тулзы, требующие интерактивного подтверждения.
+            if mode_fn is not None and mode_fn(item.name) == TOOL_MODE_APPROVAL_REQUIRED:
+                continue
+            result.append(item)
+        return tuple(result)
 
     def get(self, name: str) -> ToolBinding | None:
         if name not in self._names:
             return None
         return self._parent.get(name)
 
+    def mode(self, name: str) -> str | None:
+        mode_fn = cast("Callable[[str], str | None] | None", getattr(self._parent, "mode", None))
+        return mode_fn(name) if mode_fn is not None else None
+
+    def command_rules(self, name: str) -> Any:
+        rules_fn = cast("Callable[[str], Any] | None", getattr(self._parent, "command_rules", None))
+        return rules_fn(name) if rules_fn is not None else None
+
 
 def build_subagent_registry(
     parent: ToolRegistry, *, allowed: Sequence[str] | None = None
 ) -> ToolRegistry:
-    """Реестр саб-агента: набор роли без `subagent_spawn` и по списку разрешённых.
-
-    Набор тулзов роли приходит в ход через реестр родителя: сборка хода сужает реестр
-    до тулзов роли сессии, поэтому саб-агент получает те же тулзы, но без порождения
-    саб-агентов (D2, D9).
-
-    Вложенное порождение запрещено: тулз `subagent_spawn` в реестр саб-агента не
-    попадает, поэтому модель получает ошибку вместо второй дочерней сессии (D9).
-    Тулз вне набора роли саб-агенту неизвестен: его вызов получает `tool_not_found`.
-    """
+    """Реестр саб-агента: набор роли без `subagent_spawn` и по списку разрешённых (D9)."""
 
     names = [name for name in _known_names(parent) if name != SUBAGENT_TOOL_NAME]
     if allowed is not None:
@@ -107,12 +123,7 @@ def build_subagent_registry(
 
 
 def _known_names(parent: ToolRegistry) -> tuple[str, ...]:
-    """Имена тулзов, известные реестру родителя: и предложенные, и отключённые.
-
-    Отключённый политикой проекта тулз остаётся известным реестру: вызов получает
-    `tool_disabled`, а не `tool_not_found` (D3). Реестр без списка имён (подменённый
-    в тестах) даёт только те тулзы, которые предложены модели.
-    """
+    """Имена тулзов, известные реестру родителя: и предложенные, и отключённые."""
 
     known = cast("Callable[[], tuple[str, ...]] | None", getattr(parent, "names", None))
     if known is not None:
@@ -121,18 +132,13 @@ def _known_names(parent: ToolRegistry) -> tuple[str, ...]:
 
 
 class SubagentRunner:
-    """Порождает дочернюю сессию и исполняет её ход (D9)."""
+    """Порождает дочернюю сессию и исполняет её ход с изоляцией `child_turn_id` (D8, D9)."""
 
     def __init__(self, deps: SubagentDeps) -> None:
         self._deps = deps
 
     async def spawn(self, arguments: dict[str, Any], ctx: ToolRunContext) -> ToolResult:
-        """Запускает саб-агента и возвращает его ответ родителю.
-
-        Отказ саб-агента возвращается результатом тулза с ошибкой: ход родителя
-        продолжается (D9). Отмена родительского хода поднимает `ToolCancelled`:
-        вызов переходит в отмену, а не в ошибку тулза.
-        """
+        """Запускает саб-агента и возвращает его структурированный итог родителю."""
 
         task = _task_text(arguments)
         if not task:
@@ -150,10 +156,14 @@ class SubagentRunner:
         allowed = _allowed_tools(arguments)
         registry = build_subagent_registry(self._deps.scope.registry, allowed=allowed)
         started = time.monotonic()
-        child_session_id, child_turn_id = await self._create_child(ctx, task)
+        child_session_id, child_turn_id, parent_role_key = await self._create_child(ctx, task)
         await self._publish_started(ctx, child_session_id=child_session_id, task=task)
         status, answer, error_code = await self._run_child(
-            ctx, child_session_id=child_session_id, child_turn_id=child_turn_id, registry=registry
+            ctx,
+            child_session_id=child_session_id,
+            child_turn_id=child_turn_id,
+            parent_role_key=parent_role_key,
+            registry=registry,
         )
         duration_ms = int((time.monotonic() - started) * 1000)
         await self._publish_completed(
@@ -168,7 +178,6 @@ class SubagentRunner:
         if status == TURN_SUCCEEDED:
             return ToolResult(content=answer or SUBAGENT_EMPTY_ANSWER)
         if status == TURN_CANCELLED:
-            # Отменён родительский ход: вызов переходит в отмену, а не в ошибку (D9).
             raise ToolCancelled("Родительский ход отменён во время работы саб-агента")
         return ToolResult(
             content=f"Саб-агент завершился отказом ({error_code or status})",
@@ -176,10 +185,14 @@ class SubagentRunner:
             error_code=error_code or "subagent_failed",
         )
 
-    async def _create_child(self, ctx: ToolRunContext, task: str) -> tuple[uuid.UUID, uuid.UUID]:
-        """Дочерняя сессия и её ход: задание становится сообщением пользователя."""
+    async def _create_child(
+        self, ctx: ToolRunContext, task: str
+    ) -> tuple[uuid.UUID, uuid.UUID, str | None]:
+        """Дочерняя сессия (наследует `role_key` родителя) и её ход."""
 
         async with session_scope() as session:
+            parent_session = await session.get(AgentSession, ctx.session_id)
+            parent_role_key = parent_session.role_key if parent_session is not None else None
             child = await create_subagent_session(
                 session,
                 workspace_id=ctx.workspace_id,
@@ -188,10 +201,13 @@ class SubagentRunner:
                 parent_turn_id=ctx.turn_id,
                 title=SUBAGENT_TITLE,
             )
+            if parent_role_key is not None:
+                child.role_key = parent_role_key
+                await session.flush()
             turn = await start_child_turn(session, agent_session=child, content=task)
             await mark_running(session, turn=turn)
             await _link_tool_call(session, tool_call_id=ctx.tool_call_id, child_session_id=child.id)
-            return child.id, turn.id
+            return child.id, turn.id, parent_role_key
 
     async def _publish_started(
         self, ctx: ToolRunContext, *, child_session_id: uuid.UUID, task: str
@@ -278,21 +294,22 @@ class SubagentRunner:
         *,
         child_session_id: uuid.UUID,
         child_turn_id: uuid.UUID,
+        parent_role_key: str | None,
         registry: ToolRegistry,
     ) -> tuple[str, str, str | None]:
-        """Ход саб-агента: тот же цикл, что у хода родителя (D1).
-
-        Расход пишется в сессию родителя с назначением `subagent`, а отмена родительского
-        хода останавливает саб-агента (D9).
-        """
+        """Ход саб-агента с собственным `child_turn_id`, наследованием роли и таймаутом."""
 
         settings = get_settings()
         async with session_scope() as session:
             child = await session.get(AgentSession, child_session_id)
             if child is None:
                 return TURN_FAILED, "", "child_session_missing"
+            # Наследуем цепочку моделей родительского профиля/роли (D8).
             chain = await resolve_chain(
-                session, workspace_id=ctx.workspace_id, project_id=ctx.project_id
+                session,
+                workspace_id=ctx.workspace_id,
+                project_id=ctx.project_id,
+                role_key=parent_role_key,
             )
             project = await session.get(Project, ctx.project_id)
             system_prompt = build_system_prompt(project.name if project is not None else "проект")
@@ -311,45 +328,45 @@ class SubagentRunner:
         )
         executor = None
         if self._deps.executor_factory is not None:
-            # Песочница и одобрения — родительского хода: у дочернего хода своя сессия,
-            # но тот же контейнер и тот же родительский ход в учёте (D9).
+            # Привязываем исполнитель к `child_turn_id` и `is_subagent=True`:
+            # `executor.aclose()` очистит ТОЛЬКО дочерний ход, а не родительский!
             scope = TurnToolScope(
                 workspace_id=ctx.workspace_id,
                 project_id=ctx.project_id,
                 session_id=child_session_id,
-                turn_id=ctx.turn_id,
+                turn_id=child_turn_id,
                 registry=registry,
                 deadline=ctx.deadline,
+                is_subagent=True,
             )
             executor = self._deps.executor_factory(scope)
         try:
-            conversation = await compact_conversation(
-                state,
-                chain=chain,
-                conversation=conversation,
-                system_prompt=system_prompt,
-                factory=self._deps.adapter_factory,
-            )
-            status = await run_turn_loop(
-                state,
-                chain=chain,
-                conversation=conversation,
-                system_prompt=system_prompt,
-                registry=registry,
-                factory=self._deps.adapter_factory,
-                executor=executor,
-                probe=turn_cancel_probe(ctx.turn_id),
-                usage_target=UsageTarget(
-                    session_id=ctx.session_id,
-                    turn_id=ctx.turn_id,
-                    purpose=USAGE_PURPOSE_SUBAGENT,
-                    subagent_session_id=child_session_id,
-                ),
-                max_iterations=settings.agent_subagent_max_iterations,
-            )
+            async with asyncio.timeout(settings.agent_subagent_timeout_seconds):
+                status = await run_turn_loop(
+                    state,
+                    chain=chain,
+                    conversation=conversation,
+                    system_prompt=system_prompt,
+                    registry=registry,
+                    factory=self._deps.adapter_factory,
+                    executor=executor,
+                    probe=turn_cancel_probe(ctx.turn_id),
+                    usage_target=UsageTarget(
+                        session_id=ctx.session_id,
+                        turn_id=ctx.turn_id,
+                        purpose=USAGE_PURPOSE_SUBAGENT,
+                        subagent_session_id=child_session_id,
+                    ),
+                    max_iterations=settings.agent_subagent_max_iterations,
+                    allow_durable_suspend=False,
+                )
+        except asyncio.CancelledError:
+            await self._cancel_child(child_turn_id)
+            raise
+        except TimeoutError:
+            await self._fail_child(child_turn_id, SUBAGENT_TIMEOUT_CODE)
+            return TURN_FAILED, "", SUBAGENT_TIMEOUT_CODE
         except ProviderError as exc:
-            # Отказ модели саб-агента — результат тулза с ошибкой, а не отказ хода
-            # родителя: родитель продолжает работу (D9).
             await self._fail_child(child_turn_id, exc.code.value)
             return TURN_FAILED, "", exc.code.value
         except CompactionError:
@@ -361,12 +378,21 @@ class SubagentRunner:
         finally:
             if executor is not None:
                 await executor.aclose()
-        answer = await _child_answer(child_session_id)
+        answer = await _child_summary(child_session_id)
         error_code = None if status == TURN_SUCCEEDED else await _child_error_code(child_turn_id)
         return status, answer, error_code
 
+    async def _cancel_child(self, child_turn_id: uuid.UUID) -> None:
+        """Отмена дочернего хода при немедленной отмене родителя через `CancelledError`."""
+
+        async with session_scope() as session:
+            turn = await session.get(AgentTurn, child_turn_id)
+            if turn is None or turn.status in FINAL_STATUSES:
+                return
+            await cancel_turn(session, turn=turn)
+
     async def _fail_child(self, child_turn_id: uuid.UUID, error_code: str) -> None:
-        """Отказ дочернего хода: модель не назначена или сессия недоступна."""
+        """Отказ дочернего хода: модель не назначена или таймаут/сбой провайдера."""
 
         async with session_scope() as session:
             turn = await session.get(AgentTurn, child_turn_id)
@@ -387,8 +413,8 @@ async def _link_tool_call(
     await session.flush()
 
 
-async def _child_answer(session_id: uuid.UUID) -> str:
-    """Ответ саб-агента: последнее сообщение ассистента дочерней сессии."""
+async def _child_summary(session_id: uuid.UUID) -> str:
+    """Полный структурированный итог саб-агента по всем его текстовым ответам (D8)."""
 
     async with session_scope() as session:
         result = await session.execute(
@@ -397,11 +423,16 @@ async def _child_answer(session_id: uuid.UUID) -> str:
                 AgentMessage.session_id == session_id,
                 AgentMessage.role == MESSAGE_ROLE_ASSISTANT,
             )
-            .order_by(AgentMessage.seq.desc())
-            .limit(1)
+            .order_by(AgentMessage.seq)
         )
-        message = result.scalar_one_or_none()
-        return message.content if message is not None else ""
+        messages = list(result.scalars().all())
+        parts = [msg.content.strip() for msg in messages if msg.content and msg.content.strip()]
+        if not parts:
+            return ""
+        combined = "\n\n".join(parts)
+        if len(combined) > MAX_SUMMARY_CHARS:
+            return combined[:MAX_SUMMARY_CHARS] + "\n[... truncated ...]"
+        return combined
 
 
 async def _child_error_code(child_turn_id: uuid.UUID) -> str | None:

@@ -85,6 +85,7 @@ log = get_logger(__name__)
 
 # Причина остановки песочницы при завершении хода.
 REASON_TURN_FINISHED = "turn_finished"
+REASON_WAITING_HUMAN = "waiting_human"
 
 # Обнаружение тулзов MCP происходит до первого вызова: вызова тулза ещё нет.
 DISCOVERY_TOOL_CALL_ID = uuid.UUID(int=0)
@@ -211,6 +212,13 @@ class _TurnSandbox:
     ) -> SandboxChannel:
         return await self._sandbox.open_channel(self._root(ctx), command, user=user)
 
+    async def snapshot_wip(self, turn_id: uuid.UUID) -> str | None:
+        fn = getattr(self._sandbox, "snapshot_wip", None)
+        if callable(fn):
+            result = await fn(turn_id)
+            return str(result) if isinstance(result, str) else None
+        return None
+
     async def stop(self, reason: str) -> None:
         await self._sandbox.stop(reason)
 
@@ -263,9 +271,18 @@ class _TurnExecutor(TurnToolExecutor):
         services: ToolServices,
         settings: Settings,
         on_close: Callable[[], Awaitable[None]] | None,
+        on_suspend: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         super().__init__(scope=scope, services=services, settings=settings)
         self._on_close = on_close
+        self._on_suspend = on_suspend
+
+    async def suspend_resources(self) -> None:
+        """Фаза 1 durable suspend: останавливает контейнер и MCP без отмены батча/approval."""
+
+        self.mark_suspended()
+        if self._on_suspend is not None:
+            await self._on_suspend()
 
     async def aclose(self) -> None:
         try:
@@ -338,7 +355,25 @@ class TurnWiring:
             services=self._services,
             settings=self._settings,
             on_close=self.aclose if root else None,
+            on_suspend=self.suspend_resources if root else None,
         )
+
+    async def suspend_resources(self) -> None:
+        """Останавливает контейнер с причиной `waiting_human` и закрывает MCP-клиенты."""
+
+        if self._closed:
+            return
+        self._closed = True
+        if self._mcp is not None:
+            try:
+                await self._mcp.aclose()
+            except Exception as exc:
+                log.warning("wiring.mcp_close_failed", error=type(exc).__name__)
+        if self._sandbox is not None:
+            try:
+                await self._sandbox.stop(REASON_WAITING_HUMAN)
+            except Exception as exc:
+                log.warning("wiring.sandbox_stop_failed", error=type(exc).__name__)
 
     async def aclose(self) -> None:
         if self._closed:

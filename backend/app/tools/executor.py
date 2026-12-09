@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import time
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -49,18 +50,25 @@ from app.observability.metrics import record_tool_call, tool_metric_label
 from app.observability.tracing import start_span
 from app.tools import policy
 from app.tools.contracts import (
+    APPROVAL_APPROVED,
+    APPROVAL_CANCELLED,
     APPROVAL_DENIED,
+    APPROVAL_EXPIRED,
+    APPROVAL_PENDING,
     TOOL_CALL_CANCELLED,
     TOOL_CALL_DENIED,
     TOOL_CALL_FAILED,
     TOOL_CALL_PENDING_APPROVAL,
+    TOOL_CALL_QUEUED,
     TOOL_CALL_RUNNING,
     TOOL_CALL_SUCCEEDED,
     TOOL_KIND_BUILTIN,
+    TOOL_MODE_ALLOWED,
     TOOL_MODE_APPROVAL_REQUIRED,
     TOOL_MODE_DISABLED,
     ApprovalBackend,
     ApprovalExpired,
+    PreparedToolCall,
     ToolBinding,
     ToolCallRequest,
     ToolCancelled,
@@ -70,6 +78,7 @@ from app.tools.contracts import (
     ToolServices,
     ToolSpec,
     TurnFatalToolError,
+    TurnSuspendRequested,
     TurnToolScope,
 )
 from app.tools.events import TOOL_CALL_COMPLETED, TOOL_CALL_STARTED
@@ -115,6 +124,7 @@ class TurnToolExecutor:
         self._secrets: tuple[str, ...] | None = None
         self._policy_rows: dict[str, ProjectToolPolicy] | None = None
         self._closed = False
+        self._suspended = False
 
     @property
     def scope(self) -> TurnToolScope:
@@ -122,9 +132,301 @@ class TurnToolExecutor:
 
         return self._scope
 
+    def mark_suspended(self) -> None:
+        """Помечает исполнитель приостановленным: `aclose()` не отменяет батч и approval."""
+
+        self._suspended = True
+
+    async def snapshot_wip(self) -> str | None:
+        """Делает WIP-снимок рабочей копии песочницы перед двухфазной приостановкой."""
+
+        sandbox = self._services.sandbox
+        if sandbox is None:
+            return None
+        fn = getattr(sandbox, "snapshot_wip", None)
+        if callable(fn):
+            result = await fn(self._scope.turn_id)
+            return str(result) if isinstance(result, str) else None
+        return None
+
+    async def suspend_resources(self) -> None:
+        """Останавливает песочницу и MCP для durable suspend без отмены БД-состояния."""
+
+        self.mark_suspended()
+        if self._services.mcp is not None:
+            with contextlib.suppress(Exception):
+                await self._services.mcp.aclose()
+        if self._services.sandbox is not None:
+            with contextlib.suppress(Exception):
+                await self._services.sandbox.stop("waiting_human")
+
+    async def prepare_batch(self, requests: Sequence[ToolCallRequest]) -> list[PreparedToolCall]:
+        """Предзаписывает весь батч вызовов итерации в статусе `queued` одной транзакцией (D2)."""
+
+        if not requests:
+            return []
+        secrets = await self._project_secrets()
+        prepared: list[PreparedToolCall] = []
+        async with session_scope() as session:
+            for req in requests:
+                binding = self._scope.registry.get(req.name)
+                kind = binding.kind if binding is not None else TOOL_KIND_BUILTIN
+                mcp_server_id = binding.mcp_server_id if binding is not None else None
+                redacted_args = _redact_arguments(req.arguments, secrets)
+                call = AgentToolCall(
+                    session_id=self._scope.session_id,
+                    turn_id=self._scope.turn_id,
+                    seq=await next_session_seq(session, session_id=self._scope.session_id),
+                    iteration=req.iteration,
+                    position=req.position,
+                    provider_call_id=req.call_id,
+                    name=req.name,
+                    kind=kind,
+                    arguments=req.arguments,
+                    arguments_redacted=redacted_args,
+                    status=TOOL_CALL_QUEUED,
+                    mcp_server_id=mcp_server_id,
+                )
+                session.add(call)
+                await session.flush()
+                prepared.append(
+                    PreparedToolCall(
+                        call_id=call.id,
+                        provider_call_id=req.call_id,
+                        name=req.name,
+                        arguments=req.arguments,
+                        iteration=req.iteration,
+                        position=req.position,
+                        arguments_error=req.arguments_error,
+                    )
+                )
+        return prepared
+
+    async def is_parallel_eligible(self, prepared: PreparedToolCall) -> bool:
+        """Может ли вызов идти параллельно: `read_only=True`, `allowed`, валидные аргументы."""
+
+        if prepared.arguments_error is not None:
+            return False
+        binding = self._scope.registry.get(prepared.name)
+        if binding is None or not binding.spec.read_only:
+            return False
+        mode = await self._effective_mode(binding.spec, arguments=prepared.arguments)
+        if mode != TOOL_MODE_ALLOWED:
+            return False
+        return validate_arguments(prepared.arguments, binding.spec.parameters) is None
+
+    async def execute_prepared(
+        self, prepared: PreparedToolCall, *, allow_suspend: bool = True
+    ) -> ToolOutcome:
+        """Исполняет предзаписанный вызов `queued`; на `approval_required` поднимает suspend."""
+
+        request = ToolCallRequest(
+            name=prepared.name,
+            arguments=prepared.arguments,
+            iteration=prepared.iteration,
+            position=prepared.position,
+            call_id=prepared.provider_call_id,
+            arguments_error=prepared.arguments_error,
+        )
+        binding = self._scope.registry.get(prepared.name)
+        kind = binding.kind if binding is not None else TOOL_KIND_BUILTIN
+        mcp_server_id = binding.mcp_server_id if binding is not None else None
+
+        if prepared.arguments_error is not None:
+            return await self._reject_existing(
+                call_id=prepared.call_id,
+                request=request,
+                kind=kind,
+                error_code=ERROR_INVALID_JSON_ARGUMENTS,
+                message=(
+                    f"Невалидный JSON аргументов вызова {prepared.name}: "
+                    f"{prepared.arguments_error}. Исправь JSON и повтори вызов."
+                ),
+                mcp_server_id=mcp_server_id,
+            )
+        if binding is None:
+            return await self._reject_existing(
+                call_id=prepared.call_id,
+                request=request,
+                kind=TOOL_KIND_BUILTIN,
+                error_code=ERROR_TOOL_NOT_FOUND,
+                message=f"Тулз {prepared.name} не найден в реестре хода",
+            )
+        mode = await self._effective_mode(binding.spec, arguments=prepared.arguments)
+        if mode == TOOL_MODE_DISABLED:
+            return await self._reject_existing(
+                call_id=prepared.call_id,
+                request=request,
+                kind=binding.kind,
+                error_code=ERROR_TOOL_DISABLED,
+                message=f"Тулз {prepared.name} отключён политикой проекта",
+                mcp_server_id=binding.mcp_server_id,
+            )
+        problem = validate_arguments(prepared.arguments, binding.spec.parameters)
+        if problem is not None:
+            return await self._reject_existing(
+                call_id=prepared.call_id,
+                request=request,
+                kind=binding.kind,
+                error_code=ERROR_INVALID_ARGUMENTS,
+                message=problem,
+                mcp_server_id=binding.mcp_server_id,
+            )
+        if mode == TOOL_MODE_APPROVAL_REQUIRED:
+            if self._scope.is_subagent:
+                return await self._reject_existing(
+                    call_id=prepared.call_id,
+                    request=request,
+                    kind=binding.kind,
+                    error_code=ERROR_SUBAGENT_APPROVAL_NOT_SUPPORTED,
+                    message=(
+                        f"Саб-агент не поддерживает интерактивное подтверждение для "
+                        f"{prepared.name}; верни запрос родительскому агенту."
+                    ),
+                    mcp_server_id=binding.mcp_server_id,
+                )
+            if allow_suspend:
+                raise TurnSuspendRequested(
+                    call_id=prepared.call_id,
+                    provider_call_id=prepared.provider_call_id,
+                    tool_name=prepared.name,
+                    arguments=prepared.arguments,
+                    kind=binding.kind,
+                    mcp_server_id=binding.mcp_server_id,
+                )
+            await self._activate_call(call_id=prepared.call_id, status=TOOL_CALL_PENDING_APPROVAL)
+            rejected = await self._await_approval(
+                request=request, binding=binding, call_id=prepared.call_id
+            )
+            if rejected is not None:
+                return rejected
+            await self._transition_call_running(call_id=prepared.call_id)
+            return await self._invoke(request=request, binding=binding, call_id=prepared.call_id)
+
+        await self._activate_call(call_id=prepared.call_id, status=TOOL_CALL_RUNNING)
+        return await self._invoke(request=request, binding=binding, call_id=prepared.call_id)
+
+    async def resume_suspended_call(self, call: AgentToolCall) -> ToolOutcome | None:
+        """Возобновляет вызов из `pending_approval` по решению `Approval`.
+
+        Возвращает `None`, если подтверждение ещё в `pending` и срок не истёк.
+        """
+
+        request = ToolCallRequest(
+            name=call.name,
+            arguments=dict(call.arguments),
+            iteration=call.iteration,
+            position=call.position,
+            call_id=call.provider_call_id or str(call.id),
+        )
+        binding = self._scope.registry.get(call.name)
+        kind = binding.kind if binding is not None else call.kind
+        mcp_server_id = binding.mcp_server_id if binding is not None else call.mcp_server_id
+        backend = self._resolve_approval_backend()
+        if backend is None or call.approval_id is None:
+            raise ServiceUnavailableError("Бэкенд подтверждений или запись approval недоступны")
+
+        async with session_scope() as session:
+            info = await backend.get_approval(session, approval_id=call.approval_id)
+            if info is None:
+                raise ServiceUnavailableError("Запрос подтверждения не найден")
+            now = datetime.now(UTC)
+            if (
+                info.status == APPROVAL_PENDING
+                and info.expires_at is not None
+                and now >= info.expires_at
+            ):
+                expired = await backend.expire_approval(
+                    session, workspace_id=self._scope.workspace_id, approval_id=call.approval_id
+                )
+                if expired is not None:
+                    info = expired
+
+        if info.status == APPROVAL_PENDING:
+            return None
+        if info.status == APPROVAL_EXPIRED:
+            await self._finish_call(
+                call_id=call.id,
+                request=request,
+                kind=kind,
+                status=TOOL_CALL_FAILED,
+                content="Срок ожидания подтверждения истёк",
+                is_error=True,
+                error_code=ERROR_APPROVAL_TIMEOUT,
+                duration_ms=0,
+            )
+            raise ApprovalExpired("Срок ожидания подтверждения истёк")
+        if info.status == APPROVAL_CANCELLED:
+            await self._finish_call(
+                call_id=call.id,
+                request=request,
+                kind=kind,
+                status=TOOL_CALL_CANCELLED,
+                content="Вызов отменён вместе с ходом",
+                is_error=True,
+                error_code=None,
+                duration_ms=0,
+            )
+            raise ToolCancelled("Запрос подтверждения отменён")
+        if info.status == APPROVAL_DENIED:
+            comment = info.comment or "Вызов отклонён человеком"
+            content, full_len, truncated = await self._sanitize_and_truncate(
+                comment, call_id=call.id, preserve_tail=False
+            )
+            await self._finish_call(
+                call_id=call.id,
+                request=request,
+                kind=kind,
+                status=TOOL_CALL_DENIED,
+                content=content,
+                is_error=True,
+                error_code=ERROR_APPROVAL_DENIED,
+                duration_ms=0,
+                full_result_length=full_len,
+                truncated=truncated,
+            )
+            record_tool_call(tool=call.name, kind=kind, result=TOOL_CALL_DENIED, duration=0.0)
+            return ToolOutcome(
+                tool_call_id=call.id,
+                name=call.name,
+                status=TOOL_CALL_DENIED,
+                content=content,
+                is_error=True,
+                error_code=ERROR_APPROVAL_DENIED,
+                duration_ms=0,
+                approval_id=call.approval_id,
+                mcp_server_id=mcp_server_id,
+                provider_call_id=request.call_id,
+            )
+        if info.status == APPROVAL_APPROVED:
+            if binding is None:
+                return await self._reject_existing(
+                    call_id=call.id,
+                    request=request,
+                    kind=kind,
+                    error_code=ERROR_TOOL_NOT_FOUND,
+                    message=f"Тулз {call.name} не найден в реестре при возобновлении",
+                    mcp_server_id=mcp_server_id,
+                )
+            await self._transition_call_running(call_id=call.id)
+            return await self._invoke(request=request, binding=binding, call_id=call.id)
+        return None
+
     async def execute(self, request: ToolCallRequest) -> ToolOutcome:
         """Исполняет вызов тулза и возвращает его итог (D2, D3, D7)."""
 
+        if request.arguments_error is not None:
+            binding = self._scope.registry.get(request.name)
+            return await self._record_rejected(
+                request,
+                kind=binding.kind if binding is not None else TOOL_KIND_BUILTIN,
+                error_code=ERROR_INVALID_JSON_ARGUMENTS,
+                message=(
+                    f"Невалидный JSON аргументов вызова {request.name}: "
+                    f"{request.arguments_error}. Исправь JSON и повтори вызов."
+                ),
+                mcp_server_id=binding.mcp_server_id if binding is not None else None,
+            )
         binding = self._scope.registry.get(request.name)
         if binding is None:
             return await self._record_rejected(
@@ -151,6 +453,17 @@ class TurnToolExecutor:
                 message=problem,
                 mcp_server_id=binding.mcp_server_id,
             )
+        if mode == TOOL_MODE_APPROVAL_REQUIRED and self._scope.is_subagent:
+            return await self._record_rejected(
+                request,
+                kind=binding.kind,
+                error_code=ERROR_SUBAGENT_APPROVAL_NOT_SUPPORTED,
+                message=(
+                    f"Саб-агент не поддерживает интерактивное подтверждение для "
+                    f"{request.name}; верни запрос родительскому агенту."
+                ),
+                mcp_server_id=binding.mcp_server_id,
+            )
         call_id = await self._start_call(
             request=request,
             binding=binding,
@@ -163,11 +476,13 @@ class TurnToolExecutor:
         return await self._invoke(request=request, binding=binding, call_id=call_id)
 
     async def aclose(self) -> None:
-        """Освобождает ресурсы хода: открытые вызовы и запросы отменяются (D1, D4)."""
+        """Освобождает ресурсы хода: если ход не приостановлен, открытые вызовы отменяются."""
 
         if self._closed:
             return
         self._closed = True
+        if self._suspended:
+            return
         backend = self._resolve_approval_backend()
         async with session_scope() as session:
             if backend is not None:
@@ -217,6 +532,100 @@ class TurnToolExecutor:
                 )
         return policy.resolve_policy_from_cache(spec, self._policy_rows)
 
+    async def _activate_call(self, *, call_id: uuid.UUID, status: str) -> None:
+        """Переводит предзаписанный `queued` вызов в `running`/`pending_approval` и шлёт события."""
+
+        async with session_scope() as session:
+            call = await session.get(AgentToolCall, call_id)
+            if call is None:
+                return
+            call.status = status
+            call.started_at = datetime.now(UTC)
+            await session.flush()
+            await publish(
+                session,
+                event_type=TOOL_CALL_STARTED,
+                payload={
+                    "entity_id": str(call.id),
+                    "session_id": str(self._scope.session_id),
+                    "turn_id": str(self._scope.turn_id),
+                    "name": call.name,
+                    "kind": call.kind,
+                    "iteration": call.iteration,
+                    "position": call.position,
+                },
+                idempotency_key=f"tool_call:{call.id}:started",
+                workspace_id=self._scope.workspace_id,
+            )
+            await append_event(
+                session,
+                session_id=self._scope.session_id,
+                turn_id=self._scope.turn_id,
+                type=STREAM_TOOL_CALL_STARTED,
+                data=dict(
+                    tool_call_started_data(
+                        tool_call_id=call.id,
+                        turn_id=self._scope.turn_id,
+                        name=call.name,
+                        kind=call.kind,
+                        iteration=call.iteration,
+                        status=call.status,
+                    )
+                ),
+            )
+
+    async def _transition_call_running(self, *, call_id: uuid.UUID) -> None:
+        """Переводит подтверждённый вызов из `pending_approval` в `running`."""
+
+        async with session_scope() as session:
+            call = await session.get(AgentToolCall, call_id)
+            if call is None:
+                return
+            call.status = TOOL_CALL_RUNNING
+            if call.started_at is None:
+                call.started_at = datetime.now(UTC)
+            await session.flush()
+
+    async def _reject_existing(
+        self,
+        *,
+        call_id: uuid.UUID,
+        request: ToolCallRequest,
+        kind: str,
+        error_code: str,
+        message: str,
+        mcp_server_id: uuid.UUID | None = None,
+    ) -> ToolOutcome:
+        """Отклоняет предзаписанный `queued` вызов с кодом ошибки без исполнения."""
+
+        await self._activate_call(call_id=call_id, status=TOOL_CALL_RUNNING)
+        content, full_len, truncated = await self._sanitize_and_truncate(
+            message, call_id=call_id, preserve_tail=False
+        )
+        await self._finish_call(
+            call_id=call_id,
+            request=request,
+            kind=kind,
+            status=TOOL_CALL_FAILED,
+            content=content,
+            is_error=True,
+            error_code=error_code,
+            duration_ms=0,
+            full_result_length=full_len,
+            truncated=truncated,
+        )
+        return ToolOutcome(
+            tool_call_id=call_id,
+            name=request.name,
+            status=TOOL_CALL_FAILED,
+            content=content,
+            is_error=True,
+            error_code=error_code,
+            duration_ms=0,
+            mcp_server_id=mcp_server_id,
+            provider_call_id=request.call_id,
+        )
+
     async def _record_rejected(
         self,
         request: ToolCallRequest,
@@ -255,6 +664,7 @@ class TurnToolExecutor:
             error_code=error_code,
             duration_ms=0,
             mcp_server_id=mcp_server_id,
+            provider_call_id=request.call_id,
         )
 
     async def _create_call(
@@ -276,6 +686,7 @@ class TurnToolExecutor:
                 seq=await next_session_seq(session, session_id=self._scope.session_id),
                 iteration=request.iteration,
                 position=request.position,
+                provider_call_id=request.call_id,
                 name=request.name,
                 kind=kind,
                 arguments=request.arguments,
@@ -417,6 +828,7 @@ class TurnToolExecutor:
                 duration_ms=0,
                 approval_id=approval_id,
                 mcp_server_id=binding.mcp_server_id,
+                provider_call_id=request.call_id,
             )
         return None
 
@@ -563,6 +975,7 @@ class TurnToolExecutor:
             sandbox_run_id=sandbox_run_id,
             subagent_session_id=subagent_session_id,
             mcp_server_id=binding.mcp_server_id,
+            provider_call_id=request.call_id,
         )
 
     async def _call_tool(
@@ -734,7 +1147,7 @@ async def cancel_open_tool_calls(
         owner = await session.scalar(select(AgentTurn.session_id).where(AgentTurn.id == turn_id))
     conditions = [
         AgentToolCall.turn_id == turn_id,
-        AgentToolCall.status.in_((TOOL_CALL_PENDING_APPROVAL, TOOL_CALL_RUNNING)),
+        AgentToolCall.status.in_((TOOL_CALL_QUEUED, TOOL_CALL_PENDING_APPROVAL, TOOL_CALL_RUNNING)),
     ]
     if owner is not None:
         conditions.append(AgentToolCall.session_id == owner)

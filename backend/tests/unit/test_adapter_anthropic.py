@@ -17,6 +17,7 @@ from app.agent.adapters import (
     ToolDefinition,
     ToolResultBlock,
     Usage,
+    create_adapter,
 )
 from app.agent.errors import ProviderError, ProviderErrorCode
 
@@ -93,14 +94,18 @@ async def test_frames_split_across_network_chunks() -> None:
     assert next(event for event in events if isinstance(event, Usage)).cached_tokens == 100
 
 
+_EMPTY_STOP = b'event: message_stop\ndata: {"type": "message_stop"}\n\n'
+
+
 async def test_request_separates_system_and_sets_max_tokens() -> None:
     captured: list[httpx.Request] = []
-    instance = adapter("anthropic", stream_handler(b"", captured=captured))
+    instance = adapter("anthropic", stream_handler(_EMPTY_STOP, captured=captured))
     await collect(instance, request())
 
     sent = captured[0]
     assert sent.method == "POST"
-    assert str(sent.url) == f"{BASE_URL}/v1/messages"
+    # BASE_URL уже заканчивается на `/v1`: нормализация исключает `/v1/v1/messages`.
+    assert str(sent.url) == "https://api.example.com/v1/messages"
     assert sent.headers["x-api-key"] == API_KEY
     assert sent.headers["anthropic-version"] == "2023-06-01"
     body = json.loads(sent.read())
@@ -115,7 +120,7 @@ async def test_request_separates_system_and_sets_max_tokens() -> None:
 
 async def test_cache_control_is_added_for_prompt_caching() -> None:
     captured: list[httpx.Request] = []
-    instance = adapter("anthropic", stream_handler(b"", captured=captured))
+    instance = adapter("anthropic", stream_handler(_EMPTY_STOP, captured=captured))
 
     await collect(instance, request(prompt_caching=True))
 
@@ -128,7 +133,7 @@ async def test_cache_control_is_added_for_prompt_caching() -> None:
 
 async def test_tools_and_tool_results_are_sent_in_anthropic_format() -> None:
     captured: list[httpx.Request] = []
-    instance = adapter("anthropic", stream_handler(b"", captured=captured))
+    instance = adapter("anthropic", stream_handler(_EMPTY_STOP, captured=captured))
     await collect(
         instance,
         request(
@@ -231,17 +236,27 @@ async def test_error_event_is_mapped_to_code(error_type: str, code: ProviderErro
 
 
 async def test_session_header_is_sent_with_session_id() -> None:
+    """Глобальный `x-opencode-session` удалён в v2; заголовки задаются через `extra_headers`."""
+
     captured: list[httpx.Request] = []
-    instance = adapter("anthropic", stream_handler(b"", captured=captured))
+    instance = create_adapter(
+        "anthropic",
+        base_url=BASE_URL,
+        api_key=API_KEY,
+        timeout_seconds=10.0,
+        transport=httpx.MockTransport(stream_handler(_EMPTY_STOP, captured=captured)),
+        extra_headers={"x-custom-gateway": "berry-v2"},
+    )
 
     await collect(instance, request(session_id="session-1"))
 
-    assert captured[0].headers["x-opencode-session"] == "session-1"
+    assert captured[0].headers["x-custom-gateway"] == "berry-v2"
+    assert "x-opencode-session" not in captured[0].headers
 
 
 async def test_session_header_is_absent_without_session_id() -> None:
     captured: list[httpx.Request] = []
-    instance = adapter("anthropic", stream_handler(b"", captured=captured))
+    instance = adapter("anthropic", stream_handler(_EMPTY_STOP, captured=captured))
 
     await collect(instance, request())
 

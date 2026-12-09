@@ -23,6 +23,7 @@ EXPECTED_RETRYABLE = frozenset(
         "provider_bad_request",
         "context_too_large",
         "provider_protocol",
+        "incomplete_stream",
     }
 )
 

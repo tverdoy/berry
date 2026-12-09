@@ -12,6 +12,7 @@ import json
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -61,13 +62,14 @@ class MessagePage:
 
 @dataclass(frozen=True, slots=True)
 class ToolResultRecord:
-    """Результат вызова тулза для сообщения роли `tool` (D2)."""
+    """Результат вызова тулза для сообщения роли `tool` (D2, D8)."""
 
     tool_call_id: uuid.UUID
     name: str
     content: str
     is_error: bool = False
     error_code: str | None = None
+    provider_call_id: str | None = None
 
 
 async def find_message_by_client_id(
@@ -90,6 +92,7 @@ async def add_message(
     agent_session: AgentSession,
     role: str,
     content: str,
+    blocks: list[dict[str, Any]] | None = None,
     client_message_id: str | None = None,
     turn_id: uuid.UUID | None = None,
     covers_through_seq: int | None = None,
@@ -100,7 +103,9 @@ async def add_message(
     и не создаёт дубль: событие публикуется только для новой записи.
     """
 
-    _validate_message(role=role, content=content, client_message_id=client_message_id)
+    _validate_message(
+        role=role, content=content, blocks=blocks, client_message_id=client_message_id
+    )
 
     if client_message_id is not None:
         existing = await find_message_by_client_id(
@@ -112,10 +117,15 @@ async def add_message(
     if agent_session.status != SESSION_ACTIVE:
         raise SessionArchivedError("Сессия архивирована: новые сообщения не принимаются")
 
+    normalized_blocks = blocks
+    if normalized_blocks is None and role in (MESSAGE_ROLE_USER, MESSAGE_ROLE_ASSISTANT):
+        normalized_blocks = [{"type": "text", "text": content}]
+
     message = AgentMessage(
         session_id=agent_session.id,
         role=role,
         content=content,
+        blocks=normalized_blocks,
         seq=await next_session_seq(session, session_id=agent_session.id),
         client_message_id=client_message_id,
         covers_through_seq=covers_through_seq,
@@ -156,6 +166,19 @@ async def add_tool_result_message(
     payload = [
         {
             "tool_call_id": str(item.tool_call_id),
+            "provider_call_id": item.provider_call_id or str(item.tool_call_id),
+            "name": item.name,
+            "content": item.content,
+            "is_error": item.is_error,
+            "error_code": item.error_code,
+        }
+        for item in results
+    ]
+    blocks: list[dict[str, Any]] = [
+        {
+            "type": "tool_result",
+            "tool_call_id": item.provider_call_id or str(item.tool_call_id),
+            "execution_id": str(item.tool_call_id),
             "name": item.name,
             "content": item.content,
             "is_error": item.is_error,
@@ -169,6 +192,7 @@ async def add_tool_result_message(
         agent_session=agent_session,
         role=MESSAGE_ROLE_TOOL,
         content=content,
+        blocks=blocks,
         turn_id=turn_id,
     )
 
@@ -206,10 +230,16 @@ async def list_messages(
     )
 
 
-def _validate_message(*, role: str, content: str, client_message_id: str | None) -> None:
+def _validate_message(
+    *,
+    role: str,
+    content: str,
+    blocks: list[dict[str, Any]] | None,
+    client_message_id: str | None,
+) -> None:
     if role not in MESSAGE_ROLES:
         raise ValidationError(f"Недопустимая роль сообщения: {role}")
-    if not content.strip():
+    if not content.strip() and not blocks:
         raise ValidationError("Текст сообщения не может быть пустым")
     if client_message_id is not None and not client_message_id.strip():
         raise ValidationError("Клиентский идентификатор сообщения не может быть пустым")

@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse, Response
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
 from app import __version__
+from app.agent.adapters import close_shared_clients
 from app.api import health
 from app.api.middleware import RequestContextMiddleware
 from app.api.routes import (
@@ -98,6 +99,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             log.info("api.stop")
             await event_fanout.stop()
+            await close_shared_clients()
             shutdown_tracing()
             await dispose_engine()
 

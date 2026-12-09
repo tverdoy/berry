@@ -27,9 +27,15 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.agent.models import STREAM_APPROVAL_REQUESTED, STREAM_APPROVAL_RESOLVED, AgentSession
+from app.agent.models import (
+    STREAM_APPROVAL_REQUESTED,
+    STREAM_APPROVAL_RESOLVED,
+    TURN_WAITING_HUMAN,
+    AgentSession,
+    AgentTurn,
+)
 from app.agent.stream import append_event, approval_requested_data, approval_resolved_data
-from app.agent.turns import is_turn_cancelled
+from app.agent.turns import enqueue_resume_turn, is_turn_cancelled
 from app.core.config import get_settings
 from app.core.db import get_session_factory
 from app.core.errors import ConflictError, NotFoundError, ValidationError
@@ -332,6 +338,11 @@ async def decide_approval(
     if not decided:
         raise _conflict(approval)
     await _publish_resolved(session, workspace_id=workspace_id, approval=approval)
+    if approval.kind == APPROVAL_KIND_TOOL_CALL and approval.turn_id is not None:
+        turn = await session.get(AgentTurn, approval.turn_id)
+        if turn is not None and turn.status == TURN_WAITING_HUMAN:
+            # Атомарно ставим задачу возобновления приостановленного хода в той же транзакции (D2).
+            await enqueue_resume_turn(session, turn=turn)
     if approval.task_id is not None:
         # Решение человека возвращает прогон в работу: сигнал движку (D10).
         await signal_advance(session, task_id=approval.task_id)
@@ -347,7 +358,11 @@ async def expire_approval(
 ) -> Approval:
     """Переводит запрос в `expired`: срок ожидания истёк (D4)."""
 
-    await _expire(session, workspace_id=workspace_id, approval=approval, now=now)
+    expired = await _expire(session, workspace_id=workspace_id, approval=approval, now=now)
+    if expired and approval.kind == APPROVAL_KIND_TOOL_CALL and approval.turn_id is not None:
+        turn = await session.get(AgentTurn, approval.turn_id)
+        if turn is not None and turn.status == TURN_WAITING_HUMAN:
+            await enqueue_resume_turn(session, turn=turn)
     return approval
 
 
@@ -534,7 +549,16 @@ async def wait_for_decision(
                     wait_seconds=time.monotonic() - started,
                 )
                 raise ToolCancelled("Ход отменён во время ожидания подтверждения")
-            await asyncio.sleep(interval)
+            try:
+                await asyncio.sleep(interval)
+            except asyncio.CancelledError:
+                await _cancel_in_own_transaction(
+                    factory,
+                    approval_id=approval_id,
+                    workspace_id=workspace_id,
+                    now=datetime.now(UTC),
+                )
+                raise
             approval = await _load(factory, approval_id)
 
 

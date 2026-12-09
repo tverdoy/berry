@@ -9,10 +9,16 @@ from typing import Any
 from sqlalchemy import select, union
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.models import TURN_QUEUED, TURN_RUNNING, AgentSession, AgentTurn
-from app.agent.runtime import execute_turn, fail_interrupted_turn
+from app.agent.models import (
+    TURN_QUEUED,
+    TURN_RUNNING,
+    TURN_WAITING_HUMAN,
+    AgentSession,
+    AgentTurn,
+)
+from app.agent.runtime import execute_turn, fail_interrupted_turn, recover_expired_turns
 from app.agent.stream import CLEANUP_STREAM_JOB, purge_expired
-from app.agent.turns import RUN_TURN_JOB
+from app.agent.turns import RESUME_TURN_JOB, RUN_TURN_JOB
 from app.bootstrap import turn_wiring
 from app.coo.analysis import ANALYSIS_JOB, analyze_projects
 from app.coo.projection import coo_metrics_projection
@@ -131,6 +137,7 @@ async def run_turn_handler(session: AsyncSession, job: Job) -> None:
     turn_id = uuid.UUID(str(job.payload["turn_id"]))
     job_id = job.id
     attempt = job.attempts
+    worker_id = job.lease_owner
     if session.in_transaction():
         await session.commit()
     # Ход шага задачи: шаг переходит в running, исполняется в спане office.step и
@@ -140,12 +147,15 @@ async def run_turn_handler(session: AsyncSession, job: Job) -> None:
         await start_step_turn(turn_id=turn_id)
         async with turn_wiring(turn_id=turn_id) as wiring:
             if wiring is None:
-                await execute_turn(turn_id=turn_id, job_id=job_id, attempt=attempt)
+                await execute_turn(
+                    turn_id=turn_id, job_id=job_id, attempt=attempt, worker_id=worker_id
+                )
             else:
                 await execute_turn(
                     turn_id=turn_id,
                     job_id=job_id,
                     attempt=attempt,
+                    worker_id=worker_id,
                     registry=wiring.registry,
                     executor_factory=wiring.executor_factory,
                     system_prompt=wiring.system_prompt,
@@ -182,6 +192,7 @@ async def sandbox_cleanup_handler(session: AsyncSession, _: Job) -> None:
         session_factory=factory, driver=driver, now=moment
     )
     async with factory() as cleanup_session:
+        recovered_turns = await recover_expired_turns(cleanup_session, now=moment)
         cancelled = await cancel_lost_turn_calls(cleanup_session, now=moment)
         await cleanup_session.commit()
     log.info(
@@ -189,6 +200,7 @@ async def sandbox_cleanup_handler(session: AsyncSession, _: Job) -> None:
         runs_stopped=result.runs_stopped,
         containers_removed=result.containers_removed,
         workspaces_removed=result.workspaces_removed,
+        recovered_turns=recovered_turns,
         cancelled=cancelled,
     )
 
@@ -312,7 +324,7 @@ async def _dead_letter_turn_hook(session: AsyncSession, job: Job) -> None:
     except ValueError:
         return
     turn = await session.get(AgentTurn, turn_id)
-    if turn is None or turn.status not in (TURN_QUEUED, TURN_RUNNING):
+    if turn is None or turn.status not in (TURN_QUEUED, TURN_RUNNING, TURN_WAITING_HUMAN):
         return
     now = datetime.now(UTC)
     await fail_interrupted_turn(session, turn=turn)
@@ -483,6 +495,7 @@ async def coo_analyze_handler(session: AsyncSession, _: Job) -> None:
 
 register_handler("noop", noop_handler)
 register_handler(RUN_TURN_JOB, run_turn_handler)
+register_handler(RESUME_TURN_JOB, run_turn_handler)
 register_handler(CLEANUP_STREAM_JOB, cleanup_stream_handler)
 register_handler("projection.catch_up", projection_catch_up_handler)
 register_handler("projection.rebuild", projection_rebuild_handler)
@@ -499,4 +512,5 @@ register_handler(WORKFLOW_NODE_JOB, workflow_node_handler)
 register_handler(WORKFLOW_ADVANCE_JOB, workflow_advance_handler)
 register_handler(ANALYSIS_JOB, coo_analyze_handler)
 register_dead_letter_hook(RUN_TURN_JOB, _dead_letter_turn_hook)
+register_dead_letter_hook(RESUME_TURN_JOB, _dead_letter_turn_hook)
 register_dead_letter_hook(WORKFLOW_NODE_JOB, _dead_letter_workflow_node_hook)

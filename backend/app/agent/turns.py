@@ -1,9 +1,9 @@
-"""Ход агента: состояния, переходы и постановка задачи в очередь.
+"""Ход агента v2: `waiting_human`, переходы, отмена с `pg_notify` и постановка в очередь.
 
 Отправка сообщения в одной транзакции создаёт сообщение, ход в состоянии `queued` и
 задачу `agent.run_turn` в очереди `agent` (D1): ответ API не ждёт вызова модели.
-Частичный уникальный индекс не даёт создать второй активный ход (D3), а событие
-публикуется на каждый переход состояния.
+Частичный уникальный индекс не даёт создать второй активный ход (включая `waiting_human`, D2/D3),
+а событие публикуется на каждый переход состояния.
 """
 
 from __future__ import annotations
@@ -11,8 +11,9 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,33 +24,44 @@ from app.agent.events import (
     AGENT_TURN_COMPLETED,
     AGENT_TURN_FAILED,
     AGENT_TURN_STARTED,
+    AGENT_TURN_WAITING_HUMAN,
 )
 from app.agent.messages import add_message, find_message_by_client_id
 from app.agent.models import (
     MESSAGE_ROLE_USER,
     SESSION_ACTIVE,
+    STREAM_TURN_CANCELLED,
     TURN_CANCELLED,
     TURN_FAILED,
     TURN_QUEUED,
     TURN_RUNNING,
     TURN_SUCCEEDED,
+    TURN_WAITING_HUMAN,
     AgentMessage,
     AgentSession,
     AgentTurn,
 )
+from app.agent.stream import append_event
+from app.core.config import get_settings
 from app.core.errors import ConflictError, NotFoundError
+from app.core.logging import get_logger
 from app.events.publisher import publish
 from app.worker.queue import AGENT_QUEUE, enqueue
 
+log = get_logger(__name__)
+
 RUN_TURN_JOB = "agent.run_turn"
-ACTIVE_STATUSES = (TURN_QUEUED, TURN_RUNNING)
+RESUME_TURN_JOB = "agent.resume_turn"
+TURN_CANCEL_CHANNEL = "turn_cancel"
+
+ACTIVE_STATUSES = (TURN_QUEUED, TURN_RUNNING, TURN_WAITING_HUMAN)
 FINAL_STATUSES = (TURN_SUCCEEDED, TURN_FAILED, TURN_CANCELLED)
 
-# Допустимые переходы: из активного состояния — в running или итоговое, из итогового —
-# никуда. Повторный переход в итоговое состояние отклоняется конфликтом.
+# Допустимые переходы: running <-> waiting_human (durable suspend/resume), из итогового — никуда.
 _TRANSITIONS: dict[str, frozenset[str]] = {
     TURN_QUEUED: frozenset({TURN_RUNNING, TURN_FAILED, TURN_CANCELLED}),
-    TURN_RUNNING: frozenset({TURN_SUCCEEDED, TURN_FAILED, TURN_CANCELLED}),
+    TURN_RUNNING: frozenset({TURN_WAITING_HUMAN, TURN_SUCCEEDED, TURN_FAILED, TURN_CANCELLED}),
+    TURN_WAITING_HUMAN: frozenset({TURN_RUNNING, TURN_FAILED, TURN_CANCELLED}),
     TURN_SUCCEEDED: frozenset(),
     TURN_FAILED: frozenset(),
     TURN_CANCELLED: frozenset(),
@@ -66,7 +78,7 @@ class SendResult:
 
 
 async def find_active_turn(session: AsyncSession, *, session_id: uuid.UUID) -> AgentTurn | None:
-    """Ход сессии в состоянии queued или running, если он есть."""
+    """Ход сессии в состоянии queued, running или waiting_human, если он есть."""
 
     result = await session.execute(
         select(AgentTurn).where(
@@ -165,6 +177,21 @@ async def send_message(
     return SendResult(message=added.message, turn=turn, created=True)
 
 
+async def enqueue_resume_turn(session: AsyncSession, *, turn: AgentTurn) -> uuid.UUID:
+    """Ставит задачу `agent.resume_turn` в очередь `agent` в текущей транзакции (D2)."""
+
+    job = await enqueue(
+        session,
+        type=RESUME_TURN_JOB,
+        payload={"turn_id": str(turn.id), "session_id": str(turn.session_id), "resume": True},
+        queue=AGENT_QUEUE,
+        max_attempts=1,
+    )
+    turn.job_id = job.id
+    await session.flush()
+    return job.id
+
+
 async def _create_unqueued_turn(
     session: AsyncSession,
     *,
@@ -207,12 +234,7 @@ async def create_step_turn(
     agent_session: AgentSession,
     content: str,
 ) -> AgentTurn:
-    """Ход шага задачи для попытки ноды: сообщение и ход без задачи в очереди (D8).
-
-    Ход попытки исполняет задача `workflow.node` движка, поэтому задача в очередь не
-    ставится: иначе воркер исполнил бы его повторно. Сессия роли создаётся на попытку,
-    поэтому активного хода в ней нет.
-    """
+    """Ход шага задачи для попытки ноды: сообщение и ход без задачи в очереди (D8)."""
 
     return await _create_unqueued_turn(session, agent_session=agent_session, content=content)
 
@@ -223,7 +245,8 @@ async def mark_running(
     """Переводит ход в running и публикует событие начала."""
 
     _transition(turn, TURN_RUNNING)
-    turn.started_at = _now()
+    if turn.started_at is None:
+        turn.started_at = _now()
     if model_id is not None:
         turn.model_id = model_id
     await session.flush()
@@ -237,6 +260,44 @@ async def mark_running(
             "model_id": str(turn.model_id) if turn.model_id is not None else None,
         },
         idempotency_key=f"agent_turn:{turn.id}:started",
+        workspace_id=await _workspace_id(session, turn),
+    )
+
+
+async def suspend_turn(
+    session: AsyncSession,
+    *,
+    turn: AgentTurn,
+    current_iteration: int,
+    active_elapsed_ms: int,
+    wip_ref: str | None = None,
+    approval_id: uuid.UUID | None = None,
+    tool_call_id: uuid.UUID | None = None,
+) -> None:
+    """Переводит ход в `waiting_human` и сохраняет прогресс/WIP в той же транзакции (D2)."""
+
+    _transition(turn, TURN_WAITING_HUMAN)
+    turn.current_iteration = current_iteration
+    turn.active_elapsed_ms = max(active_elapsed_ms, 0)
+    if wip_ref is not None:
+        turn.wip_ref = wip_ref
+    turn.lease_owner = None
+    turn.lease_expires_at = None
+    await session.flush()
+    await publish(
+        session,
+        event_type=AGENT_TURN_WAITING_HUMAN,
+        payload={
+            "entity_id": str(turn.id),
+            "session_id": str(turn.session_id),
+            "current_iteration": turn.current_iteration,
+            "active_elapsed_ms": turn.active_elapsed_ms,
+            "approval_id": str(approval_id) if approval_id is not None else None,
+            "tool_call_id": str(tool_call_id) if tool_call_id is not None else None,
+        },
+        idempotency_key=(
+            f"agent_turn:{turn.id}:waiting:{approval_id or tool_call_id or uuid.uuid4()}"
+        ),
         workspace_id=await _workspace_id(session, turn),
     )
 
@@ -332,11 +393,12 @@ async def cancel_turn(
 
 
 async def request_cancel(session: AsyncSession, *, turn: AgentTurn) -> None:
-    """Запрашивает отмену хода: завершённый ход отвечает конфликтом.
+    """Запрашивает отмену хода с мгновенным `pg_notify` или прямой отменой `waiting_human`.
 
-    Ход в состоянии queued отменяется сразу: воркер, взяв задачу, увидит итоговое
-    состояние и не станет вызывать модель. Ход в состоянии running помечается флагом —
-    воркер проверяет его перед записью каждого фрагмента (D3).
+    - `queued`: отменяется немедленно.
+    - `waiting_human`: напрямую атомарно отменяет ожидающие approvals, questions,
+      открытые/queued вызовы тулзов, очищает WIP-снимок и переводит ход в `cancelled`.
+    - `running`: ставит `cancel_requested = True` и отправляет `NOTIFY turn_cancel`.
     """
 
     if turn.status in FINAL_STATUSES:
@@ -344,8 +406,82 @@ async def request_cancel(session: AsyncSession, *, turn: AgentTurn) -> None:
     turn.cancel_requested = True
     if turn.status == TURN_QUEUED:
         await cancel_turn(session, turn=turn)
+        await append_event(
+            session,
+            session_id=turn.session_id,
+            turn_id=turn.id,
+            type=STREAM_TURN_CANCELLED,
+            data={"turn_id": str(turn.id)},
+        )
+        return
+    if turn.status == TURN_WAITING_HUMAN:
+        await _cancel_waiting_human_turn(session, turn=turn)
         return
     await session.flush()
+    # Сигнал активному воркеру через Postgres LISTEN/NOTIFY (доставляется сразу после COMMIT).
+    await session.execute(
+        text("SELECT pg_notify(:channel, :payload)"),
+        {"channel": TURN_CANCEL_CHANNEL, "payload": str(turn.id)},
+    )
+
+
+async def _cancel_waiting_human_turn(session: AsyncSession, *, turn: AgentTurn) -> None:
+    """Прямая атомарная отмена приостановленного хода `waiting_human` (D2, D8)."""
+
+    from app.tools.executor import cancel_open_tool_calls
+    from app.tools.hooks import get_approval_backend
+    from app.tools.sandbox.manager import cleanup_turn_wip_snapshot
+
+    agent_session = await session.get(AgentSession, turn.session_id)
+    now = _now()
+    wip_ref = turn.wip_ref
+    turn.wip_ref = None
+
+    if agent_session is not None:
+        backend = get_approval_backend()
+        if backend is not None:
+            await backend.cancel_pending_approvals(
+                session,
+                workspace_id=agent_session.workspace_id,
+                turn_id=turn.id,
+            )
+        await cancel_open_tool_calls(
+            session,
+            workspace_id=agent_session.workspace_id,
+            session_id=agent_session.id,
+            turn_id=turn.id,
+            now=now,
+        )
+        # Отменяем ожидающие вопросы этого хода, если они есть.
+        await session.execute(
+            text(
+                "UPDATE questions SET status = 'cancelled', answered_at = :now "
+                "WHERE turn_id = :turn_id AND status = 'pending'"
+            ),
+            {"now": now, "turn_id": turn.id},
+        )
+
+    await cancel_turn(session, turn=turn)
+    await append_event(
+        session,
+        session_id=turn.session_id,
+        turn_id=turn.id,
+        type=STREAM_TURN_CANCELLED,
+        data={"turn_id": str(turn.id)},
+    )
+    if wip_ref and agent_session is not None:
+        try:
+            await cleanup_turn_wip_snapshot(
+                sandbox_root=Path(get_settings().sandbox_root),
+                project_id=agent_session.project_id,
+                wip_ref=wip_ref,
+            )
+        except Exception as exc:
+            log.warning(
+                "turn.wip_cleanup_failed",
+                turn_id=str(turn.id),
+                error=type(exc).__name__,
+            )
 
 
 def _transition(turn: AgentTurn, new_status: str) -> None:

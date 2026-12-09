@@ -7,6 +7,7 @@ import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
+from typing import Any
 
 from app.agent.adapters import AdapterConfig, BaseAdapter, ModelEvent, ModelRequest
 from app.agent.assignments import ResolvedModel, replace_chain
@@ -88,7 +89,13 @@ class RecordingFactory:
     calls: list[dict[str, object]] = field(default_factory=list)
 
     def __call__(
-        self, provider_type: str, *, base_url: str, api_key: str, timeout_seconds: float
+        self,
+        provider_type: str,
+        *,
+        base_url: str,
+        api_key: str,
+        timeout_seconds: float,
+        **_extra: Any,
     ) -> BaseAdapter:
         self.calls.append(
             {

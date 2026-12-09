@@ -317,6 +317,8 @@ async def test_totals_and_page_validation(client_factory: ClientFactory) -> None
         "input_tokens": 0,
         "output_tokens": 0,
         "cached_tokens": 0,
+        "cache_creation_tokens": 0,
+        "reasoning_tokens": 0,
         "costs": {},
     }
     assert invalid.status_code == 400

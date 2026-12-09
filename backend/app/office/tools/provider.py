@@ -14,11 +14,12 @@ from app.core.logging import get_logger
 from app.office.approvals import (
     cancel_pending_approvals,
     create_approval,
+    expire_approval,
     wait_for_decision,
 )
 from app.office.artifacts import MAX_TITLE_LENGTH, MAX_URL_LENGTH, create_artifact
 from app.office.contracts import ARTIFACT_PULL_REQUEST, RoleContext
-from app.office.models import Task, TaskStep
+from app.office.models import Approval, Task, TaskStep
 from app.office.roles import ROLE_CEO, get_role
 from app.office.runner import turn_system_prompt
 from app.office.tools.artifacts import ArtifactCreateTool, ArtifactListTool
@@ -101,6 +102,40 @@ class OfficeApprovalBackend:
             deadline=deadline,
         )
         return approval.id
+
+    async def get_approval(
+        self,
+        session: AsyncSession,
+        *,
+        approval_id: uuid.UUID,
+    ) -> ApprovalDecisionInfo | None:
+        approval = await session.get(Approval, approval_id)
+        if approval is None:
+            return None
+        return ApprovalDecisionInfo(
+            id=approval.id,
+            status=approval.status,
+            comment=approval.comment,
+            expires_at=approval.expires_at,
+        )
+
+    async def expire_approval(
+        self,
+        session: AsyncSession,
+        *,
+        workspace_id: uuid.UUID,
+        approval_id: uuid.UUID,
+    ) -> ApprovalDecisionInfo | None:
+        approval = await session.get(Approval, approval_id)
+        if approval is None:
+            return None
+        updated = await expire_approval(session, workspace_id=workspace_id, approval=approval)
+        return ApprovalDecisionInfo(
+            id=updated.id,
+            status=updated.status,
+            comment=updated.comment,
+            expires_at=updated.expires_at,
+        )
 
     async def wait_for_decision(
         self,
