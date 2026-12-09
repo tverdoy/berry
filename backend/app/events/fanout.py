@@ -242,9 +242,7 @@ class EventFanout:
         if self._wakeup is not None:
             self._wakeup.set()
 
-    def _on_pg_notify(
-        self, _conn: Any, _pid: int, _channel: str, _payload: str
-    ) -> None:
+    def _on_pg_notify(self, _conn: Any, _pid: int, _channel: str, _payload: str) -> None:
         if self._wakeup is not None:
             self._wakeup.set()
 

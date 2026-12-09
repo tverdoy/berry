@@ -235,9 +235,12 @@ async def _refresh_scope_silent(
         return None
 
     if project_id is not None:
-        project_ws = workspace_id or (
-            await session.execute(select(Project.workspace_id).where(Project.id == project_id))
-        ).scalar_one_or_none()
+        project_ws = (
+            workspace_id
+            or (
+                await session.execute(select(Project.workspace_id).where(Project.id == project_id))
+            ).scalar_one_or_none()
+        )
         if project_ws is None:
             return None
         membership = await get_membership(session, workspace_id=project_ws, user_id=actor.user_id)
@@ -354,10 +357,9 @@ def _event_matches_subscriber(
             return True
         if str(event.payload.get("project_id") or "") == str(project_id):
             return True
-        if (
-            event.payload.get("entity_type") == "project"
-            and str(event.payload.get("entity_id") or "") == str(project_id)
-        ):
+        if event.payload.get("entity_type") == "project" and str(
+            event.payload.get("entity_id") or ""
+        ) == str(project_id):
             return True
         return False
     return True
@@ -679,8 +681,7 @@ async def stream_events(
                         fanout.update_subscription(
                             subscriber,
                             workspace_ids=scope.workspace_ids,
-                            include_global=scope.include_all_global
-                            or bool(scope.global_actor_ids),
+                            include_global=scope.include_all_global or bool(scope.global_actor_ids),
                         )
                         continue
 

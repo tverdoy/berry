@@ -16,6 +16,7 @@ from app.observability.metrics import record_pull_request as record_pull_request
 from app.tools.contracts import ToolResult, ToolRunContext
 from app.tools.git.providers import GitProvider, GitProviderV2, build_git_provider, repository_slug
 from app.tools.git.pull_requests import record_pull_request
+from app.tools.hooks import get_task_git_hook
 from app.tools.models import ProjectRepository
 from app.tools.sandbox.driver import SandboxUnavailableError
 from app.tools.sandbox.git import (
@@ -210,18 +211,16 @@ class GitToolService:
     async def _update_task_head_commit(
         self, ctx: ToolRunContext, *, branch: str, commit_sha: str
     ) -> None:
-        from app.agent.models import AgentSession
-        from app.office.models import Task
-
+        hook = get_task_git_hook()
+        if hook is None:
+            return
         async with self._session_factory() as session:
-            agent_session = await session.get(AgentSession, ctx.session_id)
-            if agent_session is None or agent_session.task_id is None:
-                return
-            task = await session.get(Task, agent_session.task_id)
-            if task is None:
-                return
-            task.git_branch = branch
-            task.head_commit_sha = commit_sha
+            await hook.update_task_head_commit(
+                session,
+                session_id=ctx.session_id,
+                branch=branch,
+                commit_sha=commit_sha,
+            )
             await session.commit()
 
     async def _save_pull_request(

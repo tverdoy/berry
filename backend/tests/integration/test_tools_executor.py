@@ -308,11 +308,24 @@ async def test_mcp_call_is_linked_to_server(
     assert mcp.calls == [("mcp__docs__echo", {"text": "привет"})]
 
     # Отключённый тулз MCP не исполняется, но запись остаётся связанной с сервером.
+    # Политики кэшируются на ход (v2, D7), поэтому новый исполнитель видит обновлённую политику.
     db_session.add(
         ProjectToolPolicy(project_id=project_id, tool_name=spec.name, mode=TOOL_MODE_DISABLED)
     )
     await db_session.commit()
-    rejected = await executor.execute(_request("mcp__docs__echo", arguments={"text": "ещё"}))
+    executor_after_disable = _executor(
+        workspace_id=workspace_id,
+        project_id=project_id,
+        session_id=agent_session.id,
+        turn_id=turn.id,
+        registry=FakeRegistry(
+            (ToolBinding(spec=spec, mcp_server_id=server.id, mcp_tool_name="echo"),)
+        ),
+        services=ToolServices(mcp=mcp),
+    )
+    rejected = await executor_after_disable.execute(
+        _request("mcp__docs__echo", arguments={"text": "ещё"})
+    )
 
     assert rejected.status == TOOL_CALL_FAILED
     assert rejected.mcp_server_id == server.id
@@ -667,14 +680,16 @@ async def test_result_is_truncated_to_limit(
         session_id=agent_session.id,
         turn_id=turn.id,
         registry=registry,
-        settings=Settings(tool_result_max_bytes=64),
+        settings=Settings(tool_result_max_bytes=120),
     )
 
     outcome = await executor.execute(_request())
 
-    assert len(outcome.content) == 64
+    assert len(outcome.content.encode("utf-8")) <= 120
+    assert "[... truncated" in outcome.content
     calls = await _calls(db_session, agent_session.id)
-    assert len(calls[0].result or "") == 64
+    assert len((calls[0].result or "").encode("utf-8")) <= 120
+    assert "[... truncated" in (calls[0].result or "")
 
 
 async def test_secret_in_result_is_masked(

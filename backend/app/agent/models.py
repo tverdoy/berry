@@ -72,6 +72,8 @@ STREAM_SUBAGENT_COMPLETED = "subagent_completed"
 STREAM_QUESTION_ASKED = "question_asked"
 STREAM_QUESTION_ANSWERED = "question_answered"
 STREAM_SURFACE_OPEN = "surface_open"
+# Потоковый вывод команд песочницы v2 (D7).
+STREAM_TOOL_OUTPUT_CHUNK = "tool_output_chunk"
 STREAM_EVENT_TYPES = (
     STREAM_TURN_STARTED,
     STREAM_DELTA,
@@ -87,6 +89,7 @@ STREAM_EVENT_TYPES = (
     STREAM_QUESTION_ASKED,
     STREAM_QUESTION_ANSWERED,
     STREAM_SURFACE_OPEN,
+    STREAM_TOOL_OUTPUT_CHUNK,
 )
 # Ограничение типа события потока собирается из списка типов: набор один.
 STREAM_EVENT_TYPE_CHECK = (

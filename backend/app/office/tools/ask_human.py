@@ -24,7 +24,7 @@ from app.office.tools.base import (
     tool_failure,
     tool_success,
 )
-from app.tools.catalog import ASK_HUMAN_SPEC
+from app.office.tools.specs import ASK_HUMAN_SPEC
 from app.tools.contracts import ToolResult, ToolRunContext
 
 

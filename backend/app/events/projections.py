@@ -91,9 +91,7 @@ async def get_checkpoint(session: AsyncSession, name: str) -> int:
     return cursor.seq
 
 
-async def set_checkpoint(
-    session: AsyncSession, name: str, seq: int, *, txid: int = 0
-) -> None:
+async def set_checkpoint(session: AsyncSession, name: str, seq: int, *, txid: int = 0) -> None:
     """Устанавливает контрольную точку проекции `(txid, seq)`."""
 
     checkpoint = await session.get(ProjectionCheckpoint, name)
@@ -203,9 +201,7 @@ def _extract_engine(session: AsyncSession) -> AsyncEngine | None:
     return None
 
 
-async def snapshot_projection_cursor(
-    session: AsyncSession, projection: Projection
-) -> EventCursor:
+async def snapshot_projection_cursor(session: AsyncSession, projection: Projection) -> EventCursor:
     """Снимает `REPEATABLE READ` снапшот проекции и возвращает `(base_txid, base_seq)`.
 
     Если сессия не содержит незакоммиченных локальных изменений и не находится в savepoint,

@@ -335,9 +335,7 @@ async def build_environment_detached(
                     tf.extractall(path=build_root, filter="data")
 
             if dockerfile_path:
-                df_full, ctx_full = _resolve_build_paths(
-                    build_root, dockerfile_path, build_context
-                )
+                df_full, ctx_full = _resolve_build_paths(build_root, dockerfile_path, build_context)
                 build_args = [
                     "build",
                     "-t",

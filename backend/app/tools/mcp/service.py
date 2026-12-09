@@ -102,12 +102,46 @@ class McpForbiddenAddressError(ValidationError):
     message = "Адрес MCP-сервера отклонён"
 
 
+def serialize_discovered_tools(server: McpServer, tools: Sequence[McpTool]) -> list[dict[str, Any]]:
+    """Преобразует обнаруженные тулзы MCP-сервера в JSON-дескрипторы для хранения в БД."""
+
+    used: set[str] = set()
+    serialized: list[dict[str, Any]] = []
+    for tool in tools:
+        binding = tool_binding(server, tool, used)
+        serialized.append(
+            {
+                "name": binding.spec.name,
+                "mcp_tool_name": tool.name,
+                "description": binding.spec.description,
+                "parameters": binding.spec.parameters,
+            }
+        )
+    return serialized
+
+
+async def save_discovered_tools(
+    session: AsyncSession,
+    *,
+    server_id: uuid.UUID,
+    tools: Sequence[dict[str, Any]],
+) -> None:
+    """Сохраняет кэш обнаруженных тулзов на записи `mcp_servers` (v2, D7)."""
+
+    row = await session.get(McpServer, server_id)
+    if row is None:
+        return
+    row.discovered_tools = list(tools)
+    await session.flush()
+
+
 @dataclass(frozen=True, slots=True)
 class McpCheckResult:
     """Итог проверки подключения: успех, тулзы или код ошибки."""
 
     ok: bool
     tools: tuple[tuple[str, str], ...] = ()
+    discovered_descriptors: tuple[dict[str, Any], ...] = ()
     error_code: str | None = None
     message: str | None = None
 
@@ -608,9 +642,40 @@ class McpToolService(McpService):
                     error=MCP_UNAVAILABLE,
                 )
                 continue
+            server_bindings: list[ToolBinding] = []
             for tool in tools:
-                bindings.append(tool_binding(server, tool, used))
+                binding = tool_binding(server, tool, used)
+                bindings.append(binding)
+                server_bindings.append(binding)
+            descriptors = [
+                {
+                    "name": b.spec.name,
+                    "mcp_tool_name": b.mcp_tool_name or b.spec.name,
+                    "description": b.spec.description,
+                    "parameters": b.spec.parameters,
+                }
+                for b in server_bindings
+            ]
+            await self._persist_discovered(server.id, descriptors)
         return tuple(bindings)
+
+    async def _persist_discovered(
+        self, server_id: uuid.UUID, descriptors: Sequence[dict[str, Any]]
+    ) -> None:
+        """Обновляет `mcp_servers.discovered_tools` в короткой транзакции при наличии БД."""
+
+        if self._session_factory is None:
+            return
+        try:
+            async with self._session_factory() as session:
+                await save_discovered_tools(session, server_id=server_id, tools=descriptors)
+                await session.commit()
+        except Exception as exc:
+            log.debug(
+                "mcp.persist_discovered_skipped",
+                server_id=str(server_id),
+                error=type(exc).__name__,
+            )
 
     async def call(
         self, binding: ToolBinding, arguments: dict[str, Any], ctx: ToolRunContext
@@ -672,7 +737,12 @@ class McpToolService(McpService):
                 error_code=MCP_ERROR,
                 message="Проверка MCP-сервера не удалась",
             )
-        return McpCheckResult(ok=True, tools=tuple((tool.name, tool.description) for tool in tools))
+        descriptors = serialize_discovered_tools(server, tools)
+        return McpCheckResult(
+            ok=True,
+            tools=tuple((tool.name, tool.description) for tool in tools),
+            discovered_descriptors=tuple(descriptors),
+        )
 
     async def aclose(self) -> None:
         """Закрывает все HTTP-сессии (`DELETE Mcp-Session-Id`) и контейнеры stdio."""
@@ -912,9 +982,7 @@ def _validate_transport(transport: str) -> None:
 def _validate_network_mode(network_mode: str) -> None:
     if network_mode not in MCP_NETWORK_MODES:
         allowed = ", ".join(MCP_NETWORK_MODES)
-        raise ValidationError(
-            f"Недопустимый режим сети MCP {network_mode!r}: допустимы {allowed}"
-        )
+        raise ValidationError(f"Недопустимый режим сети MCP {network_mode!r}: допустимы {allowed}")
 
 
 def validate_header_names(headers: Mapping[str, str]) -> None:

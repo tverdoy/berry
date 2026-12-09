@@ -222,6 +222,8 @@ class ProjectToolPolicy(Base):
     )
     tool_name: Mapped[str] = mapped_column(String(128), nullable=False)
     mode: Mapped[str] = mapped_column(String(32), nullable=False, default=TOOL_MODE_ALLOWED)
+    # Опциональные regex-правила команд (`allow_patterns`/`approval_patterns`/`deny_patterns`).
+    command_rules: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -410,6 +412,10 @@ class McpServer(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     requires_approval: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     timeout_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
+    # Кэш обнаруженных тулзов MCP-сервера для выдачи `GET /tools` без внешнего I/O в транзакции.
+    discovered_tools: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

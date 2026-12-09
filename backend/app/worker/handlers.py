@@ -13,6 +13,7 @@ from app.agent.models import TURN_QUEUED, TURN_RUNNING, AgentSession, AgentTurn
 from app.agent.runtime import execute_turn, fail_interrupted_turn
 from app.agent.stream import CLEANUP_STREAM_JOB, purge_expired
 from app.agent.turns import RUN_TURN_JOB
+from app.bootstrap import turn_wiring
 from app.coo.analysis import ANALYSIS_JOB, analyze_projects
 from app.coo.projection import coo_metrics_projection
 from app.core.config import get_settings
@@ -46,7 +47,6 @@ from app.tools.sandbox.cleanup import (
 )
 from app.tools.sandbox.daemon import sandbox_daemon
 from app.tools.sandbox.driver import DockerSandboxDriver, check_sandbox_daemon
-from app.tools.wiring import turn_wiring
 from app.worker.migrations_check import pending_migrations
 from app.worker.models import Job
 from app.worker.queue import (

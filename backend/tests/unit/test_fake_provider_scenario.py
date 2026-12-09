@@ -12,9 +12,9 @@ import json
 from typing import Any
 
 import httpx
+from app.bootstrap import all_tool_specs
 from app.office.roles import ROLES, handoff_contract
 from app.office.surfaces import surface_definition
-from app.tools.catalog import BUILTIN_SPECS
 from app.tools.executor import validate_arguments
 from app.workflow.validation import validate_plan
 from scripts.fake_provider import (
@@ -287,7 +287,7 @@ def test_resolve_scenario_appends_office_markers_to_blocks() -> None:
 
 
 def test_every_office_preset_matches_catalog_schema() -> None:
-    specs = {spec.name: spec for spec in BUILTIN_SPECS}
+    specs = {spec.name: spec for spec in all_tool_specs()}
 
     for calls in OFFICE_SCENARIOS.values():
         for call in calls:

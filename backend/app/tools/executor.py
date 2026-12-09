@@ -1,23 +1,28 @@
-"""Исполнитель вызовов тулзов хода: политика, подтверждение, запись и события (D2, D3).
+"""Исполнитель вызовов тулзов хода v2: политика, Draft202012Validator, редакция, усечение (D7).
 
-Исполнитель собирается на ход: он держит реестр хода и сервисы (песочница, git, MCP,
-саб-агенты), поэтому подтверждение и ограничения одинаковы для всех вызовов хода (D1).
+Модуль не импортирует `app.office`, `app.workflow` и `app.coo`: подтверждения
+делегируются зарегистрированному `ApprovalBackend`, а каталог берётся из
+`app.tools.hooks.registered_tool_specs()`.
 
-Порядок вызова: режим тулза, проверка аргументов, запись вызова, при необходимости
-подтверждение человека, исполнение, редакция и обрезка результата, запись итога и
-события. Аргументы и результат не попадают в журнал событий: там только
-идентификаторы, имя тулза, статус, длительность и длина результата (D10, D11).
+Ключевые свойства v2:
+- валидация аргументов через `jsonschema.Draft202012Validator` с возвратом ВСЕХ ошибок сразу;
+- кэширование политик и `command_rules` один раз на ход (без N+1 запросов БД на вызов);
+- сбор секретов строго по текущему проекту (без массовой расшифровки `ModelProvider` workspace)
+  плюс многострочная шаблонная редакция `redact()`;
+- явные маркеры усечения, head+tail для команд и выгрузка больших выводов в spill-файл;
+- потоковая доставка отредактированных чанков `shell_exec` через `STREAM_TOOL_OUTPUT_CHUNK`.
 """
 
 from __future__ import annotations
 
-import re
+import contextlib
 import time
 import uuid
 from datetime import UTC, datetime
-from importlib import import_module
+from pathlib import Path
 from typing import Any
 
+from jsonschema import Draft202012Validator, FormatChecker
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,11 +30,15 @@ from app.agent.messages import next_session_seq
 from app.agent.models import (
     STREAM_TOOL_CALL_COMPLETED,
     STREAM_TOOL_CALL_STARTED,
+    STREAM_TOOL_OUTPUT_CHUNK,
     AgentTurn,
-    ModelProvider,
 )
-from app.agent.providers import provider_api_key
-from app.agent.stream import append_event, tool_call_completed_data, tool_call_started_data
+from app.agent.stream import (
+    append_event,
+    tool_call_completed_data,
+    tool_call_started_data,
+    tool_output_chunk_data,
+)
 from app.core.config import Settings, get_settings
 from app.core.db import session_scope
 from app.core.errors import ServiceUnavailableError
@@ -38,11 +47,6 @@ from app.core.redaction import MASK, redact
 from app.events.publisher import publish
 from app.observability.metrics import record_tool_call, tool_metric_label
 from app.observability.tracing import start_span
-from app.office.approvals import (
-    cancel_pending_approvals,
-    create_approval,
-    wait_for_decision,
-)
 from app.tools import policy
 from app.tools.contracts import (
     APPROVAL_DENIED,
@@ -55,6 +59,7 @@ from app.tools.contracts import (
     TOOL_KIND_BUILTIN,
     TOOL_MODE_APPROVAL_REQUIRED,
     TOOL_MODE_DISABLED,
+    ApprovalBackend,
     ApprovalExpired,
     ToolBinding,
     ToolCallRequest,
@@ -68,34 +73,32 @@ from app.tools.contracts import (
     TurnToolScope,
 )
 from app.tools.events import TOOL_CALL_COMPLETED, TOOL_CALL_STARTED
-from app.tools.models import AgentToolCall, ProjectRepository
+from app.tools.hooks import get_approval_backend, registered_tool_specs
+from app.tools.models import AgentToolCall, ProjectRepository, ProjectToolPolicy
+from app.tools.sandbox.agent_client import truncate_head_tail
 
 log = get_logger(__name__)
 
-# Коды ошибок вызова тулза: модель получает их в результате (D3).
+# Коды ошибок вызова тулза: модель получает их в результате (D3, D7).
 ERROR_TOOL_NOT_FOUND = "tool_not_found"
 ERROR_TOOL_DISABLED = "tool_disabled"
 ERROR_INVALID_ARGUMENTS = "invalid_arguments"
+ERROR_INVALID_JSON_ARGUMENTS = "invalid_json_arguments"
 ERROR_APPROVAL_DENIED = "approval_denied"
 ERROR_APPROVAL_TIMEOUT = "approval_timeout"
+ERROR_SUBAGENT_APPROVAL_NOT_SUPPORTED = "subagent_approval_not_supported"
 ERROR_TOOL_FAILED = "tool_failed"
 
-# Имена, под которыми каталог слоя может отдавать список спецификаций (D3).
-_CATALOG_ATTRIBUTES = ("BUILTIN_SPECS", "BUILTIN_TOOL_SPECS", "SPECS")
-_CATALOG_FUNCTIONS = ("builtin_specs", "catalog_specs", "all_specs")
-
-# Минимальная длина секрета, который маскируется в результате: короткие значения
-# совпадают с обычными словами и испортили бы текст.
+# Минимальная длина секрета для точного маскирования.
 _MIN_SECRET_LENGTH = 4
+# Максимальный размер одного spill-файла с полным выводом тулза (2 МБ).
+_MAX_SPILL_BYTES = 2 * 1024 * 1024
+# Ограничение размера одного потокового чанка вывода команды.
+_MAX_STREAM_CHUNK_CHARS = 8192
 
 
 class TurnToolExecutor:
-    """Исполнитель вызовов тулзов одного хода.
-
-    Записи вызовов, запросы подтверждения и события пишутся в отдельных транзакциях:
-    ход исполняется вне транзакции запроса, а каждое изменение состояния публикует
-    событие в той же транзакции, что и запись (D2, D10).
-    """
+    """Исполнитель вызовов тулзов одного хода с кэшированием политик и секретов проекта."""
 
     def __init__(
         self,
@@ -103,11 +106,14 @@ class TurnToolExecutor:
         scope: TurnToolScope,
         services: ToolServices | None = None,
         settings: Settings | None = None,
+        approval_backend: ApprovalBackend | None = None,
     ) -> None:
         self._scope = scope
         self._services = services if services is not None else ToolServices()
         self._settings = settings if settings is not None else get_settings()
+        self._approval_backend = approval_backend
         self._secrets: tuple[str, ...] | None = None
+        self._policy_rows: dict[str, ProjectToolPolicy] | None = None
         self._closed = False
 
     @property
@@ -117,12 +123,7 @@ class TurnToolExecutor:
         return self._scope
 
     async def execute(self, request: ToolCallRequest) -> ToolOutcome:
-        """Исполняет вызов тулза и возвращает его итог (D2, D3).
-
-        Ошибка тулза — не отказ хода: модель получает результат с ошибкой, а ход
-        продолжается. Отказ хода означают только истечение срока подтверждения и
-        отмена хода.
-        """
+        """Исполняет вызов тулза и возвращает его итог (D2, D3, D7)."""
 
         binding = self._scope.registry.get(request.name)
         if binding is None:
@@ -132,13 +133,13 @@ class TurnToolExecutor:
                 error_code=ERROR_TOOL_NOT_FOUND,
                 message=f"Тулз {request.name} не найден в реестре хода",
             )
-        mode = await self._effective_mode(binding.spec)
+        mode = await self._effective_mode(binding.spec, arguments=request.arguments)
         if mode == TOOL_MODE_DISABLED:
             return await self._record_rejected(
                 request,
                 kind=binding.kind,
                 error_code=ERROR_TOOL_DISABLED,
-                message=f"Тулз {request.name} отключён в проекте",
+                message=f"Тулз {request.name} отключён политикой проекта",
                 mcp_server_id=binding.mcp_server_id,
             )
         problem = validate_arguments(request.arguments, binding.spec.parameters)
@@ -167,12 +168,14 @@ class TurnToolExecutor:
         if self._closed:
             return
         self._closed = True
+        backend = self._resolve_approval_backend()
         async with session_scope() as session:
-            await cancel_pending_approvals(
-                session,
-                workspace_id=self._scope.workspace_id,
-                turn_id=self._scope.turn_id,
-            )
+            if backend is not None:
+                await backend.cancel_pending_approvals(
+                    session,
+                    workspace_id=self._scope.workspace_id,
+                    turn_id=self._scope.turn_id,
+                )
             await cancel_open_tool_calls(
                 session,
                 workspace_id=self._scope.workspace_id,
@@ -180,13 +183,39 @@ class TurnToolExecutor:
                 turn_id=self._scope.turn_id,
             )
 
-    async def _effective_mode(self, spec: ToolSpec) -> str:
-        """Эффективный режим тулза для проекта: переопределение или режим каталога (D3)."""
+    def _resolve_approval_backend(self) -> ApprovalBackend | None:
+        return self._approval_backend or get_approval_backend()
 
-        async with session_scope() as session:
-            return await policy.effective_mode(
-                session, project_id=self._scope.project_id, spec=spec
-            )
+    async def _effective_mode(
+        self, spec: ToolSpec, *, arguments: dict[str, Any] | None = None
+    ) -> str:
+        """Эффективный режим тулза из кэша хода с учётом regex-правил команд (D7)."""
+
+        decision = await self._policy_decision(spec)
+        mode = decision.mode
+        if spec.name == "shell_exec" and isinstance(arguments, dict):
+            command = str(arguments.get("command") or "")
+            if command:
+                mode = policy.evaluate_command_mode(mode, command, decision.command_rules)
+        return mode
+
+    async def _policy_decision(self, spec: ToolSpec) -> policy.ToolPolicyDecision:
+        """Читает политику тулза из реестра или кэшированного снимка `project_tool_policies`."""
+
+        registry_mode_fn = getattr(self._scope.registry, "mode", None)
+        registry_rules_fn = getattr(self._scope.registry, "command_rules", None)
+        if callable(registry_mode_fn):
+            cached_mode = registry_mode_fn(spec.name)
+            if isinstance(cached_mode, str):
+                rules = registry_rules_fn(spec.name) if callable(registry_rules_fn) else None
+                return policy.ToolPolicyDecision(mode=cached_mode, command_rules=rules)
+
+        if self._policy_rows is None:
+            async with session_scope() as session:
+                self._policy_rows = await policy.load_project_policies(
+                    session, project_id=self._scope.project_id
+                )
+        return policy.resolve_policy_from_cache(spec, self._policy_rows)
 
     async def _record_rejected(
         self,
@@ -197,13 +226,14 @@ class TurnToolExecutor:
         message: str,
         mcp_server_id: uuid.UUID | None = None,
     ) -> ToolOutcome:
-        """Записывает вызов, который не был исполнен: тулз неизвестен, отключён или
-        аргументы не проходят схему (D3)."""
+        """Записывает вызов, который не был исполнен: тулз неизвестен, отключён или невалиден."""
 
         call_id = await self._create_call(
             request=request, kind=kind, status=TOOL_CALL_RUNNING, mcp_server_id=mcp_server_id
         )
-        content = await self._sanitize(message)
+        content, full_len, truncated = await self._sanitize_and_truncate(
+            message, call_id=call_id, preserve_tail=False
+        )
         await self._finish_call(
             call_id=call_id,
             request=request,
@@ -213,6 +243,8 @@ class TurnToolExecutor:
             is_error=True,
             error_code=error_code,
             duration_ms=0,
+            full_result_length=full_len,
+            truncated=truncated,
         )
         return ToolOutcome(
             tool_call_id=call_id,
@@ -233,13 +265,11 @@ class TurnToolExecutor:
         status: str,
         mcp_server_id: uuid.UUID | None = None,
     ) -> uuid.UUID:
-        """Создаёт запись вызова и публикует событие начала (D2, D10).
+        """Создаёт запись вызова с отредактированными аргументами и публикует событие начала."""
 
-        Связь вызова с MCP-сервером нужна ответу API о вызовах сессии (D14).
-        """
-
+        secrets = await self._project_secrets()
+        redacted_args = _redact_arguments(request.arguments, secrets)
         async with session_scope() as session:
-            redacted_args = redact(request.arguments)
             call = AgentToolCall(
                 session_id=self._scope.session_id,
                 turn_id=self._scope.turn_id,
@@ -249,7 +279,7 @@ class TurnToolExecutor:
                 name=request.name,
                 kind=kind,
                 arguments=request.arguments,
-                arguments_redacted=redacted_args if isinstance(redacted_args, dict) else {},
+                arguments_redacted=redacted_args,
                 status=status,
                 mcp_server_id=mcp_server_id,
                 started_at=datetime.now(UTC),
@@ -292,8 +322,6 @@ class TurnToolExecutor:
     async def _start_call(
         self, *, request: ToolCallRequest, binding: ToolBinding, approval_required: bool
     ) -> uuid.UUID:
-        """Записывает начало вызова тулза (D2)."""
-
         status = TOOL_CALL_PENDING_APPROVAL if approval_required else TOOL_CALL_RUNNING
         return await self._create_call(
             request=request,
@@ -305,15 +333,13 @@ class TurnToolExecutor:
     async def _await_approval(
         self, *, request: ToolCallRequest, binding: ToolBinding, call_id: uuid.UUID
     ) -> ToolOutcome | None:
-        """Создаёт запрос подтверждения и ждёт решения человека (D4).
+        """Создаёт запрос подтверждения и ждёт решения человека через `ApprovalBackend`."""
 
-        None — решение подтверждающее, вызов исполняется. Отказ возвращается
-        результатом с ошибкой `approval_denied`, истечение срока и отмена хода
-        поднимают исключение: ход отказывает или отменяется.
-        """
-
+        backend = self._resolve_approval_backend()
+        if backend is None:
+            raise ServiceUnavailableError("Бэкенд подтверждений не зарегистрирован")
         async with session_scope() as session:
-            approval = await create_approval(
+            approval_id = await backend.create_approval(
                 session,
                 workspace_id=self._scope.workspace_id,
                 session_id=self._scope.session_id,
@@ -325,11 +351,11 @@ class TurnToolExecutor:
             )
             call = await session.get(AgentToolCall, call_id)
             if call is not None:
-                call.approval_id = approval.id
+                call.approval_id = approval_id
                 await session.flush()
         try:
-            decision = await wait_for_decision(
-                approval_id=approval.id,
+            decision = await backend.wait_for_decision(
+                approval_id=approval_id,
                 turn_id=self._scope.turn_id,
                 workspace_id=self._scope.workspace_id,
                 poll_seconds=self._settings.agent_approval_poll_seconds,
@@ -360,7 +386,9 @@ class TurnToolExecutor:
             raise
         if decision.status == APPROVAL_DENIED:
             comment = decision.comment or "Вызов отклонён человеком"
-            content = await self._sanitize(comment)
+            content, full_len, truncated = await self._sanitize_and_truncate(
+                comment, call_id=call_id, preserve_tail=False
+            )
             await self._finish_call(
                 call_id=call_id,
                 request=request,
@@ -370,6 +398,8 @@ class TurnToolExecutor:
                 is_error=True,
                 error_code=ERROR_APPROVAL_DENIED,
                 duration_ms=0,
+                full_result_length=full_len,
+                truncated=truncated,
             )
             record_tool_call(
                 tool=request.name,
@@ -385,7 +415,7 @@ class TurnToolExecutor:
                 is_error=True,
                 error_code=ERROR_APPROVAL_DENIED,
                 duration_ms=0,
-                approval_id=approval.id,
+                approval_id=approval_id,
                 mcp_server_id=binding.mcp_server_id,
             )
         return None
@@ -393,7 +423,32 @@ class TurnToolExecutor:
     async def _invoke(
         self, *, request: ToolCallRequest, binding: ToolBinding, call_id: uuid.UUID
     ) -> ToolOutcome:
-        """Исполняет тулз и записывает результат (D2, D3)."""
+        """Исполняет тулз, транслирует потоковые чанки и записывает результат (D2, D7)."""
+
+        async def _emit_chunk(stream_name: str, chunk: str) -> None:
+            if not chunk:
+                return
+            sanitized_chunk = await self._redact_text(chunk)
+            if not sanitized_chunk:
+                return
+            if len(sanitized_chunk) > _MAX_STREAM_CHUNK_CHARS:
+                sanitized_chunk = sanitized_chunk[:_MAX_STREAM_CHUNK_CHARS]
+            async with session_scope() as session:
+                await append_event(
+                    session,
+                    session_id=self._scope.session_id,
+                    turn_id=self._scope.turn_id,
+                    type=STREAM_TOOL_OUTPUT_CHUNK,
+                    data=dict(
+                        tool_output_chunk_data(
+                            tool_call_id=call_id,
+                            turn_id=self._scope.turn_id,
+                            name=request.name,
+                            stream=stream_name,
+                            chunk=sanitized_chunk,
+                        )
+                    ),
+                )
 
         ctx = ToolRunContext(
             workspace_id=self._scope.workspace_id,
@@ -403,11 +458,10 @@ class TurnToolExecutor:
             tool_call_id=call_id,
             services=self._services,
             deadline=self._scope.deadline,
+            emit_output_chunk=_emit_chunk if request.name == "shell_exec" else None,
         )
         started = time.monotonic()
         try:
-            # Спан вызова: служебное имя тулза и вид, без аргументов и
-            # результата; имена MCP-серверов и их тулзов не раскрываются (D12).
             with start_span(
                 "tool.call",
                 attributes={
@@ -417,8 +471,6 @@ class TurnToolExecutor:
             ):
                 result = await self._call_tool(binding, request.arguments, ctx)
         except ToolCancelled:
-            # Отмена хода — не ошибка тулза: запись вызова получает статус
-            # `cancelled`, а отмена поднимается дальше (D2).
             await self._finish_call(
                 call_id=call_id,
                 request=request,
@@ -431,18 +483,21 @@ class TurnToolExecutor:
             )
             raise
         except TurnFatalToolError as exc:
-            # Срок ожидания человека истёк: вызов записан как неуспешный, а ход отказывает
-            # с кодом причины ошибки (D4, D5).
             duration_ms = int((time.monotonic() - started) * 1000)
+            sanitized_msg, full_len, truncated = await self._sanitize_and_truncate(
+                exc.message, call_id=call_id, preserve_tail=False
+            )
             await self._finish_call(
                 call_id=call_id,
                 request=request,
                 kind=binding.kind,
                 status=TOOL_CALL_FAILED,
-                content=await self._sanitize(exc.message),
+                content=sanitized_msg,
                 is_error=True,
                 error_code=exc.call_error_code,
                 duration_ms=duration_ms,
+                full_result_length=full_len,
+                truncated=truncated,
             )
             record_tool_call(
                 tool=request.name,
@@ -464,7 +519,14 @@ class TurnToolExecutor:
                 error_code=ERROR_TOOL_FAILED,
             )
         duration_ms = int((time.monotonic() - started) * 1000)
-        content = await self._sanitize(result.content)
+        preserve_tail = result.preserve_tail or request.name == "shell_exec"
+        content, full_len, was_truncated = await self._sanitize_and_truncate(
+            result.content,
+            call_id=call_id,
+            preserve_tail=preserve_tail,
+        )
+        effective_full_len = max(full_len, result.full_length or 0)
+        effective_truncated = was_truncated or result.truncated
         status = TOOL_CALL_FAILED if result.is_error else TOOL_CALL_SUCCEEDED
         await self._finish_call(
             call_id=call_id,
@@ -475,6 +537,8 @@ class TurnToolExecutor:
             is_error=result.is_error,
             error_code=result.error_code,
             duration_ms=duration_ms,
+            full_result_length=effective_full_len,
+            truncated=effective_truncated,
         )
         record_tool_call(
             tool=request.name,
@@ -504,8 +568,6 @@ class TurnToolExecutor:
     async def _call_tool(
         self, binding: ToolBinding, arguments: dict[str, Any], ctx: ToolRunContext
     ) -> ToolResult:
-        """Вызывает встроенный тулз или тулз MCP-сервера (D3, D8)."""
-
         if binding.builtin is not None:
             return await binding.builtin.execute(arguments, ctx)
         if binding.mcp_server_id is not None:
@@ -534,9 +596,13 @@ class TurnToolExecutor:
         is_error: bool,
         error_code: str | None,
         duration_ms: int,
+        full_result_length: int | None = None,
+        truncated: bool = False,
     ) -> None:
-        """Записывает итог вызова и публикует событие завершения (D2, D10)."""
+        """Записывает итог вызова и публикует события завершения с полной и усечённой длиной."""
 
+        result_len = len(content)
+        full_len = full_result_length if full_result_length is not None else result_len
         async with session_scope() as session:
             call = await session.get(AgentToolCall, call_id)
             if call is None:
@@ -559,7 +625,9 @@ class TurnToolExecutor:
                     "kind": call.kind,
                     "status": call.status,
                     "duration_ms": duration_ms,
-                    "result_length": len(call.result or ""),
+                    "result_length": result_len,
+                    "full_result_length": full_len,
+                    "truncated": truncated,
                     "error_code": call.error_code,
                 },
                 idempotency_key=f"tool_call:{call.id}:completed",
@@ -578,20 +646,57 @@ class TurnToolExecutor:
                         kind=call.kind,
                         status=call.status,
                         duration_ms=duration_ms,
-                        result_length=len(call.result or ""),
+                        result_length=result_len,
+                        full_result_length=full_len,
+                        truncated=truncated,
                         error_code=call.error_code,
                     )
                 ),
             )
 
-    async def _sanitize(self, content: str) -> str:
-        """Редакция секретов и обрезка результата до лимита (D2, D10)."""
+    async def _redact_text(self, content: str) -> str:
+        """Точное маскирование секретов текущего проекта + многострочная шаблонная редакция."""
 
         masked = mask_secrets(content, await self._project_secrets())
-        return truncate_result(masked, self._settings.tool_result_max_bytes)
+        return str(redact(masked))
+
+    async def _sanitize_and_truncate(
+        self, content: str, *, call_id: uuid.UUID, preserve_tail: bool
+    ) -> tuple[str, int, bool]:
+        """Редактирует секреты, при превышении лимита выгружает полный вывод и явно усекает."""
+
+        cleaned = await self._redact_text(content)
+        full_length = len(cleaned)
+        max_bytes = self._settings.tool_result_max_bytes
+        if len(cleaned.encode("utf-8")) <= max_bytes:
+            return cleaned, full_length, False
+
+        spill_ref = self._spill_output(cleaned, call_id=call_id)
+        truncated_text, _was_cut = truncate_result_explicit(
+            cleaned,
+            max_bytes,
+            preserve_tail=preserve_tail,
+            spill_ref=spill_ref,
+        )
+        return truncated_text, full_length, True
+
+    def _spill_output(self, redacted_content: str, *, call_id: uuid.UUID) -> str | None:
+        """Сохраняет полный отредактированный вывод в ограниченный spill-файл на диске."""
+
+        try:
+            spill_dir = (
+                Path(self._settings.sandbox_root).resolve() / "spills" / str(self._scope.turn_id)
+            )
+            spill_dir.mkdir(parents=True, exist_ok=True)
+            target = spill_dir / f"{call_id}.log"
+            encoded = redacted_content.encode("utf-8")[:_MAX_SPILL_BYTES]
+            target.write_bytes(encoded)
+            return f"spill://{self._scope.turn_id}/{call_id}.log"
+        except OSError:
+            return None
 
     async def _project_secrets(self) -> tuple[str, ...]:
-        """Секреты проекта: токен репозитория, значения MCP и ключи провайдеров."""
+        """Секреты текущего проекта (кэш на ход; провайдеры workspace не расшифровываются)."""
 
         if self._secrets is None:
             async with session_scope() as session:
@@ -604,29 +709,14 @@ class TurnToolExecutor:
 
 
 def catalog_specs() -> tuple[ToolSpec, ...]:
-    """Спецификации встроенных тулзов из каталога слоя (D3).
+    """Спецификации встроенных тулзов из зарегистрированных `ToolProvider` (v2, D7)."""
 
-    Каталог задаётся кодом и живёт в `app.tools.catalog`: список спецификаций
-    импортируется оттуда, чтобы маршруты и исполнитель видели один набор тулзов.
-    """
+    specs = registered_tool_specs()
+    if specs:
+        return specs
+    from app.tools.catalog import CORE_BUILTIN_SPECS
 
-    try:
-        module = import_module("app.tools.catalog")
-    except ModuleNotFoundError as exc:
-        raise ServiceUnavailableError(
-            "Каталог тулзов недоступен: модуль app.tools.catalog не собран"
-        ) from exc
-    for name in _CATALOG_ATTRIBUTES:
-        value = getattr(module, name, None)
-        if isinstance(value, (tuple, list)):
-            return tuple(value)
-        if isinstance(value, dict):
-            return tuple(value.values())
-    for name in _CATALOG_FUNCTIONS:
-        function = getattr(module, name, None)
-        if callable(function):
-            return tuple(function())
-    raise ServiceUnavailableError("Каталог тулзов недоступен: не найден список спецификаций")
+    return CORE_BUILTIN_SPECS
 
 
 async def cancel_open_tool_calls(
@@ -637,15 +727,7 @@ async def cancel_open_tool_calls(
     session_id: uuid.UUID | None = None,
     now: datetime | None = None,
 ) -> int:
-    """Переводит открытые вызовы хода в `cancelled` (D2, D17).
-
-    Вызов в статусе `pending_approval` или `running` при завершении хода не может
-    остаться открытым: он получает событие завершения и терминальный статус.
-
-    Отбор идёт по ходу и сессии: дочерний ход саб-агента делит идентификатор хода
-    с родителем, и отмена по одному ходу не должна трогать вызовы другой сессии.
-    Сессия хода известна из строки хода, если не задана явно.
-    """
+    """Переводит открытые вызовы хода в `cancelled` (D2, D17)."""
 
     owner = session_id
     if owner is None:
@@ -675,6 +757,8 @@ async def cancel_open_tool_calls(
                 "status": TOOL_CALL_CANCELLED,
                 "duration_ms": call.duration_ms,
                 "result_length": len(call.result or ""),
+                "full_result_length": len(call.result or ""),
+                "truncated": False,
                 "error_code": call.error_code,
             },
             idempotency_key=f"tool_call:{call.id}:completed",
@@ -694,6 +778,8 @@ async def cancel_open_tool_calls(
                     status=TOOL_CALL_CANCELLED,
                     duration_ms=call.duration_ms,
                     result_length=len(call.result or ""),
+                    full_result_length=len(call.result or ""),
+                    truncated=False,
                     error_code=call.error_code,
                 )
             ),
@@ -704,45 +790,39 @@ async def cancel_open_tool_calls(
 async def collect_project_secrets(
     session: AsyncSession, *, workspace_id: uuid.UUID, project_id: uuid.UUID
 ) -> tuple[str, ...]:
-    """Открытые значения секретов проекта и workspace (D8, D10).
+    """Секреты ТОЛЬКО текущего проекта: токен/webhook репозитория и секреты его MCP (v2, D7).
 
-    Значения нужны только для маскирования результата тулза: расшифровка секретов
-    происходит по требованию и не переживает запрос.
+    Ключи всех `ModelProvider` workspace больше не расшифровываются массово на каждом вызове:
+    ключи провайдеров, Bearer/Basic/API-токены и PEM-блоки надёжно закрываются многострочной
+    редакцией `app.core.redaction.redact()`.
     """
 
     from app.tools.mcp.service import list_servers, server_env, server_headers
-    from app.tools.sandbox.git import repository_aad
+    from app.tools.sandbox.git import repository_aad, webhook_secret_aad
 
+    _ = workspace_id
     values: list[str] = []
     repository = (
         await session.execute(
             select(ProjectRepository).where(ProjectRepository.project_id == project_id)
         )
     ).scalar_one_or_none()
-    if repository is not None and repository.encrypted_token:
-        values.append(_decrypt(repository.encrypted_token, repository_aad(repository.id)))
+    if repository is not None:
+        if repository.encrypted_token:
+            values.append(_decrypt(repository.encrypted_token, repository_aad(repository.id)))
+        if repository.webhook_secret_encrypted:
+            values.append(
+                _decrypt(
+                    repository.webhook_secret_encrypted,
+                    webhook_secret_aad(repository.id),
+                )
+            )
     for server in await list_servers(session, project_id=project_id):
-        values.extend(server_headers(server).values())
-        values.extend(server_env(server).values())
-    providers = (
-        (
-            await session.execute(
-                select(ModelProvider).where(ModelProvider.workspace_id == workspace_id)
-            )
-        )
-        .scalars()
-        .all()
-    )
-    for provider in providers:
-        try:
-            values.append(provider_api_key(provider))
-        except Exception as exc:  # ключ не расшифрован: маскировать нечего
-            log.warning(
-                "tool.provider_secret_unavailable",
-                provider_id=str(provider.id),
-                error=type(exc).__name__,
-            )
-    return tuple(value for value in values if value)
+        with contextlib.suppress(Exception):
+            values.extend(server_headers(server).values())
+        with contextlib.suppress(Exception):
+            values.extend(server_env(server).values())
+    return tuple(value for value in values if value and len(value) >= _MIN_SECRET_LENGTH)
 
 
 def _decrypt(envelope: str, aad: str) -> str:
@@ -752,13 +832,30 @@ def _decrypt(envelope: str, aad: str) -> str:
 
     try:
         return decrypt_secret(envelope, aad=aad)
-    except Exception as exc:  # неверный мастер-ключ не должен ронять вызов
+    except Exception as exc:
         log.warning("tool.secret_unavailable", error=type(exc).__name__)
         return ""
 
 
+def _redact_arguments(arguments: dict[str, Any], secrets: tuple[str, ...]) -> dict[str, Any]:
+    """Редактирует секреты проекта и шаблоны секретов в отображаемой копии аргументов."""
+
+    def _walk(value: Any) -> Any:
+        if isinstance(value, str):
+            return str(redact(mask_secrets(value, secrets)))
+        if isinstance(value, dict):
+            return {k: _walk(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [_walk(item) for item in value]
+        return value
+
+    redacted = redact(arguments)
+    walked = _walk(redacted)
+    return walked if isinstance(walked, dict) else {}
+
+
 def mask_secrets(content: str, secrets: tuple[str, ...]) -> str:
-    """Маскирует значения секретов в тексте результата (D2, D10)."""
+    """Маскирует точные значения секретов текущего проекта в тексте результата."""
 
     masked = content
     for secret in secrets:
@@ -767,132 +864,100 @@ def mask_secrets(content: str, secrets: tuple[str, ...]) -> str:
     return masked
 
 
-def truncate_result(content: str, max_bytes: int) -> str:
-    """Обрезает результат до лимита размера (D2)."""
+def truncate_result(
+    content: str,
+    max_bytes: int,
+    *,
+    preserve_tail: bool = False,
+    spill_ref: str | None = None,
+) -> str:
+    """Обрезает результат до лимита размера с явным маркером усечения (v2, D7)."""
 
+    text, _ = truncate_result_explicit(
+        content,
+        max_bytes,
+        preserve_tail=preserve_tail,
+        spill_ref=spill_ref,
+    )
+    return text
+
+
+def truncate_result_explicit(
+    content: str,
+    max_bytes: int,
+    *,
+    preserve_tail: bool = False,
+    spill_ref: str | None = None,
+) -> tuple[str, bool]:
+    """Явно усекает вывод с маркером пропуска (и head+tail для команд) и ссылкой на spill."""
+
+    if max_bytes < 1:
+        return "", bool(content)
     data = content.encode("utf-8")
-    if len(data) <= max_bytes:
-        return content
-    return data[:max_bytes].decode("utf-8", errors="ignore")
+    total_bytes = len(data)
+    if total_bytes <= max_bytes:
+        return content, False
+
+    ref_suffix = f"; full={spill_ref}" if spill_ref else ""
+    if preserve_tail and max_bytes >= 80:
+        # Оставляем запас под маркер и режем 40% начала + 60% хвоста с сохранением трейсбеков.
+        marker_reserve = min(max_bytes // 2, 96 + len(ref_suffix.encode("utf-8")))
+        content_budget = max(16, max_bytes - marker_reserve)
+        rendered, _cut, omitted = truncate_head_tail(data, content_budget)
+        if spill_ref:
+            rendered = rendered.replace(
+                f"[... omitted {omitted} bytes ...]",
+                f"[... truncated: omitted {omitted} bytes{ref_suffix} ...]",
+                1,
+            )
+        else:
+            rendered = rendered.replace(
+                f"[... omitted {omitted} bytes ...]",
+                f"[... truncated: omitted {omitted} bytes ...]",
+                1,
+            )
+        return rendered, True
+
+    short_marker = f"\n[... truncated: omitted {total_bytes} bytes{ref_suffix} ...]"
+    marker_bytes = short_marker.encode("utf-8")
+    if len(marker_bytes) >= max_bytes:
+        compact = f"[... truncated {total_bytes}B ...]"
+        compact_bytes = compact.encode("utf-8")
+        if len(compact_bytes) <= max_bytes:
+            return compact, True
+        return data[:max_bytes].decode("utf-8", errors="ignore"), True
+
+    prefix_budget = max_bytes - len(marker_bytes)
+    prefix = data[:prefix_budget].decode("utf-8", errors="ignore")
+    omitted = max(0, total_bytes - len(prefix.encode("utf-8")))
+    final_marker = f"\n[... truncated: omitted {omitted} bytes{ref_suffix} ...]"
+    # Если итоговый маркер на 1-2 байта короче/длиннее, переподгоняем срез.
+    overflow = len(prefix.encode("utf-8")) + len(final_marker.encode("utf-8")) - max_bytes
+    if overflow > 0:
+        prefix = data[: max(0, prefix_budget - overflow)].decode("utf-8", errors="ignore")
+    return f"{prefix}{final_marker}", True
 
 
-def validate_arguments(arguments: dict[str, Any], schema: dict[str, Any]) -> str | None:
-    """Проверяет аргументы по схеме параметров тулза (D3).
+def validate_arguments(arguments: Any, schema: dict[str, Any]) -> str | None:
+    """Проверяет аргументы тулза через `jsonschema.Draft202012Validator` (v2, D7).
 
-    Возвращает описание первой проблемы или None, если аргументы подходят.
-    Поддерживается подмножество JSON Schema, достаточное для встроенных тулзов:
-    тип, обязательные свойства, дополнительные свойства, enum, границы, длины и
-    списки.
+    Возвращает список ВСЕХ ошибок валидации в одном сообщении или None, если аргументы валидны.
     """
 
-    problem = _check(arguments, schema, path="")
-    return problem
-
-
-def _check(value: Any, schema: dict[str, Any], *, path: str) -> str | None:
-    expected = schema.get("type")
-    if isinstance(expected, str) and not _matches_type(value, expected):
-        return f"{_label(path)} ожидается тип {expected}"
-    if isinstance(expected, list):
-        if not any(_matches_type(value, str(item)) for item in expected):
-            return f"{_label(path)} ожидается один из типов {', '.join(str(i) for i in expected)}"
-    if "enum" in schema and value not in schema["enum"]:
-        return f"{_label(path)} ожидается одно из значений {schema['enum']}"
-    if isinstance(value, dict):
-        problem = _check_object(value, schema, path=path)
-        if problem is not None:
-            return problem
-    if isinstance(value, list):
-        problem = _check_array(value, schema, path=path)
-        if problem is not None:
-            return problem
-    if isinstance(value, str):
-        problem = _check_string(value, schema, path=path)
-        if problem is not None:
-            return problem
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        problem = _check_number(value, schema, path=path)
-        if problem is not None:
-            return problem
-    return None
-
-
-def _check_object(value: dict[str, Any], schema: dict[str, Any], *, path: str) -> str | None:
-    properties = schema.get("properties")
-    required = schema.get("required")
-    if isinstance(required, list):
-        for name in required:
-            if name not in value:
-                return f"{_label(path)} отсутствует обязательный параметр {name}"
-    if isinstance(properties, dict):
-        for name, sub_schema in properties.items():
-            if name in value and isinstance(sub_schema, dict):
-                problem = _check(value[name], sub_schema, path=f"{path}.{name}")
-                if problem is not None:
-                    return problem
-    if schema.get("additionalProperties") is False and isinstance(properties, dict):
-        for name in value:
-            if name not in properties:
-                return f"{_label(path)} недопустимый параметр {name}"
-    return None
-
-
-def _check_array(value: list[Any], schema: dict[str, Any], *, path: str) -> str | None:
-    minimum = schema.get("minItems")
-    maximum = schema.get("maxItems")
-    if isinstance(minimum, int) and len(value) < minimum:
-        return f"{_label(path)} ожидается не меньше {minimum} элементов"
-    if isinstance(maximum, int) and len(value) > maximum:
-        return f"{_label(path)} ожидается не больше {maximum} элементов"
-    items = schema.get("items")
-    if isinstance(items, dict):
-        for index, item in enumerate(value):
-            problem = _check(item, items, path=f"{path}[{index}]")
-            if problem is not None:
-                return problem
-    return None
-
-
-def _check_string(value: str, schema: dict[str, Any], *, path: str) -> str | None:
-    minimum = schema.get("minLength")
-    maximum = schema.get("maxLength")
-    if isinstance(minimum, int) and len(value) < minimum:
-        return f"{_label(path)} ожидается не меньше {minimum} символов"
-    if isinstance(maximum, int) and len(value) > maximum:
-        return f"{_label(path)} ожидается не больше {maximum} символов"
-    pattern = schema.get("pattern")
-    if isinstance(pattern, str) and re.search(pattern, value) is None:
-        return f"{_label(path)} не соответствует шаблону"
-    return None
-
-
-def _check_number(value: float, schema: dict[str, Any], *, path: str) -> str | None:
-    minimum = schema.get("minimum")
-    maximum = schema.get("maximum")
-    if isinstance(minimum, (int, float)) and value < minimum:
-        return f"{_label(path)} ожидается не меньше {minimum}"
-    if isinstance(maximum, (int, float)) and value > maximum:
-        return f"{_label(path)} ожидается не больше {maximum}"
-    return None
-
-
-def _matches_type(value: Any, expected: str) -> bool:
-    if expected == "object":
-        return isinstance(value, dict)
-    if expected == "array":
-        return isinstance(value, list)
-    if expected == "string":
-        return isinstance(value, str)
-    if expected == "boolean":
-        return isinstance(value, bool)
-    if expected == "null":
-        return value is None
-    if expected == "integer":
-        return isinstance(value, int) and not isinstance(value, bool)
-    if expected == "number":
-        return isinstance(value, (int, float)) and not isinstance(value, bool)
-    return True
-
-
-def _label(path: str) -> str:
-    return f"Параметр {path.lstrip('.')}" if path else "Аргументы вызова"
+    if not isinstance(arguments, dict):
+        return "аргументы должны быть JSON-объектом"
+    validator = Draft202012Validator(schema, format_checker=FormatChecker())
+    errors = sorted(
+        validator.iter_errors(arguments),
+        key=lambda err: ([str(p) for p in err.absolute_path], err.message),
+    )
+    if not errors:
+        return None
+    formatted: list[str] = []
+    for err in errors:
+        path = ".".join(str(part) for part in err.absolute_path)
+        if path:
+            formatted.append(f"{path}: {err.message}")
+        else:
+            formatted.append(err.message)
+    return "; ".join(formatted)

@@ -259,6 +259,15 @@ async def test_turn_runs_tools_and_subagent_and_stops_sandbox(
     )
     remote = await _make_remote(git, tmp_path)
     await _add_repository(db_session, project_id=project_id, url=str(remote))
+    # В v2 `shell_exec` по умолчанию allowed; для проверки сценария с approval переводим его явно.
+    db_session.add(
+        ProjectToolPolicy(
+            project_id=project_id,
+            tool_name="shell_exec",
+            mode=TOOL_MODE_APPROVAL_REQUIRED,
+        )
+    )
+    await db_session.commit()
     driver = FakeDriver()
     settings = Settings(
         sandbox_root=str(root),
@@ -496,7 +505,8 @@ async def test_wiring_registry_follows_role_tool_set_and_project_policy(
 
     assert set(wiring.registry.names()) == set(role.tool_names)
     assert wiring.registry.mode("fs_read") == TOOL_MODE_DISABLED
-    assert wiring.registry.mode("shell_exec") == TOOL_MODE_APPROVAL_REQUIRED
+    assert wiring.registry.mode("shell_exec") == TOOL_MODE_ALLOWED
+    assert wiring.registry.mode("git_push") == TOOL_MODE_APPROVAL_REQUIRED
     assert wiring.registry.mode("fs_list") == TOOL_MODE_ALLOWED
     disabled = wiring.registry.get("fs_read")
     assert disabled is not None

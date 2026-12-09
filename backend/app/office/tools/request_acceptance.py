@@ -46,7 +46,7 @@ from app.office.tools.base import (
     tool_failure,
     tool_success,
 )
-from app.tools.catalog import REQUEST_ACCEPTANCE_SPEC
+from app.office.tools.specs import REQUEST_ACCEPTANCE_SPEC
 from app.tools.contracts import ToolResult, ToolRunContext
 
 log = get_logger(__name__)

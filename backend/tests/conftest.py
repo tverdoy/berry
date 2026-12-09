@@ -6,6 +6,7 @@ import os
 from collections.abc import Iterator
 
 import pytest
+from app.bootstrap import ensure_bootstrapped
 from app.core.context import Actor, context_scope
 from app.core.logging import configure_logging
 from app.events.registry import EventDefinition, register, unregister
@@ -34,6 +35,7 @@ os.environ.setdefault("BERRY_MASTER_KEY", bytes(range(32)).hex())
 # Логирование настраивается до первого использования логгеров: иначе записи уйдут
 # в конфигурацию structlog по умолчанию, без контекста и редакции секретов.
 configure_logging()
+ensure_bootstrapped()
 
 
 class TaskCreatedPayload(BaseModel):

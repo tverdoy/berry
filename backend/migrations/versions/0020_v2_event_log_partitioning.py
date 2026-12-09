@@ -271,9 +271,7 @@ def upgrade() -> None:
     op.execute(sa.text("CREATE INDEX ix_events_task_txid_seq ON events (task_id, txid, seq)"))
     op.execute(sa.text("CREATE INDEX ix_events_occurred_at ON events (occurred_at)"))
     op.execute(sa.text("CREATE INDEX ix_events_correlation_id ON events (correlation_id)"))
-    op.execute(
-        sa.text("CREATE INDEX ix_events_retention ON events (retention_class, occurred_at)")
-    )
+    op.execute(sa.text("CREATE INDEX ix_events_retention ON events (retention_class, occurred_at)"))
     op.execute(
         sa.text(
             "CREATE INDEX ix_events_entity ON events ("

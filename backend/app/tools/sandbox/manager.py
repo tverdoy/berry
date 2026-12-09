@@ -45,12 +45,21 @@ from app.tools.events import (
     SANDBOX_RUN_STARTED,
     SANDBOX_RUN_STOPPED,
 )
+from app.tools.hooks import get_task_git_hook
 from app.tools.models import AgentToolCall, ProjectRepository, SandboxRun
+from app.tools.sandbox.agent_client import (
+    SandboxAgentClient,
+    agent_binary_path,
+    detect_daemon_arch,
+    ensure_agent_volume,
+)
 from app.tools.sandbox.daemon import sandbox_daemon
 from app.tools.sandbox.driver import (
+    DockerSandboxDriver,
     SandboxExecTimeoutError,
     SandboxUnavailableError,
     SpawnedProcess,
+    SubprocessCommandRunner,
 )
 from app.tools.sandbox.git import (
     HostGitService,
@@ -146,6 +155,7 @@ class SandboxState:
     mirror_path: Path | None = None
     container_name: str | None = None
     workspace_volume: str | None = None
+    agent_volume: str | None = None
     internal_network: str | None = None
     sidecar_containers: tuple[str, ...] = ()
     network_mode: str = "none"
@@ -176,6 +186,24 @@ class SandboxManagerImpl:
         self._state: SandboxState | None = None
         self._secrets: list[str] = []
         self._ensure_lock = asyncio.Lock()
+
+    async def agent_client(self, ctx: ToolRunContext) -> SandboxAgentClient | None:
+        """Возвращает `SandboxAgentClient`, если контейнер поднят с томом `berry-sandbox-agent`."""
+
+        state = await self._ensure_state(ctx)
+        if not state.agent_volume or not state.container_name:
+            return None
+        if not isinstance(self._driver, DockerSandboxDriver):
+            return None
+        return SandboxAgentClient(
+            state.container_name,
+            runner=self._driver._runner,
+            daemon=self._driver._daemon,
+            docker_binary=self._driver._docker,
+            user=self._sandbox_user(),
+            default_timeout_seconds=float(self._settings.sandbox_exec_timeout_seconds),
+            secrets=self._secrets,
+        )
 
     @property
     def sandbox_root(self) -> Path:
@@ -388,17 +416,15 @@ class SandboxManagerImpl:
         """Персистентная ветка задачи (`berry/task-<id>`) или сессии (`berry/session-<id>`)."""
 
         from app.agent.models import AgentSession
-        from app.office.models import Task
 
+        hook = get_task_git_hook()
         async with self._write() as session:
+            if hook is not None:
+                resolved = await hook.resolve_task_branch(session, session_id=ctx.session_id)
+                if resolved:
+                    return resolved
             agent_session = await session.get(AgentSession, ctx.session_id)
             if agent_session is not None and agent_session.task_id is not None:
-                task = await session.get(Task, agent_session.task_id)
-                if task is not None:
-                    if not task.git_branch:
-                        task.git_branch = task_branch(task.id)
-                        await session.flush()
-                    return task.git_branch
                 return task_branch(agent_session.task_id)
         return session_branch(ctx.session_id)
 
@@ -471,6 +497,7 @@ class SandboxManagerImpl:
                 run_id=state.id.hex,
                 disk_quota_mb=disk_quota_mb,
             )
+        state.agent_volume = await self._prepare_agent_volume()
         spec = SandboxSpec(
             image=image,
             workspace_path=str(state.workspace_path),
@@ -490,11 +517,37 @@ class SandboxManagerImpl:
             disk_quota_mb=disk_quota_mb,
             mount_mode=state.mount_mode,
             workspace_volume=state.workspace_volume,
+            agent_volume=state.agent_volume,
         )
         container = await self._driver.start(spec)
         state.container_name = container
         state.started_at = datetime.now(UTC)
         await self._start_record(state)
+
+    async def _prepare_agent_volume(self) -> str | None:
+        """Готовит read-only том `berry-sandbox-agent` для реального Docker-драйвера."""
+
+        if not isinstance(self._driver, DockerSandboxDriver):
+            return None
+        if not isinstance(self._driver._runner, SubprocessCommandRunner):
+            return None
+        try:
+            arch = await detect_daemon_arch(
+                self._driver._runner,
+                daemon=self._driver._daemon,
+                docker_binary=self._driver._docker,
+            )
+            binary = agent_binary_path(arch, allow_build=True)
+            return await ensure_agent_volume(
+                self._driver._runner,
+                daemon=self._driver._daemon,
+                arch=arch,
+                binary_path=binary,
+                docker_binary=self._driver._docker,
+            )
+        except Exception as exc:
+            log.warning("sandbox.agent_volume_unavailable", error=type(exc).__name__)
+            return None
 
     def _check_workspace_owner(self, state: SandboxState) -> None:
         """Владелец рабочей копии в профиле rootless (D5).

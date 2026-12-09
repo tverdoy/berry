@@ -32,7 +32,7 @@ from app.office.surfaces import (
 )
 from app.office.tasks import OfficeError, OfficeValidationError
 from app.office.tools.base import office_session, parse_uuid, tool_failure, tool_success
-from app.tools.catalog import OPEN_SURFACE_SPEC
+from app.office.tools.specs import OPEN_SURFACE_SPEC
 from app.tools.contracts import ToolResult, ToolRunContext
 
 

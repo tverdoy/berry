@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import signal
 
+from app.bootstrap import ensure_bootstrapped
 from app.core.config import Settings, get_settings, validate_settings
 from app.core.db import dispose_engine
 from app.core.logging import configure_logging, get_logger
@@ -31,6 +32,7 @@ async def main() -> None:
     configure_logging(settings)
     configure_tracing(settings)
     set_recipient_resolver(ProjectRecipientResolver())
+    ensure_bootstrapped()
 
     worker_id = resolve_worker_id(settings)
     await startup(settings)

@@ -21,9 +21,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 def _spec(name: str = "fs_read") -> ToolSpec:
     """Спецификация тулза каталога: имя, режим по умолчанию."""
 
-    from app.tools.catalog import BUILTIN_SPECS
+    from app.bootstrap import all_tool_specs
 
-    for spec in BUILTIN_SPECS:
+    for spec in all_tool_specs():
         if spec.name == name:
             return spec
     raise AssertionError(f"Тулз {name} отсутствует в каталоге")
@@ -163,11 +163,16 @@ async def test_allowed_is_rejected_for_mandatory_tool(
     workspace_id: uuid.UUID,
     request_context: None,
 ) -> None:
-    """Тулз с обязательным подтверждением не переводится в allowed: 400 и без записи (D3)."""
+    """Системно-защищённый тулз не переводится в allowed: 400 и без записи (D3, D7)."""
 
     from app.core.errors import ValidationError
 
-    spec = _spec("shell_exec")
+    spec = ToolSpec(
+        name="protected_branch_mutation",
+        description="Системно защищённая операция",
+        default_mode="approval_required",
+        approval_mandatory=True,
+    )
     try:
         await set_tool_mode(
             db_session,
@@ -186,7 +191,7 @@ async def test_allowed_is_rejected_for_mandatory_tool(
         await db_session.execute(
             select(ProjectToolPolicy).where(
                 ProjectToolPolicy.project_id == project_id,
-                ProjectToolPolicy.tool_name == "shell_exec",
+                ProjectToolPolicy.tool_name == "protected_branch_mutation",
             )
         )
     ).scalar_one_or_none()

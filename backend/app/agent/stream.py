@@ -92,7 +92,19 @@ class ToolCallCompletedData(TypedDict):
     status: str
     duration_ms: NotRequired[int]
     result_length: NotRequired[int]
+    full_result_length: NotRequired[int]
+    truncated: NotRequired[bool]
     error_code: NotRequired[str]
+
+
+class ToolOutputChunkData(TypedDict):
+    """Потоковый чанк вывода команды песочницы (v2, D7)."""
+
+    tool_call_id: str
+    turn_id: str
+    name: str
+    stream: str
+    chunk: str
 
 
 class ApprovalRequestedData(TypedDict):
@@ -226,6 +238,8 @@ def tool_call_completed_data(
     status: str,
     duration_ms: int | None = None,
     result_length: int | None = None,
+    full_result_length: int | None = None,
+    truncated: bool | None = None,
     error_code: str | None = None,
 ) -> ToolCallCompletedData:
     """Данные события завершения вызова тулза: результат — только длиной."""
@@ -241,9 +255,32 @@ def tool_call_completed_data(
         data["duration_ms"] = duration_ms
     if result_length is not None:
         data["result_length"] = result_length
+    if full_result_length is not None:
+        data["full_result_length"] = full_result_length
+    if truncated is not None:
+        data["truncated"] = truncated
     if error_code is not None:
         data["error_code"] = error_code
     return data
+
+
+def tool_output_chunk_data(
+    *,
+    tool_call_id: Identifier,
+    turn_id: Identifier,
+    name: str,
+    stream: str,
+    chunk: str,
+) -> ToolOutputChunkData:
+    """Данные потокового чанка вывода команды после редакции секретов (v2, D7)."""
+
+    return {
+        "tool_call_id": str(tool_call_id),
+        "turn_id": str(turn_id),
+        "name": name,
+        "stream": stream,
+        "chunk": chunk,
+    }
 
 
 def approval_requested_data(

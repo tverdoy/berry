@@ -29,7 +29,7 @@ from app.core.db import session_scope
 from app.office.contracts import ERROR_HANDOFF_NOT_ALLOWED, ERROR_INVALID_HANDOFF_PAYLOAD
 from app.office.models import TaskStep
 from app.office.roles import handoff_contract
-from app.tools.catalog import HANDOFF_SPEC
+from app.office.tools.specs import HANDOFF_SPEC
 from app.tools.contracts import ToolResult, ToolRunContext, ToolSpec
 from app.workflow.catalog import AgentNode, PlanDefinition
 from app.workflow.contracts import (

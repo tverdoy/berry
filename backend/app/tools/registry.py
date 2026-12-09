@@ -1,15 +1,8 @@
-"""Реестр тулзов хода: каталог, политика проекта, набор роли и привязки MCP (D3, D8).
+"""Реестр тулзов хода: каталог, политика проекта, набор роли и привязки MCP (v2, D7).
 
-Реестр отвечает на два вопроса хода: какие тулзы показать модели и какой тулз
-исполнить по имени. Отключённый тулз модели не предлагается, но остаётся
-известным реестру: вызов отключённого тулза даёт `tool_disabled`, а не
-`tool_not_found` (D3). Тулз вне набора роли в реестр не попадает вовсе: его вызов
-даёт `tool_not_found` (D2).
-
-Реализации встроенных тулзов приходят снаружи: сборка хода знает объекты,
-исполняющие файловые тулзы, команды и git, и передаёт отображение имя →
-реализация. Саб-агент получает урезанный реестр: тулзы родителя без
-`subagent_spawn`, а при заданных `allowed_tools` — только перечисленные (D9).
+Модуль не импортирует `app.office`, `app.workflow` и `app.coo`: ограничение
+ролью передаётся через структурный протокол `ToolRoleScope`, а спецификации
+берутся из зарегистрированных провайдеров `ToolProvider` (или явного аргумента `specs`).
 """
 
 from __future__ import annotations
@@ -20,29 +13,34 @@ from collections.abc import Mapping, Sequence
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.adapters import ToolDefinition
-from app.office.contracts import RoleContext
 from app.tools.contracts import (
     TOOL_MODE_DISABLED,
     BuiltinTool,
     McpService,
     ToolBinding,
+    ToolRoleScope,
     ToolSpec,
 )
-from app.tools.policy import effective_modes
+from app.tools.hooks import registered_tool_specs
+from app.tools.policy import CommandRuleSet, effective_policies
 
 
 class TurnToolRegistry:
-    """Реестр тулзов хода: привязки по имени и описания для модели (D3).
+    """Реестр тулзов хода: привязки по имени, кэш политик и описания для модели (D3, D7)."""
 
-    В реестре лежат все известные тулзы, включая отключённые: отключение
-    убирает тулз из описаний для модели, но не из реестра.
-    """
+    __slots__ = ("_bindings", "_command_rules", "_modes")
 
-    __slots__ = ("_bindings", "_modes")
-
-    def __init__(self, bindings: Mapping[str, ToolBinding], modes: Mapping[str, str]) -> None:
+    def __init__(
+        self,
+        bindings: Mapping[str, ToolBinding],
+        modes: Mapping[str, str],
+        command_rules: Mapping[str, CommandRuleSet | None] | None = None,
+    ) -> None:
         self._bindings: dict[str, ToolBinding] = dict(bindings)
         self._modes: dict[str, str] = dict(modes)
+        self._command_rules: dict[str, CommandRuleSet | None] = (
+            dict(command_rules) if command_rules is not None else {}
+        )
 
     def definitions(self) -> tuple[ToolDefinition, ...]:
         """Описания тулзов для запроса к модели: без отключённых (D3)."""
@@ -63,6 +61,11 @@ class TurnToolRegistry:
 
         return self._modes.get(name)
 
+    def command_rules(self, name: str) -> CommandRuleSet | None:
+        """Кэшированные правила команд тулза; None — правил нет."""
+
+        return self._command_rules.get(name)
+
     def names(self) -> tuple[str, ...]:
         """Имена всех тулзов реестра, включая отключённые."""
 
@@ -71,11 +74,7 @@ class TurnToolRegistry:
     def scope(
         self, *, allowed: Sequence[str] | None = None, exclude: Sequence[str] = ()
     ) -> TurnToolRegistry:
-        """Суженный реестр: перечисленные тулзы без исключённых (D9).
-
-        Пустой список `allowed` — пустой реестр: набор сужается до явно
-        перечисленных тулзов, а не до «всех, кроме».
-        """
+        """Суженный реестр: перечисленные тулзы без исключённых (D9)."""
 
         excluded = set(exclude)
         if allowed is None:
@@ -85,7 +84,8 @@ class TurnToolRegistry:
             kept = [name for name in self._bindings if name in wanted and name not in excluded]
         bindings = {name: self._bindings[name] for name in kept}
         modes = {name: self._modes[name] for name in kept if name in self._modes}
-        return TurnToolRegistry(bindings, modes)
+        rules = {name: self._command_rules[name] for name in kept if name in self._command_rules}
+        return TurnToolRegistry(bindings, modes, rules)
 
 
 async def build_registry(
@@ -96,24 +96,20 @@ async def build_registry(
     mcp: McpService | None = None,
     mcp_bindings: Sequence[ToolBinding] | None = None,
     specs: Sequence[ToolSpec] | None = None,
-    role: RoleContext | None = None,
+    role: ToolRoleScope | None = None,
 ) -> TurnToolRegistry:
-    """Собирает реестр хода: каталог, режимы проекта и привязки MCP (D3, D8, D11).
+    """Собирает реестр хода: провайдеры, режимы проекта за 1 SQL-запрос и привязки MCP."""
 
-    Режимы тулзов берутся из политики проекта, привязки MCP — из обнаружения
-    серверов (или заранее собранных вне транзакции БД `mcp_bindings`): недоступный
-    сервер пропускается, ход продолжается (D8).
+    if specs is not None:
+        catalog = tuple(specs)
+    else:
+        provider_specs = registered_tool_specs()
+        if provider_specs:
+            catalog = provider_specs
+        else:
+            from app.tools.catalog import CORE_BUILTIN_SPECS
 
-    Контекст роли сужает реестр до набора тулзов роли: тулз вне набора в реестр не
-    попадает, и вызов такого тулза получает `tool_not_found`. Тулзы MCP-серверов
-    попадают в реестр только при доступе роли к MCP (D2, D4).
-    """
-
-    # Каталог импортируется здесь: он описывает саб-агента, а тот тянет за собой
-    # рантайм хода, и импорт на уровне модуля замкнул бы круг импортов.
-    from app.tools.catalog import BUILTIN_SPECS
-
-    catalog = tuple(specs) if specs is not None else BUILTIN_SPECS
+            catalog = CORE_BUILTIN_SPECS
     if role is not None:
         catalog = tuple(spec for spec in catalog if spec.name in role.tool_names)
     resolved_mcp: tuple[ToolBinding, ...] = ()
@@ -122,11 +118,14 @@ async def build_registry(
             resolved_mcp = tuple(mcp_bindings)
         elif mcp is not None:
             resolved_mcp = await mcp.discover(session)
-    modes = await effective_modes(
+    all_specs = (*catalog, *(binding.spec for binding in resolved_mcp))
+    decisions = await effective_policies(
         session,
         project_id=project_id,
-        specs=(*catalog, *(binding.spec for binding in resolved_mcp)),
+        specs=all_specs,
     )
+    modes = {name: decision.mode for name, decision in decisions.items()}
+    command_rules = {name: decision.command_rules for name, decision in decisions.items()}
     implementations = dict(builtins or {})
     bindings: dict[str, ToolBinding] = {
         spec.name: ToolBinding(spec=spec, builtin=implementations.get(spec.name))
@@ -134,17 +133,13 @@ async def build_registry(
     }
     for binding in resolved_mcp:
         bindings[binding.name] = binding
-    return TurnToolRegistry(bindings, modes)
+    return TurnToolRegistry(bindings, modes, command_rules)
 
 
 def subagent_registry(
     parent: TurnToolRegistry, allowed_tools: Sequence[str] | None = None
 ) -> TurnToolRegistry:
-    """Реестр саб-агента: тулзы родителя без `subagent_spawn` (D9).
-
-    Глубина вложенного порождения — 1: `subagent_spawn` не попадает в реестр
-    саб-агента, даже если модель перечислила его в `allowed_tools`.
-    """
+    """Реестр саб-агента: тулзы родителя без `subagent_spawn` (D9)."""
 
     from app.tools.builtin.subagent import SUBAGENT_TOOL_NAME
 

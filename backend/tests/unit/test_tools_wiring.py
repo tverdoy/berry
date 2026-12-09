@@ -6,16 +6,15 @@ import uuid
 from typing import Any
 
 from app.agent.models import SESSION_ACTIVE, AgentSession
+from app.bootstrap import all_builtin_tools, all_tool_specs
 from app.office.prompts import TASK_HEADING
 from app.office.roles import ROLE_CEO, ROLE_DEVELOPER
 from app.office.runner import assistant_system_prompt
-from app.tools.catalog import BUILTIN_SPECS
+from app.office.tools.provider import resolve_session_role
 from app.tools.contracts import ToolBinding, ToolRunContext, ToolServices, ToolSpec
 from app.tools.wiring import (
-    _turn_role,
     _TurnMcp,
     _TurnSandbox,
-    builtin_tools,
 )
 
 
@@ -27,8 +26,8 @@ def test_builtin_tools_cover_catalog() -> None:
     с каталогом целиком.
     """
 
-    tools = builtin_tools()
-    catalog = {spec.name: spec for spec in BUILTIN_SPECS}
+    tools = all_builtin_tools()
+    catalog = {spec.name: spec for spec in all_tool_specs()}
 
     assert set(tools) == set(catalog)
     for name, tool in tools.items():
@@ -50,7 +49,7 @@ def _agent_session(*, role_key: str | None) -> AgentSession:
 def test_main_session_runs_as_assistant_role() -> None:
     """Основная сессия проекта исполняется в роли ceo (D4, «Роль ассистента»)."""
 
-    role = _turn_role(_agent_session(role_key=None))
+    role = resolve_session_role(_agent_session(role_key=None))
 
     assert role is not None
     assert role.role_key == ROLE_CEO
@@ -59,7 +58,7 @@ def test_main_session_runs_as_assistant_role() -> None:
 def test_role_session_keeps_own_role() -> None:
     """Сессия роли офиса: реестр хода собирается по набору своей роли (D2, D4)."""
 
-    role = _turn_role(_agent_session(role_key=ROLE_DEVELOPER))
+    role = resolve_session_role(_agent_session(role_key=ROLE_DEVELOPER))
 
     assert role is not None
     assert role.role_key == ROLE_DEVELOPER
@@ -68,7 +67,7 @@ def test_role_session_keeps_own_role() -> None:
 def test_unknown_role_key_leaves_session_without_role() -> None:
     """Неизвестный ключ роли: роль не определяется, ход остаётся без роли (D2)."""
 
-    role = _turn_role(_agent_session(role_key="marketing"))
+    role = resolve_session_role(_agent_session(role_key="marketing"))
 
     assert role is None
 

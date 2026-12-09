@@ -60,7 +60,15 @@ OFFICE_TOOL_NAMES: frozenset[str] = frozenset(
     }
 )
 
-# Имена встроенных тулзов слоя tools: в офисе это только названия (D1).
+# Имена встроенных тулзов слоя tools: в офисе это только названия (D1, D7).
+TOOL_READ_FILE = "read_file"
+TOOL_EDIT_FILE = "edit_file"
+TOOL_APPLY_PATCH = "apply_patch"
+TOOL_WRITE_FILE = "write_file"
+TOOL_DELETE_FILE = "delete_file"
+TOOL_MOVE_FILE = "move_file"
+TOOL_GLOB_FILES = "glob_files"
+TOOL_GREP_SEARCH = "grep_search"
 TOOL_FS_READ = "fs_read"
 TOOL_FS_LIST = "fs_list"
 TOOL_FS_SEARCH = "fs_search"
@@ -345,6 +353,9 @@ ROLES: Mapping[str, RoleDefinition] = MappingProxyType(
                     OFFICE_TOOL_HANDOFF,
                     OFFICE_TOOL_ARTIFACT_CREATE,
                     OFFICE_TOOL_ARTIFACT_LIST,
+                    TOOL_READ_FILE,
+                    TOOL_GLOB_FILES,
+                    TOOL_GREP_SEARCH,
                     TOOL_FS_READ,
                     TOOL_FS_LIST,
                     TOOL_FS_SEARCH,
@@ -386,6 +397,14 @@ ROLES: Mapping[str, RoleDefinition] = MappingProxyType(
                     OFFICE_TOOL_HANDOFF,
                     OFFICE_TOOL_ARTIFACT_CREATE,
                     OFFICE_TOOL_ARTIFACT_LIST,
+                    TOOL_READ_FILE,
+                    TOOL_EDIT_FILE,
+                    TOOL_APPLY_PATCH,
+                    TOOL_WRITE_FILE,
+                    TOOL_DELETE_FILE,
+                    TOOL_MOVE_FILE,
+                    TOOL_GLOB_FILES,
+                    TOOL_GREP_SEARCH,
                     TOOL_FS_READ,
                     TOOL_FS_LIST,
                     TOOL_FS_SEARCH,
@@ -433,6 +452,14 @@ ROLES: Mapping[str, RoleDefinition] = MappingProxyType(
                     OFFICE_TOOL_REQUEST_ACCEPTANCE,
                     OFFICE_TOOL_ARTIFACT_CREATE,
                     OFFICE_TOOL_ARTIFACT_LIST,
+                    TOOL_READ_FILE,
+                    TOOL_EDIT_FILE,
+                    TOOL_APPLY_PATCH,
+                    TOOL_WRITE_FILE,
+                    TOOL_DELETE_FILE,
+                    TOOL_MOVE_FILE,
+                    TOOL_GLOB_FILES,
+                    TOOL_GREP_SEARCH,
                     TOOL_FS_READ,
                     TOOL_FS_LIST,
                     TOOL_FS_SEARCH,

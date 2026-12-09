@@ -121,13 +121,18 @@ def test_short_secret_is_not_masked() -> None:
 
 
 def test_result_is_truncated_to_limit() -> None:
-    truncated = truncate_result("x" * 100, 10)
+    truncated = truncate_result("x" * 500, 120)
 
-    assert len(truncated.encode("utf-8")) == 10
+    assert len(truncated.encode("utf-8")) <= 120
+    assert "[... truncated" in truncated
     assert truncate_result("коротко", 100) == "коротко"
 
 
 def test_truncation_keeps_valid_utf8() -> None:
-    truncated = truncate_result("а" * 10, 5)
+    truncated_tiny = truncate_result("а" * 10, 5)
+    assert truncated_tiny == "аа"
 
-    assert truncated == "аа"
+    truncated_marked = truncate_result("а" * 100, 100)
+    assert len(truncated_marked.encode("utf-8")) <= 100
+    assert "[... truncated" in truncated_marked
+    assert truncated_marked.startswith("а")

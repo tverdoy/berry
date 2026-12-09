@@ -12,6 +12,7 @@ from app.core.context import Actor
 from app.core.logging import get_logger
 from app.events.publisher import publish
 from app.tools.events import GIT_PULL_REQUEST_OPENED, GIT_PULL_REQUEST_UPDATED
+from app.tools.hooks import get_task_git_hook
 from app.tools.models import PullRequest
 
 log = get_logger(__name__)
@@ -213,40 +214,14 @@ async def update_pull_request_sync(
 
 
 async def _create_step_artifact(session: AsyncSession, *, row: PullRequest) -> None:
-    """Артефакт вида `pull_request` у задачи шага, которому принадлежит ход (D9)."""
+    """Делегирует создание артефакта pull_request зарегистрированному доменному хуку (D7)."""
 
     if row.session_id is None:
         return
-    from app.agent.models import AgentSession
-    from app.office.artifacts import MAX_TITLE_LENGTH, MAX_URL_LENGTH, create_artifact
-    from app.office.contracts import ARTIFACT_PULL_REQUEST
-    from app.office.models import Task, TaskStep
-
-    agent_session = await session.get(AgentSession, row.session_id)
-    if agent_session is None or agent_session.task_id is None or agent_session.step_id is None:
+    hook = get_task_git_hook()
+    if hook is None:
         return
-    task = await session.get(Task, agent_session.task_id)
-    step = await session.get(TaskStep, agent_session.step_id)
-    if task is None or step is None:
-        return
-
-    await create_artifact(
-        session,
-        workspace_id=task.workspace_id,
-        task=task,
-        step=step,
-        kind=ARTIFACT_PULL_REQUEST,
-        title=_artifact_title(row, limit=MAX_TITLE_LENGTH),
-        content=None if row.url else _artifact_location(row),
-        url=row.url[:MAX_URL_LENGTH] if row.url else None,
-        metadata={
-            "provider": row.provider,
-            "repository": row.repository,
-            "number": row.number,
-            "head_branch": row.head_branch,
-            "base_branch": row.base_branch,
-        },
-    )
+    await hook.on_pull_request_recorded(session, row=row)
 
 
 def _artifact_title(row: PullRequest, *, limit: int) -> str:

@@ -16,7 +16,7 @@ from app.coo.improvements import (
     create_improvement,
 )
 from app.coo.tools.base import coo_session, tool_failure, tool_success
-from app.tools.catalog import IMP_CREATE_SPEC
+from app.coo.tools.provider import IMP_CREATE_SPEC
 from app.tools.contracts import ToolResult, ToolRunContext
 
 

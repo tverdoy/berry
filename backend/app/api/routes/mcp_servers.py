@@ -32,6 +32,7 @@ from app.tools.mcp.service import (
     delete_server,
     get_server,
     list_servers,
+    save_discovered_tools,
     update_server,
 )
 from app.tools.models import McpServer
@@ -338,6 +339,13 @@ async def check_mcp_server_endpoint(
         result = await service.check_server(server)
     finally:
         await service.aclose()
+    if result.ok:
+        async with session_scope() as session:
+            await save_discovered_tools(
+                session,
+                server_id=server_id,
+                tools=result.discovered_descriptors,
+            )
     tools = [
         McpServerTool(name=name, description=description) for name, description in result.tools
     ]

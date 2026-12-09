@@ -328,7 +328,11 @@ async def test_tool_policy_is_changed(
     )
 
     assert response.status_code == 200, response.text
-    assert response.json() == {"name": "fs_read", "mode": TOOL_MODE_APPROVAL_REQUIRED}
+    assert response.json() == {
+        "name": "fs_read",
+        "mode": TOOL_MODE_APPROVAL_REQUIRED,
+        "command_rules": None,
+    }
     policy = (
         await db_session.execute(
             select(ProjectToolPolicy).where(

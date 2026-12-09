@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import pytest
+from app.bootstrap import all_tool_specs
 from app.office.contracts import RoleContext
 from app.office.roles import (
     OFFICE_TOOL_NAMES,
@@ -19,7 +20,6 @@ from app.office.roles import (
     handoff_payload_schema,
     role_exists,
 )
-from app.tools.catalog import BUILTIN_SPECS
 from pydantic import BaseModel, ValidationError
 
 # Наборы тулзов ролей из таблицы D2: сокращения fs_* и git_* раскрыты.
@@ -43,6 +43,9 @@ EXPECTED_TOOLS: dict[str, frozenset[str]] = {
             "handoff",
             "artifact_create",
             "artifact_list",
+            "read_file",
+            "glob_files",
+            "grep_search",
             "fs_read",
             "fs_list",
             "fs_search",
@@ -56,6 +59,14 @@ EXPECTED_TOOLS: dict[str, frozenset[str]] = {
             "handoff",
             "artifact_create",
             "artifact_list",
+            "read_file",
+            "edit_file",
+            "apply_patch",
+            "write_file",
+            "delete_file",
+            "move_file",
+            "glob_files",
+            "grep_search",
             "fs_read",
             "fs_list",
             "fs_search",
@@ -79,6 +90,14 @@ EXPECTED_TOOLS: dict[str, frozenset[str]] = {
             "request_acceptance",
             "artifact_create",
             "artifact_list",
+            "read_file",
+            "edit_file",
+            "apply_patch",
+            "write_file",
+            "delete_file",
+            "move_file",
+            "glob_files",
+            "grep_search",
             "fs_read",
             "fs_list",
             "fs_search",
@@ -113,7 +132,7 @@ EXPECTED_HANDOFF: dict[str, frozenset[str]] = {
     "coo": frozenset(),
 }
 
-BUILTIN_TOOL_NAMES = frozenset(spec.name for spec in BUILTIN_SPECS)
+BUILTIN_TOOL_NAMES = frozenset(spec.name for spec in all_tool_specs())
 
 
 def test_catalog_contains_six_builtin_roles() -> None:

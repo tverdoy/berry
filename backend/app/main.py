@@ -45,6 +45,7 @@ from app.api.routes import (
     workspaces,
 )
 from app.api.transactions import TransactionalRoute
+from app.bootstrap import ensure_bootstrapped
 from app.core.config import Settings, get_settings, validate_settings
 from app.core.context import get_correlation_id
 from app.core.db import dispose_engine
@@ -84,6 +85,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Резолвер получателей уведомлений: офисный слой выбирает участников с правом
     # на действие через контракт, а слой идентичности решает, кому это право есть (D10).
     set_recipient_resolver(ProjectRecipientResolver())
+    ensure_bootstrapped()
 
     event_fanout = EventFanout(database_url=settings.database_url)
 

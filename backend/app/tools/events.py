@@ -10,6 +10,8 @@ Payload — только идентификаторы, имена, статус�
 
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 from app.events.registry import EventDefinition, register
@@ -56,6 +58,8 @@ class ToolCallCompletedPayload(BaseModel):
     duration_ms: int | None = Field(default=None, ge=0)
     # Длина результата вместо самого результата (D10).
     result_length: int = Field(default=0, ge=0)
+    full_result_length: int | None = Field(default=None, ge=0)
+    truncated: bool = False
     error_code: str | None = None
 
 
@@ -66,6 +70,7 @@ class ToolPolicyUpdatedPayload(BaseModel):
     tool_name: str
     mode: str
     previous_mode: str | None = None
+    command_rules: dict[str, Any] | None = None
 
 
 class SandboxRunStartedPayload(BaseModel):

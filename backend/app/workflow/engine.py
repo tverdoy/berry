@@ -39,6 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent.models import TURN_CANCELLED, TURN_FAILED, AgentTurn
 from app.agent.runtime import execute_turn
 from app.agent.turns import FINAL_STATUSES as TURN_FINAL_STATUSES
+from app.bootstrap import turn_wiring
 from app.core.config import get_settings
 from app.core.db import get_session_factory
 from app.core.errors import AppError, ConflictError, ValidationError
@@ -66,7 +67,6 @@ from app.office.questions import create_question
 from app.office.steps import STEP_FINAL_STATUSES, STEP_REASON_ACCEPTANCE, finish_step
 from app.office.steps import wait_for_human as wait_step_for_human
 from app.office.tasks import change_task_status
-from app.tools.wiring import turn_wiring
 from app.worker.models import Job
 from app.worker.queue import AGENT_QUEUE, enqueue, register_handler
 from app.workflow.attempts import (

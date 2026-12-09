@@ -191,8 +191,9 @@ async def publish(
     workspace_key = workspace_id or GLOBAL_WORKSPACE_SENTINEL
     event_id = uuid.uuid4()
     event_seq = int(
-        (await session.execute(text("SELECT nextval(pg_get_serial_sequence('events', 'seq'))")))
-        .scalar_one()
+        (
+            await session.execute(text("SELECT nextval(pg_get_serial_sequence('events', 'seq'))"))
+        ).scalar_one()
     )
 
     # Блокируем ровно один ключ идемпотентности в непартиционированной таблице.

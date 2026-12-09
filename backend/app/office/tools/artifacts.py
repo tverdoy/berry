@@ -27,7 +27,7 @@ from app.office.tools.base import (
     tool_failure,
     tool_success,
 )
-from app.tools.catalog import ARTIFACT_CREATE_SPEC, ARTIFACT_LIST_SPEC
+from app.office.tools.specs import ARTIFACT_CREATE_SPEC, ARTIFACT_LIST_SPEC
 from app.tools.contracts import ToolResult, ToolRunContext
 
 
