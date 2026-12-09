@@ -13,7 +13,7 @@ import { NOTIFICATION_KIND_LABELS } from '../../api/types';
 import type { Notification, Role } from '../../api/types';
 import { formatDateTime } from '../format';
 import { canReadNotifications, canWriteNotifications } from '../permissions';
-import { Badge, Button } from '../../design/components';
+import { Badge, Button, Glyph } from '../../design/components';
 import { getImprovement } from '../../surfaces/improvements/api';
 import { notificationPath } from '../../surfaces/improvements/improvements-model';
 import './notifications.css';
@@ -110,8 +110,19 @@ export function NotificationsMenu({ role }: NotificationsMenuProps) {
         setOpen(false);
       }
     };
+    // Escape закрывает список и возвращает фокус на кнопку (спека `design-language`).
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      setOpen(false);
+      rootRef.current?.querySelector<HTMLElement>('[data-testid="notifications-trigger"]')?.focus();
+    };
     document.addEventListener('mousedown', handlePointerDown);
-    return () => document.removeEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown, true);
+    };
   }, [open]);
 
   const handleToggle = () => {
@@ -225,10 +236,8 @@ export function NotificationsMenu({ role }: NotificationsMenuProps) {
         title={error ?? 'Уведомления'}
         onClick={handleToggle}
       >
-        <span className="notifications__icon" aria-hidden="true">
-          ✉
-        </span>
-        <span className="bd-visually-hidden">Уведомления</span>
+        <Glyph name="bell" size="sm" className="notifications__icon" />
+        <span className="notifications__label">Уведомления</span>
         {unreadCount !== null && unreadCount > 0 ? (
           <span className="notifications__count" data-testid="notifications-unread-count">
             {unreadCount}
@@ -238,7 +247,7 @@ export function NotificationsMenu({ role }: NotificationsMenuProps) {
 
       {open ? (
         <div
-          className="notifications__panel"
+          className="notifications__panel bd-dither-shadow"
           data-testid="notifications-panel"
           role="dialog"
           aria-label="Уведомления"
@@ -284,13 +293,14 @@ export function NotificationsMenu({ role }: NotificationsMenuProps) {
                   disabled={busyId === item.id}
                   onClick={() => void handleSelect(item)}
                 >
+                  <span className="notifications__item-dot" aria-hidden="true" />
                   <span className="notifications__item-kind">
                     {NOTIFICATION_KIND_LABELS[item.kind]}
                   </span>
                   <span className="notifications__item-time">
                     {formatDateTime(item.created_at)}
                   </span>
-                  <Badge variant={item.read_at ? 'neutral' : 'accent'}>
+                  <Badge variant={item.read_at ? 'neutral' : 'warning'} glyph={null}>
                     {item.read_at ? 'Прочитано' : 'Новое'}
                   </Badge>
                 </button>

@@ -1,20 +1,9 @@
 import { useState } from 'react';
 
 import { TOOL_CALL_STATUS_LABELS } from '../api/types';
-import type { ToolCallStatus } from '../api/types';
 import { formatDuration } from '../app/format';
-import { Badge, Button } from '../design/components';
-import type { BadgeVariant } from '../design/components';
+import { Glyph, StatusGlyph } from '../design/components';
 import type { ToolCallView } from './views';
-
-const STATUS_VARIANTS: Record<ToolCallStatus, BadgeVariant> = {
-  pending_approval: 'warning',
-  running: 'accent',
-  succeeded: 'success',
-  failed: 'danger',
-  denied: 'warning',
-  cancelled: 'neutral',
-};
 
 const KIND_LABELS: Record<ToolCallView['kind'], string> = {
   builtin: 'встроенный',
@@ -49,32 +38,32 @@ export function ToolCallBlock({ call, onExpand }: ToolCallBlockProps) {
 
   return (
     <article
-      className="assistant-tool-call"
+      className={`assistant-tool-call${expanded ? ' assistant-tool-call--open' : ''}`}
       data-testid="tool-call"
       data-tool-name={call.name}
       data-status={call.status}
       data-error-code={call.error_code ?? undefined}
     >
-      <header className="assistant-tool-call__header">
-        <span className="assistant-tool-call__name bd-mono">{call.name}</span>
-        <span className="assistant-tool-call__badges">
-          <Badge variant={STATUS_VARIANTS[call.status]}>
-            {TOOL_CALL_STATUS_LABELS[call.status]}
-          </Badge>
-          <Badge>{KIND_LABELS[call.kind]}</Badge>
-          {duration ? <span className="assistant-tool-call__duration">{duration}</span> : null}
-        </span>
-      </header>
+      <button
+        type="button"
+        className="assistant-tool-call__header"
+        aria-expanded={expanded}
+        aria-label={expanded ? 'Скрыть аргументы и результат' : 'Аргументы и результат'}
+        onClick={handleToggle}
+      >
+        <StatusGlyph status={call.status} srLabel={TOOL_CALL_STATUS_LABELS[call.status]} />
+        <span className="assistant-tool-call__name">{call.name}</span>
+        <span className="assistant-tool-call__status">{TOOL_CALL_STATUS_LABELS[call.status]}</span>
+        <span className="assistant-tool-call__kind">{KIND_LABELS[call.kind]}</span>
+        {duration ? <span className="assistant-tool-call__duration">{duration}</span> : null}
+        <Glyph name="chevron" size="sm" className="assistant-tool-call__chevron" />
+      </button>
 
       {call.error_code ? (
         <p className="assistant-tool-call__error" data-testid="tool-call-error">
           Причина: <span className="bd-mono">{call.error_code}</span>
         </p>
       ) : null}
-
-      <Button variant="ghost" size="sm" onClick={handleToggle}>
-        {expanded ? 'Скрыть аргументы и результат' : 'Аргументы и результат'}
-      </Button>
 
       {expanded ? (
         <div className="assistant-tool-call__details" data-testid="tool-call-details">

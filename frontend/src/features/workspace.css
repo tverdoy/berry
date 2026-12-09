@@ -1,29 +1,43 @@
-/* Общий каркас страниц рабочего пространства. */
-
-.page {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-  max-width: var(--content-max-width);
-  margin: 0 auto;
-  padding: var(--space-6) var(--space-5) var(--space-8);
-}
+/*
+ * Экраны workspace вне проекта: заголовки страниц, формы в строку, списки.
+ * Каркас `.page` — app/layout/app-layout.css.
+ */
 
 .page__header {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+  padding-bottom: var(--space-4);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+
+.page__eyebrow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-muted);
+  font-family: var(--font-pixel);
+  font-size: var(--font-size-pixel);
+  letter-spacing: var(--letter-spacing-pixel);
+  line-height: 1;
+  text-transform: uppercase;
+  -webkit-font-smoothing: none;
 }
 
 .page__title-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-4);
+  gap: var(--space-3);
   flex-wrap: wrap;
 }
 
+.page__title-row h1 {
+  font-size: var(--font-size-2xl);
+}
+
 .page__subtitle {
+  max-width: var(--content-narrow-width);
   font-size: var(--font-size-sm);
   color: var(--color-text-muted);
 }
@@ -37,13 +51,13 @@
 .inline-form {
   display: flex;
   align-items: flex-end;
-  gap: var(--space-3);
+  gap: var(--space-2);
   flex-wrap: wrap;
 }
 
 .inline-form .bd-field {
-  min-width: 12rem;
-  flex: 1 1 12rem;
+  min-width: var(--size-field-min);
+  flex: 1 1 var(--size-field-basis);
 }
 
 .inline-form .bd-button {
@@ -51,16 +65,16 @@
 }
 
 .workspace-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--size-grid-min-wide), 1fr));
+  gap: var(--space-3);
 }
 
 .workspace-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-4);
+  gap: var(--space-3);
   flex-wrap: wrap;
 }
 
@@ -69,34 +83,20 @@
   align-items: center;
   gap: var(--space-2);
   flex-wrap: wrap;
+  padding: var(--space-2);
+  border: var(--border-width) dashed var(--color-border-strong);
+  background: var(--color-surface);
 }
 
 .secret-value .bd-field__control {
-  flex: 1 1 18rem;
-  min-width: 12rem;
+  flex: 1 1 var(--size-grid-min-wide);
+  min-width: var(--size-field-min);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
 }
 
 .scope-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--size-grid-min), 1fr));
   gap: var(--space-2);
-}
-
-.bd-checkbox {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-size: var(--font-size-sm);
-}
-
-.bd-checkbox input {
-  width: 1rem;
-  height: 1rem;
-  accent-color: var(--color-accent);
-}
-
-@media (max-width: 48rem) {
-  .page {
-    padding: var(--space-5) var(--space-4) var(--space-8);
-  }
 }

@@ -1,36 +1,128 @@
 /*
- * Оболочка проекта: две панели — ассистент слева, поверхность справа (D14).
- * Значения берутся из токенов дизайн-системы (frontend/src/design/tokens.css).
+ * Оболочка проекта: ассистент слева, поверхность справа, разделитель между ними (D7).
+ * Каждая панель прокручивается сама, каркас занимает всю высоту окна.
  */
 
 .office-layout {
+  height: 100%;
+  min-height: 0;
+}
+
+/* ---------- Разделитель панелей ---------- */
+
+.bd-split {
   display: grid;
-  grid-template-columns: minmax(18rem, 24rem) minmax(0, 1fr);
-  gap: var(--space-5);
-  align-items: start;
-  padding: var(--space-5);
+  grid-template-columns: var(--split-size) var(--split-handle) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
 }
 
-.office-layout__assistant,
-.office-layout__surface {
-  min-width: 0;
-}
-
-/* Панель ассистента: страница чата без отступов и ширины обычной страницы. */
-.office-layout__assistant .page {
-  max-width: none;
-  margin: 0;
-  padding: 0;
-  gap: var(--space-4);
-}
-
-/* В узкой панели список сессий идёт над перепиской. */
-.office-layout__assistant .assistant {
+.bd-split--collapsed {
   grid-template-columns: minmax(0, 1fr);
 }
 
+.bd-split__start,
+.bd-split__end {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.bd-split__start[hidden] {
+  display: none;
+}
+
+.bd-split__start {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--color-surface);
+}
+
+.bd-split__handle {
+  position: relative;
+  border-left: var(--border-width) solid var(--color-border);
+  background: var(--color-bg);
+  cursor: col-resize;
+  touch-action: none;
+}
+
+/* Хват: столбик пикселей по центру. */
+.bd-split__handle::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--border-width-accent);
+  height: var(--space-6);
+  background-color: var(--color-text-muted);
+  -webkit-mask-image: var(--dither-50);
+  mask-image: var(--dither-50);
+  -webkit-mask-size: var(--dither-tile) var(--dither-tile);
+  mask-size: var(--dither-tile) var(--dither-tile);
+  transform: translate(-50%, -50%);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .bd-split__handle:hover {
+    background: var(--color-surface-sunken);
+  }
+}
+
+.bd-split[data-dragging] .bd-split__handle,
+.bd-split__handle:focus-visible {
+  background: var(--color-surface-sunken);
+  outline-offset: calc(var(--focus-ring-width) * -1);
+}
+
+body[data-resizing] {
+  cursor: col-resize;
+  user-select: none;
+}
+
+/* Свёрнутый ассистент: кнопка-язычок у левого края поверхности. */
+.office-layout__expand {
+  position: sticky;
+  top: var(--space-3);
+  z-index: var(--z-sticky);
+  float: left;
+  display: grid;
+  place-items: center;
+  width: var(--control-height);
+  height: var(--control-height);
+  margin: var(--space-3) 0 0 var(--space-3);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  box-shadow: var(--shadow-sm);
+}
+
+/* Поверхность справа: страница без центрирования, во всю ширину панели. */
+.office-layout__surface > .page,
+.office-layout__surface .page {
+  max-width: none;
+  padding: var(--space-5) var(--space-6) var(--space-8);
+}
+
+.office-layout__surface .page + .page {
+  padding-top: 0;
+}
+
 @media (max-width: 64rem) {
-  .office-layout {
+  .bd-split {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .bd-split__handle {
+    display: none;
+  }
+
+  .bd-split__start {
+    max-height: var(--split-stack-max);
+    border-bottom: var(--border-width) solid var(--color-border);
   }
 }

@@ -1,5 +1,5 @@
 /*
- * Базовый слой berry: сброс, типографика и общие состояния.
+ * Базовый слой berry: сброс, типографика, выделение, фокус и платформенные правила.
  * Цвета, размеры и отступы берутся только из tokens.css.
  */
 
@@ -7,6 +7,12 @@
 *::before,
 *::after {
   box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
 }
 
 html,
@@ -20,9 +26,20 @@ body {
   background: var(--color-bg);
   color: var(--color-text);
   font-family: var(--font-sans);
-  font-size: var(--font-size-md);
+  font-size: var(--font-size-sm);
   line-height: var(--line-height-normal);
+  font-feature-settings:
+    'ss01' 1,
+    'cv11' 1;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  overscroll-behavior: none;
+}
+
+::selection {
+  background: var(--color-selection);
+  color: var(--color-text);
 }
 
 h1,
@@ -32,6 +49,8 @@ h4 {
   margin: 0;
   font-weight: var(--font-weight-semibold);
   line-height: var(--line-height-tight);
+  letter-spacing: var(--letter-spacing-tight);
+  text-wrap: balance;
 }
 
 h1 {
@@ -39,35 +58,42 @@ h1 {
 }
 
 h2 {
-  font-size: var(--font-size-xl);
-}
-
-h3 {
   font-size: var(--font-size-lg);
 }
 
-h4 {
+h3 {
   font-size: var(--font-size-md);
+}
+
+h4 {
+  font-size: var(--font-size-sm);
 }
 
 p {
   margin: 0;
+  text-wrap: pretty;
 }
 
-ul {
+ul,
+ol {
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 a {
-  color: var(--color-accent);
-  text-decoration: none;
+  color: var(--color-text);
+  text-decoration: underline;
+  text-decoration-color: var(--color-control-border);
+  text-underline-offset: 0.2em;
+  text-decoration-thickness: var(--border-width);
 }
 
-a:hover {
-  color: var(--color-accent-hover);
-  text-decoration: underline;
+@media (hover: hover) and (pointer: fine) {
+  a:hover {
+    color: var(--color-text);
+    text-decoration-color: var(--color-text);
+  }
 }
 
 :focus-visible {
@@ -77,13 +103,47 @@ a:hover {
 
 code,
 pre,
-kbd {
+kbd,
+samp {
   font-family: var(--font-mono);
-  font-size: var(--font-size-sm);
+  font-size: 0.92em;
+  font-variant-ligatures: none;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
 }
 
 button {
-  font-family: inherit;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+img,
+svg {
+  display: block;
+  max-width: 100%;
+}
+
+hr {
+  height: 0;
+  margin: 0;
+  border: 0;
+  border-top: var(--border-width) solid var(--color-border);
+}
+
+/* Скроллбары: тонкие, в тон бумаги. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border) transparent;
 }
 
 .bd-visually-hidden {
@@ -100,10 +160,39 @@ button {
 
 .bd-mono {
   font-family: var(--font-mono);
-  font-size: var(--font-size-sm);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
 }
 
-/* Уважение prefers-reduced-motion: анимации и переходы отключаются (D12). */
+.bd-pixel {
+  font-family: var(--font-pixel);
+  font-size: var(--font-size-pixel);
+  font-weight: var(--font-weight-regular);
+  letter-spacing: var(--letter-spacing-pixel);
+  line-height: 1;
+  text-transform: uppercase;
+  -webkit-font-smoothing: none;
+  font-smooth: never;
+}
+
+.bd-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.bd-muted {
+  color: var(--color-text-muted);
+}
+
+/* Платформенный слой: поля ввода не меньше 16px на сенсорных экранах (нет зума iOS). */
+@media (pointer: coarse) {
+  input,
+  select,
+  textarea {
+    font-size: var(--font-size-lg);
+  }
+}
+
+/* Уважение prefers-reduced-motion: анимации и переходы отключаются. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

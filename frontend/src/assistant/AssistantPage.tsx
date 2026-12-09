@@ -11,7 +11,7 @@ import {
   canWriteAgentSessions,
 } from '../app/permissions';
 import { useWorkspaceRole } from '../app/use-workspace-role';
-import { Alert, Badge, Button } from '../design/components';
+import { Alert, Button, Glyph } from '../design/components';
 import { Composer } from './Composer';
 import { MessageThread } from './MessageThread';
 import { createSession, fetchSessions } from './api';
@@ -27,7 +27,7 @@ const CONNECTION_LABELS: Record<StreamStatus, string> = {
 };
 
 /** Чат агента в проекте: список сессий, переписка, поток ответа и расход. */
-export function AssistantPage() {
+export function AssistantPage({ onCollapse }: { onCollapse?: () => void } = {}) {
   const params = useParams<{ workspaceId: string; projectId: string }>();
   const workspaceId = params.workspaceId ?? '';
   const projectId = params.projectId ?? '';
@@ -99,54 +99,39 @@ export function AssistantPage() {
     chat.streaming.turnId === chat.activeTurn.id;
 
   return (
-    <div className="page assistant-page">
-      <header className="page__header">
-        <div className="page__title-row">
-          <h1>Ассистент проекта</h1>
-          {role ? <Badge variant="accent">{role}</Badge> : null}
-        </div>
-        <p className="page__subtitle">
-          Основная сессия проекта: переписка, вопросы, приёмка и ссылки на поверхности.
-        </p>
-      </header>
-
-      {sessionsError ? (
-        <Alert variant="error" title="Сессии недоступны" role="alert">
-          {sessionsError}
-        </Alert>
-      ) : null}
-      {chat.error ? (
-        <Alert variant="error" title="Действие не выполнено" role="alert">
-          {chat.error}
-        </Alert>
-      ) : null}
-      {chat.toolsError ? (
-        <Alert variant="warning" title="Вызовы тулзов недоступны" role="alert">
-          {chat.toolsError}
-        </Alert>
-      ) : null}
-      {!canRead ? (
-        <Alert variant="warning" title="Нет доступа к сессиям" role="alert">
-          В этой роли сессии агента недоступны.
-        </Alert>
-      ) : null}
-
-      <div className="assistant">
-        <aside className="assistant-sessions" aria-label="Сессии агента">
-          <div className="assistant-sessions__header">
-            <h2 className="assistant-sessions__title">Сессии</h2>
-            {canWrite ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                loading={creating}
-                data-testid="create-session"
-                onClick={() => void handleCreate()}
-              >
-                Новая сессия
-              </Button>
-            ) : null}
+    <div className="assistant-page">
+      <header className="assistant-head">
+        <div className="assistant-head__row">
+          <span className="assistant-head__mark" aria-hidden="true">
+            <Glyph name="agent" size="sm" />
+          </span>
+          <div className="assistant-head__titles">
+            <p className="assistant-head__eyebrow">Ассистент проекта</p>
+            <h2 className="assistant-chat__title" title={selected?.title}>
+              {selected?.title ?? 'Сессия не выбрана'}
+            </h2>
           </div>
+          <span
+            className={`assistant-head__status assistant-head__status--${chat.connection}`}
+            data-testid="connection-status"
+          >
+            <span className="assistant-head__dot" aria-hidden="true" />
+            {CONNECTION_LABELS[chat.connection]}
+          </span>
+          {onCollapse ? (
+            <button
+              type="button"
+              className="assistant-head__icon"
+              onClick={onCollapse}
+              aria-label="Скрыть ассистента"
+              title="Скрыть ассистента"
+            >
+              <Glyph name="panel" size="sm" />
+            </button>
+          ) : null}
+        </div>
+
+        <div className="assistant-sessions" role="group" aria-label="Сессии агента">
           {sessions.length === 0 ? (
             <p className="assistant-sessions__empty" data-testid="sessions-empty">
               Сессий пока нет
@@ -162,6 +147,7 @@ export function AssistantPage() {
                     }`}
                     data-testid="session-item"
                     aria-current={session.id === selectedId ? 'true' : undefined}
+                    title={`${session.title} · ${formatDateTime(session.created_at)}`}
                     onClick={() => setSelectedId(session.id)}
                   >
                     <span className="assistant-sessions__name">{session.title}</span>
@@ -173,67 +159,101 @@ export function AssistantPage() {
               ))}
             </ul>
           )}
-        </aside>
+          {canWrite ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="assistant-sessions__new"
+              loading={creating}
+              data-testid="create-session"
+              aria-label="Новая сессия"
+              title="Новая сессия"
+              onClick={() => void handleCreate()}
+            >
+              <Glyph name="plus" size="sm" />
+            </Button>
+          ) : null}
+        </div>
 
-        <section className="assistant-chat" aria-label="Переписка с агентом">
-          <header className="assistant-chat__header">
-            <div className="assistant-chat__heading">
-              <h2 className="assistant-chat__title">{selected?.title ?? 'Сессия не выбрана'}</h2>
-              <span className="assistant-chat__status" data-testid="connection-status">
-                {CONNECTION_LABELS[chat.connection]}
-              </span>
-            </div>
+        {chat.totals || chat.sandbox ? (
+          <div className="assistant-metrics">
             {chat.totals ? <SessionTotals totals={chat.totals} /> : null}
             {chat.sandbox ? <SandboxSummary sandbox={chat.sandbox} /> : null}
-          </header>
+          </div>
+        ) : null}
+      </header>
 
-          <MessageThread
-            ready={ready}
-            messages={chat.messages}
-            streaming={showStream ? chat.streaming : null}
-            usageByTurn={chat.usageByTurn}
-            outcomes={chat.outcomes}
-            toolCalls={chat.toolCalls}
-            approvals={chat.approvals}
-            subagents={chat.subagents}
-            questions={chat.questions}
-            acceptances={chat.acceptances}
-            planVersions={chat.planVersions}
-            surfaceLinks={chat.surfaceLinks}
-            canDecide={canDecide}
-            canAnswerQuestions={canAnswer}
-            submittedDecisions={chat.submittedDecisions}
-            busyDecisionId={chat.busyDecisionId}
-            submittedAnswers={chat.submittedAnswers}
-            busyQuestionId={chat.busyQuestionId}
-            submittedAcceptances={chat.submittedAcceptances}
-            busyAcceptanceId={chat.busyAcceptanceId}
-            submittedPlanVersions={chat.submittedPlanVersions}
-            busyPlanVersionId={chat.busyPlanVersionId}
-            hasMoreHistory={chat.hasMoreHistory}
-            loadingHistory={chat.loadingHistory}
-            onLoadOlder={() => void chat.loadOlder()}
-            onDecide={chat.decide}
-            onAnswer={chat.answer}
-            onDecideAcceptance={chat.decideAcceptance}
-            onDecidePlanVersion={chat.decidePlanVersion}
-            onExpandToolCall={chat.expandToolCall}
-          />
-
-          {canWrite ? (
-            <Composer
-              disabled={isTurnActive || !ready}
-              canCancel={isTurnActive}
-              onSend={chat.send}
-              onCancel={chat.cancel}
-            />
-          ) : (
-            <p className="assistant-chat__readonly" data-testid="read-only-notice">
-              Режим только чтения: отправка сообщений и отмена хода недоступны.
-            </p>
-          )}
-        </section>
+      <div className="assistant-alerts">
+        {sessionsError ? (
+          <Alert variant="error" title="Сессии недоступны" role="alert">
+            {sessionsError}
+          </Alert>
+        ) : null}
+        {chat.error ? (
+          <Alert variant="error" title="Действие не выполнено" role="alert">
+            {chat.error}
+          </Alert>
+        ) : null}
+        {chat.toolsError ? (
+          <Alert variant="warning" title="Вызовы тулзов недоступны" role="alert">
+            {chat.toolsError}
+          </Alert>
+        ) : null}
+        {!canRead ? (
+          <Alert variant="warning" title="Нет доступа к сессиям" role="alert">
+            В этой роли сессии агента недоступны.
+          </Alert>
+        ) : null}
       </div>
+
+      <section className="assistant-chat" aria-label="Переписка с агентом">
+        <MessageThread
+          ready={ready}
+          messages={chat.messages}
+          streaming={showStream ? chat.streaming : null}
+          usageByTurn={chat.usageByTurn}
+          outcomes={chat.outcomes}
+          toolCalls={chat.toolCalls}
+          approvals={chat.approvals}
+          subagents={chat.subagents}
+          questions={chat.questions}
+          acceptances={chat.acceptances}
+          planVersions={chat.planVersions}
+          surfaceLinks={chat.surfaceLinks}
+          canDecide={canDecide}
+          canAnswerQuestions={canAnswer}
+          submittedDecisions={chat.submittedDecisions}
+          busyDecisionId={chat.busyDecisionId}
+          submittedAnswers={chat.submittedAnswers}
+          busyQuestionId={chat.busyQuestionId}
+          submittedAcceptances={chat.submittedAcceptances}
+          busyAcceptanceId={chat.busyAcceptanceId}
+          submittedPlanVersions={chat.submittedPlanVersions}
+          busyPlanVersionId={chat.busyPlanVersionId}
+          hasMoreHistory={chat.hasMoreHistory}
+          loadingHistory={chat.loadingHistory}
+          onLoadOlder={() => void chat.loadOlder()}
+          onDecide={chat.decide}
+          onAnswer={chat.answer}
+          onDecideAcceptance={chat.decideAcceptance}
+          onDecidePlanVersion={chat.decidePlanVersion}
+          onExpandToolCall={chat.expandToolCall}
+        />
+
+        {canWrite ? (
+          <Composer
+            disabled={isTurnActive || !ready}
+            canCancel={isTurnActive}
+            onSend={chat.send}
+            onCancel={chat.cancel}
+          />
+        ) : (
+          <p className="assistant-chat__readonly" data-testid="read-only-notice">
+            <Glyph name="lock" size="sm" />
+            Режим только чтения: отправка сообщений и отмена хода недоступны.
+          </p>
+        )}
+      </section>
     </div>
   );
 }
@@ -250,10 +270,12 @@ function SessionTotals({ totals }: { totals: AgentSessionTotals }) {
       data-cost={costs.length > 0 ? costs.map(formatCostEntry).join(', ') : undefined}
     >
       <span className="assistant-totals__label">Итоги сессии</span>
-      <span>Вход {formatTokens(totals.input_tokens)} ток.</span>
-      <span>Выход {formatTokens(totals.output_tokens)} ток.</span>
+      <span className="assistant-totals__value">↓ {formatTokens(totals.input_tokens)}</span>
+      <span className="assistant-totals__value">↑ {formatTokens(totals.output_tokens)}</span>
       {costs.map(([currency]) => (
-        <span key={currency}>{formatCostEntry([currency, totals.costs[currency] ?? 0])}</span>
+        <span key={currency} className="assistant-totals__value">
+          {formatCostEntry([currency, totals.costs[currency] ?? 0])}
+        </span>
       ))}
     </div>
   );
@@ -264,9 +286,17 @@ function SandboxSummary({ sandbox }: { sandbox: SandboxRun }) {
   return (
     <div className="assistant-totals" data-testid="sandbox-summary" data-status={sandbox.status}>
       <span className="assistant-totals__label">Песочница</span>
-      <span>статус: {sandbox.status}</span>
-      {sandbox.branch ? <span>ветка: {sandbox.branch}</span> : null}
-      {sandbox.workspace_path ? <span>рабочая копия: {sandbox.workspace_path}</span> : null}
+      <span className="assistant-totals__value">статус: {sandbox.status}</span>
+      {sandbox.branch ? (
+        <span className="assistant-totals__value" title={sandbox.branch}>
+          ветка: {sandbox.branch}
+        </span>
+      ) : null}
+      {sandbox.workspace_path ? (
+        <span className="assistant-totals__value" title={sandbox.workspace_path}>
+          рабочая копия: {sandbox.workspace_path}
+        </span>
+      ) : null}
     </div>
   );
 }

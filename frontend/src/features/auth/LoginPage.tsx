@@ -3,7 +3,8 @@ import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 
 import { errorMessage } from '../../api/client';
 import type { SessionResponse } from '../../api/types';
-import { Alert, Button, Card } from '../../design/components';
+import { Alert, Button, Skeleton } from '../../design/components';
+import { AuthShell } from './AuthShell';
 import { useSession } from '../../app/session/session-context';
 import { fetchBootstrapStatus } from './api';
 import { BootstrapForm } from './BootstrapForm';
@@ -54,45 +55,39 @@ export function LoginPage() {
   }
 
   return (
-    <div className="auth-page">
-      <Card className="auth-card">
-        <div className="auth-card__header">
-          <h1 className="auth-card__title">
-            {bootstrapOpen ? 'Создание установки' : 'Вход в berry'}
-          </h1>
-          <p className="auth-card__subtitle">
-            {bootstrapOpen
-              ? 'Установка пуста: создайте первого пользователя-владельца и его workspace.'
-              : 'Войдите, чтобы открыть рабочее пространство команды.'}
-          </p>
-        </div>
+    <AuthShell
+      eyebrow={bootstrapOpen ? 'Первый запуск' : 'Вход'}
+      title={bootstrapOpen ? 'Создание установки' : 'Вход в berry'}
+      subtitle={
+        bootstrapOpen
+          ? 'Установка пуста: создайте первого пользователя-владельца и его workspace.'
+          : 'Войдите, чтобы открыть рабочее пространство команды.'
+      }
+      footer="Регистрация закрыта: аккаунт создаётся по приглашению."
+    >
+      {loadError ? (
+        <Alert variant="error" title="Не удалось проверить состояние установки">
+          {loadError}
+        </Alert>
+      ) : null}
 
-        {loadError ? (
-          <Alert variant="error" title="Не удалось проверить состояние установки">
-            {loadError}
-          </Alert>
-        ) : null}
+      {bootstrapOpen === null && !loadError ? (
+        <Skeleton variant="rows" count={3} label="Проверка установки" />
+      ) : null}
 
-        {bootstrapOpen === null && !loadError ? (
-          <p className="auth-card__subtitle">Проверка установки…</p>
-        ) : null}
+      {bootstrapOpen === true && !loadError ? (
+        <BootstrapForm onAuthenticated={handleAuthenticated} />
+      ) : null}
 
-        {bootstrapOpen === true && !loadError ? (
-          <BootstrapForm onAuthenticated={handleAuthenticated} />
-        ) : null}
+      {bootstrapOpen === false && !loadError ? (
+        <LoginForm onAuthenticated={handleAuthenticated} />
+      ) : null}
 
-        {bootstrapOpen === false && !loadError ? (
-          <LoginForm onAuthenticated={handleAuthenticated} />
-        ) : null}
-
-        {loadError ? (
-          <Button variant="secondary" fullWidth onClick={() => setRetry((value) => value + 1)}>
-            Повторить
-          </Button>
-        ) : null}
-
-        <p className="auth-card__footer">Регистрация закрыта: аккаунт создаётся по приглашению.</p>
-      </Card>
-    </div>
+      {loadError ? (
+        <Button variant="secondary" fullWidth onClick={() => setRetry((value) => value + 1)}>
+          Повторить
+        </Button>
+      ) : null}
+    </AuthShell>
   );
 }
