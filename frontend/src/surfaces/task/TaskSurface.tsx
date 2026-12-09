@@ -8,10 +8,12 @@ import {
   cancelTask,
   decideApproval,
   restartTaskWorkflowRun,
+  sendTaskSteering,
   updateTaskWorkflowBudget,
 } from '../../api/office';
-import type { TaskCard, WorkflowLimits } from '../../api/types';
+import type { Artifact, TaskCard, WorkflowLimits } from '../../api/types';
 import { TASK_FINAL_STATUSES, TASK_STATUS_LABELS } from '../../api/types';
+import { formatRelative, plural } from '../../app/format';
 import {
   canAnswerQuestions,
   canDecideApprovals,
@@ -22,12 +24,12 @@ import {
   canWriteWorkflow,
 } from '../../app/permissions';
 import { useWorkspaceRole } from '../../app/use-workspace-role';
-import { formatRelative, plural } from '../../app/format';
 import {
   Alert,
   Badge,
   Button,
-  Dialog,
+  Card,
+  ConfirmDialog,
   EmptyState,
   ErrorState,
   Glyph,
@@ -35,9 +37,13 @@ import {
   Skeleton,
   StatusGlyph,
   SurfaceHeader,
+  Tabs,
 } from '../../design/components';
 import type { ProgressCell } from '../../design/components';
 import { statusGlyph } from '../../design/status';
+import { safeExternalUrl } from '../../domain/url';
+import type { SurfaceComponentProps } from '../registry';
+import { useSurfaceParams } from '../surface-params';
 import { TaskAcceptanceCard } from './TaskAcceptanceCard';
 import { TaskArtifactsCard } from './TaskArtifactsCard';
 import { TaskCommentsCard } from './TaskCommentsCard';
@@ -47,33 +53,24 @@ import { TaskQuestionCard } from './TaskQuestionCard';
 import { TaskRunCard } from './TaskRunCard';
 import { TaskStepsCard } from './TaskStepsCard';
 import { TASK_STATUS_VARIANTS, roleLabel } from './labels';
-import type { SurfaceComponentProps } from '../registry';
 import { useTaskArtifacts } from './use-task-artifacts';
 import { useTaskCard } from './use-task-card';
 import { useTaskStream } from './use-task-stream';
 import { useTaskWorkflowPlan, useTaskWorkflowRun } from './use-task-workflow';
-import { useSurfaceParams } from '../surface-params';
 import './task.css';
 
+type TaskTab = 'all' | 'workflow' | 'artifacts' | 'comments';
+
 /**
- * Поверхность задачи проекта (D14).
- *
- * Карточка показывает статус задачи и текущую роль, шаги с handoff, комментарии,
- * артефакты, ожидающие вопросы и приёмку. Действия участника доступны по
- * правам: комментарий и отмена — по `task.write`, ответ на вопрос — по
- * `question.answer`, решение по приёмке — по `approval.decide`.
- *
- * Состояние шага и карточек обновляется по потоку сессии активного шага:
- * страница не перезагружается.
+ * Action-first поверхность задачи проекта (D14, 9.6):
+ * верхний баннер ожиданий, статус PR/CI, живой поток активного узла (`thinking` + `shell_exec`),
+ * отправка `steering`-заметок, вкладки и отмена задачи за `ConfirmDialog`.
  */
 export function TaskSurface({ params: routeParams }: SurfaceComponentProps) {
   const params = useParams<{ workspaceId: string; projectId: string; taskId: string }>();
   const surfaceParams = useSurfaceParams();
   const workspaceId = params.workspaceId ?? '';
   const projectId = params.projectId ?? '';
-  // Идентификатор задачи приходит из реестра поверхностей: под сплат-маршрутом
-  // `useParams` отдаёт только workspace и проект. Значение берётся из свойства
-  // компонента, а при его отсутствии — из контекста поверхности.
   const taskId = routeParams.taskId ?? surfaceParams.taskId ?? params.taskId ?? '';
   const role = useWorkspaceRole(workspaceId);
 
@@ -82,26 +79,26 @@ export function TaskSurface({ params: routeParams }: SurfaceComponentProps) {
   const canAnswer = canAnswerQuestions(role);
   const canDecide = canDecideApprovals(role);
   const canReadArtifactList = canReadArtifacts(role);
-  // Права движка workflow: чтение плана и прогона, запись в прогон (D12, D14).
   const canReadWorkflowPlan = canReadWorkflow(role);
   const canWriteWorkflowPlan = canWriteWorkflow(role);
 
   const card = useTaskCard(taskId);
   const data = card.card;
-
-  // План и прогон читаются отдельными маршрутами: у задачи их может не быть.
   const plan = useTaskWorkflowPlan(taskId);
   const run = useTaskWorkflowRun(taskId);
 
+  const [activeTab, setActiveTab] = useState<TaskTab>('all');
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
 
-  // Активный шаг: у него своя сессия, по её потоку приходят вопросы и решения.
+  const [steeringNote, setSteeringNote] = useState('');
+  const [steeringBusy, setSteeringBusy] = useState(false);
+  const [steeringFeedback, setSteeringFeedback] = useState<string | null>(null);
+  const [steeringError, setSteeringError] = useState<string | null>(null);
+
   const activeSessionId = useMemo(() => findActiveSessionId(data), [data]);
 
-  // Карточка, план и прогон перечитываются вместе: события потока меняют и их.
-  // Решение по подтверждению версии приходит событием `approval_resolved`.
   const reloadCard = card.reload;
   const reloadPlan = plan.reload;
   const reloadRun = run.reload;
@@ -163,6 +160,7 @@ export function TaskSurface({ params: routeParams }: SurfaceComponentProps) {
     try {
       await cancelTask(taskId);
       setCancelError(null);
+      setConfirmCancel(false);
       await card.reload();
     } catch (cause) {
       setCancelError(errorMessage(cause));
@@ -170,6 +168,24 @@ export function TaskSurface({ params: routeParams }: SurfaceComponentProps) {
       setCancelling(false);
     }
   }, [taskId, card]);
+
+  const handleSteeringSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const text = steeringNote.trim();
+    if (!text || steeringBusy) return;
+    setSteeringBusy(true);
+    setSteeringError(null);
+    setSteeringFeedback(null);
+    try {
+      await sendTaskSteering(taskId, text);
+      setSteeringNote('');
+      setSteeringFeedback('Указание передано активному узлу.');
+    } catch (cause) {
+      setSteeringError(errorMessage(cause));
+    } finally {
+      setSteeringBusy(false);
+    }
+  };
 
   if (!taskId) {
     return (
@@ -246,6 +262,13 @@ export function TaskSurface({ params: routeParams }: SurfaceComponentProps) {
   const waitingHuman = pendingQuestions + pendingApprovals > 0;
   const workflowPath = `/workspaces/${params.workspaceId ?? ''}/projects/${params.projectId ?? ''}/tasks/${task.id}/workflow`;
 
+  const prInfo = extractPrSummary(artifacts);
+  const safePrUrl = safeExternalUrl(prInfo?.url);
+  const showLiveStream =
+    Boolean(activeSessionId) || stream.liveThinking.length > 0 || stream.liveShellOutput.length > 0;
+  const canSendSteering =
+    canWrite && !isFinal && (Boolean(activeSessionId) || run.data?.run.status === 'running');
+
   return (
     <div className="page task-surface" data-testid="task-surface">
       <SurfaceHeader
@@ -274,6 +297,23 @@ export function TaskSurface({ params: routeParams }: SurfaceComponentProps) {
                 </Badge>
               </span>
             ) : null}
+            {prInfo ? (
+              <span data-testid="task-pr-status">
+                <Badge
+                  variant={
+                    prInfo.ciStatus === 'passed' || prInfo.ciStatus === 'success'
+                      ? 'success'
+                      : prInfo.ciStatus === 'failed' || prInfo.ciStatus === 'failure'
+                        ? 'danger'
+                        : 'accent'
+                  }
+                  glyph="branch"
+                >
+                  PR {prInfo.number ? `#${prInfo.number}` : ''}
+                  {prInfo.ciStatus ? ` · CI: ${prInfo.ciStatus}` : ''}
+                </Badge>
+              </span>
+            ) : null}
           </>
         }
         meta={
@@ -281,6 +321,11 @@ export function TaskSurface({ params: routeParams }: SurfaceComponentProps) {
             <span>создана {formatRelative(task.created_at)}</span>
             <span>обновлена {formatRelative(task.updated_at)}</span>
             {role ? <span>вы: {role}</span> : null}
+            {safePrUrl ? (
+              <a href={safePrUrl} target="_blank" rel="noreferrer">
+                Открыть PR
+              </a>
+            ) : null}
           </>
         }
       />
@@ -308,7 +353,7 @@ export function TaskSurface({ params: routeParams }: SurfaceComponentProps) {
       <div className="task-layout">
         <div className="task-stack">
           {waitingHuman ? (
-            <div className="task-attention" role="status">
+            <div className="task-attention" role="status" data-testid="task-waitings-banner">
               <Glyph name="waiting" size="sm" />
               <span>
                 Задача ждёт вас:{' '}
@@ -350,46 +395,135 @@ export function TaskSurface({ params: routeParams }: SurfaceComponentProps) {
             />
           ) : null}
 
-          <TaskStepsCard steps={data.steps} handoffs={data.handoffs} />
+          {showLiveStream ? (
+            <Card
+              title="Поток активного узла"
+              description="Живые рассуждения агента (thinking) и консольный вывод shell_exec."
+              data-testid="task-live-stream"
+            >
+              {stream.liveThinking ? (
+                <div className="task-live__block">
+                  <div className="task-live__label">Рассуждение</div>
+                  <pre className="task-live__pre" data-testid="task-live-thinking">
+                    {stream.liveThinking}
+                  </pre>
+                </div>
+              ) : null}
+              {stream.liveShellOutput ? (
+                <div className="task-live__block">
+                  <div className="task-live__label">Вывод shell_exec</div>
+                  <pre className="task-live__pre" data-testid="task-live-shell">
+                    {stream.liveShellOutput}
+                  </pre>
+                </div>
+              ) : null}
+              {!stream.liveThinking && !stream.liveShellOutput ? (
+                <p className="task-inspector__hint">Ожидание вывода от активного узла…</p>
+              ) : null}
+            </Card>
+          ) : null}
 
-          {canReadWorkflowPlan ? (
-            <>
-              <TaskPlanCard
-                plan={plan.data}
-                loading={plan.loading}
-                error={plan.error}
-                notFound={plan.notFound}
-              />
-              <TaskRunCard
-                run={run.data?.run ?? null}
-                attempts={run.data?.attempts ?? []}
-                loading={run.loading}
-                error={run.error}
-                notFound={run.notFound}
-                canWrite={canWriteWorkflowPlan}
-                onRestart={handleRestart}
-                onBudgetChange={handleBudget}
-              />
-            </>
-          ) : (
-            <Alert variant="warning" title="План недоступен" role="alert">
-              В этой роли план и прогон задачи недоступны.
-            </Alert>
-          )}
+          {canSendSteering ? (
+            <Card
+              title="Направить активный узел (Steering)"
+              description="Короткая подсказка доставляется агенту на ближайшей итерации без остановки прогона."
+            >
+              <form
+                className="task-steering"
+                data-testid="task-steering-form"
+                onSubmit={(event) => void handleSteeringSubmit(event)}
+              >
+                <input
+                  type="text"
+                  className="bd-field__control"
+                  data-testid="task-steering-input"
+                  placeholder="Например: проверь миграцию на пустой таблице"
+                  value={steeringNote}
+                  onChange={(event) => setSteeringNote(event.target.value)}
+                />
+                <Button
+                  type="submit"
+                  variant="secondary"
+                  size="sm"
+                  loading={steeringBusy}
+                  disabled={!steeringNote.trim()}
+                  data-testid="task-steering-submit"
+                >
+                  Отправить
+                </Button>
+              </form>
+              {steeringFeedback ? (
+                <p className="task-steering__ok" data-testid="task-steering-ok">
+                  {steeringFeedback}
+                </p>
+              ) : null}
+              {steeringError ? (
+                <Alert variant="error" title="Указание не отправлено" role="alert">
+                  {steeringError}
+                </Alert>
+              ) : null}
+            </Card>
+          ) : null}
 
-          {canReadArtifactList ? (
-            <TaskArtifactsCard artifacts={artifacts} />
-          ) : (
-            <Alert variant="warning" title="Артефакты недоступны" role="alert">
-              В этой роли артефакты задачи недоступны.
-            </Alert>
-          )}
-
-          <TaskCommentsCard
-            comments={data.comments}
-            canComment={canWrite}
-            onSubmit={handleComment}
+          <Tabs
+            label="Разделы задачи"
+            activeId={activeTab}
+            onChange={(id) => setActiveTab(id as TaskTab)}
+            items={[
+              { id: 'all', label: 'Все' },
+              { id: 'workflow', label: `Шаги и план (${data.steps.length})` },
+              { id: 'artifacts', label: `Артефакты (${artifacts.length})` },
+              { id: 'comments', label: `Комментарии (${data.comments.length})` },
+            ]}
           />
+
+          {activeTab === 'all' || activeTab === 'workflow' ? (
+            <>
+              <TaskStepsCard steps={data.steps} handoffs={data.handoffs} />
+              {canReadWorkflowPlan ? (
+                <>
+                  <TaskPlanCard
+                    plan={plan.data}
+                    loading={plan.loading}
+                    error={plan.error}
+                    notFound={plan.notFound}
+                  />
+                  <TaskRunCard
+                    run={run.data?.run ?? null}
+                    attempts={run.data?.attempts ?? []}
+                    loading={run.loading}
+                    error={run.error}
+                    notFound={run.notFound}
+                    canWrite={canWriteWorkflowPlan}
+                    onRestart={handleRestart}
+                    onBudgetChange={handleBudget}
+                  />
+                </>
+              ) : (
+                <Alert variant="warning" title="План недоступен" role="alert">
+                  В этой роли план и прогон задачи недоступны.
+                </Alert>
+              )}
+            </>
+          ) : null}
+
+          {activeTab === 'all' || activeTab === 'artifacts' ? (
+            canReadArtifactList ? (
+              <TaskArtifactsCard artifacts={artifacts} />
+            ) : (
+              <Alert variant="warning" title="Артефакты недоступны" role="alert">
+                В этой роли артефакты задачи недоступны.
+              </Alert>
+            )
+          ) : null}
+
+          {activeTab === 'all' || activeTab === 'comments' ? (
+            <TaskCommentsCard
+              comments={data.comments}
+              canComment={canWrite}
+              onSubmit={handleComment}
+            />
+          ) : null}
         </div>
 
         <aside className="task-inspector" aria-label="Сводка задачи">
@@ -422,6 +556,12 @@ export function TaskSurface({ params: routeParams }: SurfaceComponentProps) {
               <dt>Комментариев</dt>
               <dd className="bd-num">{data.comments.length}</dd>
             </div>
+            {prInfo ? (
+              <div>
+                <dt>CI</dt>
+                <dd>{prInfo.ciStatus ?? '—'}</dd>
+              </div>
+            ) : null}
           </dl>
 
           {canReadWorkflowPlan ? (
@@ -466,34 +606,44 @@ export function TaskSurface({ params: routeParams }: SurfaceComponentProps) {
         </aside>
       </div>
 
-      <Dialog
+      <ConfirmDialog
         open={confirmCancel}
         onClose={() => setConfirmCancel(false)}
+        onConfirm={() => void handleCancel()}
         title="Отменить задачу?"
         description="Активный шаг остановится, вопросы и подтверждения перейдут в отмену. Действие необратимо."
+        confirmLabel="Отменить задачу"
+        cancelLabel="Оставить"
+        variant="danger"
+        busy={cancelling}
         testId="task-cancel-dialog"
-        footer={
-          <>
-            <Button variant="ghost" size="sm" onClick={() => setConfirmCancel(false)}>
-              Оставить
-            </Button>
-            <Button
-              variant="danger"
-              size="sm"
-              data-testid="task-cancel-confirm"
-              loading={cancelling}
-              onClick={() => {
-                setConfirmCancel(false);
-                void handleCancel();
-              }}
-            >
-              Отменить задачу
-            </Button>
-          </>
-        }
+        confirmTestId="task-cancel-confirm"
       />
     </div>
   );
+}
+
+interface PrSummary {
+  url: string | null;
+  number: number | null;
+  ciStatus: string | null;
+}
+
+function extractPrSummary(artifacts: readonly Artifact[]): PrSummary | null {
+  for (let index = artifacts.length - 1; index >= 0; index -= 1) {
+    const item = artifacts[index];
+    if (item && item.kind === 'pull_request') {
+      const meta = item.metadata ?? {};
+      const num = typeof meta['number'] === 'number' ? meta['number'] : null;
+      const ci =
+        typeof meta['ci_status'] === 'string' && meta['ci_status'].trim()
+          ? meta['ci_status'].trim()
+          : null;
+      const url = (typeof meta['url'] === 'string' ? meta['url'] : null) ?? item.url ?? null;
+      return { url, number: num, ciStatus: ci };
+    }
+  }
+  return null;
 }
 
 /** Ячейки прогресса по шагам задачи. */
@@ -514,11 +664,7 @@ function stepProgress(steps: TaskCard['steps']): ProgressCell[] {
   });
 }
 
-/**
- * Сессия активного шага: у задачи он не больше одного (D3).
- *
- * null, если активного шага нет или у него ещё нет сессии.
- */
+/** Сессия активного шага: null, если активного шага нет или у него ещё нет сессии. */
 function findActiveSessionId(card: TaskCard | null): string | null {
   const active = (card?.steps ?? []).filter(
     (step) =>

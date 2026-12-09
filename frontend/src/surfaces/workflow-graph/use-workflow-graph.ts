@@ -19,7 +19,7 @@ import type {
 import { useSurfaceStream } from '../use-surface-stream';
 import type { SurfaceStreamStatus } from '../stream-client';
 import { useTaskWorkflowPlan, useTaskWorkflowRun } from '../task/use-task-workflow';
-import { applyWorkflowEvent } from './workflow-events';
+import { applyWorkflowEvent, needsGraphReload } from './workflow-events';
 
 export interface WorkflowGraphData {
   /** План задачи с активной версией: null — плана нет. */
@@ -79,9 +79,17 @@ export function useWorkflowGraph(options: UseWorkflowGraphOptions): WorkflowGrap
     });
   }, [runData, taskId]);
 
+  const reloadPlan = plan.reload;
+  const reloadRun = runResource.reload;
+
   const applyEvent = useCallback(
     (event: SurfaceStreamEvent): void => {
       if (!taskId) {
+        return;
+      }
+      if (needsGraphReload(event, taskId, runDataRef.current?.run.id ?? null)) {
+        void reloadPlan();
+        void reloadRun();
         return;
       }
       if (!runDataRef.current) {
@@ -97,11 +105,8 @@ export function useWorkflowGraph(options: UseWorkflowGraphOptions): WorkflowGrap
         return next ?? current;
       });
     },
-    [taskId],
+    [taskId, reloadPlan, reloadRun],
   );
-
-  const reloadPlan = plan.reload;
-  const reloadRun = runResource.reload;
 
   const stream = useSurfaceStream({
     workspaceId,
