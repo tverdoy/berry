@@ -69,8 +69,7 @@ for (const project of projects.slice(0, 60)) {
 const base = `${BASE_URL}/workspaces/${wid}/projects/${best.id}`;
 for (const [name, suffix] of [
     ['03-board', '/board'],
-    ['05-queues', '/queues'],
-    ['06-artifacts', '/artifacts'],
+    ['05-queues', '/queues/questions'],
     ['07-settings', '/settings'],
     ['08-coo', '/coo'],
     ['09-improvements', '/improvements'],
@@ -87,6 +86,43 @@ if (taskResponse.ok()) {
         await page.goto(`${base}/tasks/${items[0].id}`);
         await shot('04-task');
     }
+}
+
+// Задача с артефактом и задача с планом — по проектам workspace (первые совпадения).
+let artifactShot = null;
+let workflowShot = null;
+const wantDeep = !only || only.test('06-artifacts') || only.test('17-workflow');
+for (const project of wantDeep ? projects.slice(0, 80) : []) {
+    if (artifactShot && workflowShot) break;
+    const response = await api.get(`${BASE_URL}/api/projects/${project.id}/tasks`);
+    if (!response.ok()) continue;
+    const body = await response.json();
+    const items = Array.isArray(body) ? body : (body.items ?? []);
+    for (const task of items.slice(0, 10)) {
+        const projectBase = `${BASE_URL}/workspaces/${wid}/projects/${project.id}`;
+        if (!artifactShot) {
+            const artifacts = await api.get(`${BASE_URL}/api/tasks/${task.id}/artifacts`);
+            if (artifacts.ok()) {
+                const list = await artifacts.json();
+                const entries = Array.isArray(list) ? list : (list.items ?? []);
+                const diff = entries.find((item) => item.kind === 'diff') ?? entries[0];
+                if (diff) artifactShot = `${projectBase}/tasks/${task.id}/artifacts/${diff.id}`;
+            }
+        }
+        if (!workflowShot) {
+            const plan = await api.get(`${BASE_URL}/api/tasks/${task.id}/workflow`);
+            if (plan.ok()) workflowShot = `${projectBase}/tasks/${task.id}/workflow`;
+        }
+        if (artifactShot && workflowShot) break;
+    }
+}
+if (artifactShot) {
+    await page.goto(artifactShot);
+    await shot('06-artifacts');
+}
+if (workflowShot) {
+    await page.goto(workflowShot);
+    await shot('17-workflow');
 }
 for (const [name, suffix] of [
     ['11-providers', `/workspaces/${wid}/providers`],
