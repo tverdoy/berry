@@ -1,30 +1,85 @@
 /*
- * Поверхность тулзов проекта: репозиторий, политика тулзов и MCP-серверы.
- * Значения берутся из токенов дизайн-системы (design/tokens.css).
+ * Поверхность тулзов проекта и переиспользуемые карточки репозитория, политик и MCP.
+ * Все значения — токены дизайн-системы (design/tokens.css).
  */
+
+.pt-page {
+  gap: var(--space-4);
+}
 
 .pt-stack {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+  min-width: 0;
+}
+
+/* Заголовок карточки внутри тулзов и настроек: пиксельная метка как на задаче. */
+.pt-stack > .bd-card > .bd-card__header .bd-card__title,
+.pt-page .bd-card > .bd-card__header .bd-card__title {
+  font-family: var(--font-pixel);
+  font-size: var(--font-size-pixel-sm);
+  font-weight: var(--font-weight-regular);
+  letter-spacing: var(--letter-spacing-pixel);
+  line-height: 1;
+  text-transform: uppercase;
+  -webkit-font-smoothing: none;
+}
+
+.pt-stack > .bd-card > .bd-card__header .bd-card__description,
+.pt-page .bd-card > .bd-card__header .bd-card__description {
+  margin-top: var(--space-2);
+}
+
+.pt-card-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.pt-loading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.pt-repo-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
 }
 
 .pt-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(var(--size-grid-min), 1fr));
   gap: var(--space-3);
+  align-items: start;
 }
 
 .pt-row {
   display: flex;
   align-items: flex-end;
-  gap: var(--space-3);
+  gap: var(--space-2);
   flex-wrap: wrap;
 }
 
 .pt-row .bd-field {
   flex: 1 1 var(--size-field-basis);
   min-width: var(--size-field-min);
+}
+
+.pt-actions-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.pt-actions-row--footer {
+  padding-top: var(--space-3);
+  border-top: var(--border-width) dashed var(--color-border);
 }
 
 .pt-flags {
@@ -39,29 +94,218 @@
   font-size: var(--font-size-xs);
 }
 
-.pt-name {
+/* ---------- Полоса фактов репозитория ---------- */
+
+.pt-repo-facts {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.pt-fact-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  min-width: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.pt-fact-chip code {
+  color: var(--color-text);
   font-weight: var(--font-weight-medium);
-  overflow-wrap: anywhere;
+}
+
+.pt-fact-chip--wide {
+  max-width: var(--content-narrow-width);
+}
+
+.pt-mask {
+  padding: 0 var(--space-1);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+}
+
+.pt-readonly {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) dashed var(--color-border);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+/* ---------- Политика тулзов ---------- */
+
+.pt-tool-col {
+  width: 1%;
+  white-space: nowrap;
+}
+
+.pt-tool-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+
+.pt-tool-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: nowrap;
+}
+
+.pt-default-col {
+  width: 1%;
+  white-space: nowrap;
+}
+
+.pt-name {
+  color: var(--color-text);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+}
+
+.pt-sandbox-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--color-text-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  white-space: nowrap;
 }
 
 .pt-description {
   color: var(--color-text-muted);
   font-size: var(--font-size-xs);
+  line-height: var(--line-height-snug);
+}
+
+.pt-mode-col {
+  width: 1%;
+  white-space: nowrap;
+}
+
+.pt-mode-cell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.pt-mode-control {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.pt-mode-select.bd-field__control {
+  width: auto;
+  min-width: var(--size-field-basis);
+  height: var(--control-height-sm);
+  font-size: var(--font-size-xs);
+}
+
+.pt-mandatory {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--color-accent-text);
+  font-size: var(--font-size-2xs);
+  white-space: nowrap;
+}
+
+/* ---------- MCP-серверы и форма ---------- */
+
+.pt-form-card {
+  border-color: var(--color-border-strong);
+  background: var(--color-surface);
+}
+
+.pt-secrets-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(var(--size-grid-min-wide), 1fr));
+  gap: var(--space-3);
+}
+
+.pt-secret-group {
+  padding: var(--space-3);
+  border: var(--border-width) dashed var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+}
+
+.pt-secret-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.pt-endpoint-col {
+  max-width: var(--size-scroll-box);
+}
+
+.pt-endpoint {
+  max-width: var(--size-scroll-box);
 }
 
 .pt-secrets {
   color: var(--color-text-muted);
   font-size: var(--font-size-xs);
-  overflow-wrap: anywhere;
+}
+
+.pt-secret-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.pt-secret-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-1);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--font-size-2xs);
+  white-space: nowrap;
+}
+
+.pt-status-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
 }
 
 .pt-check {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: var(--space-1);
   font-size: var(--font-size-xs);
 }
 
-.pt-break {
-  word-break: break-all;
+.pt-check__error {
+  color: var(--color-danger);
+  font-size: var(--font-size-2xs);
+  overflow-wrap: anywhere;
+}
+
+.pt-check__tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
 }

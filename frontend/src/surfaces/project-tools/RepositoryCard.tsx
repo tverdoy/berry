@@ -2,7 +2,18 @@ import { useEffect, useRef, useState } from 'react';
 
 import { apiFieldError, errorMessage } from '../../api/client';
 import type { ProjectRepository } from '../../api/types';
-import { Alert, Badge, Button, Card, TextField } from '../../design/components';
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  Dialog,
+  Glyph,
+  Skeleton,
+  StatusGlyph,
+  TextField,
+  Truncate,
+} from '../../design/components';
 import { deleteRepository, saveRepository } from './api';
 
 export interface RepositoryCardProps {
@@ -126,11 +137,13 @@ export function RepositoryCard({
       description="Адрес репозитория и ветка по умолчанию для песочницы агента."
       actions={
         pending ? (
-          <Badge variant="neutral">загрузка…</Badge>
+          <StatusGlyph status="running" label="загрузка…" />
         ) : configured ? (
           <Badge variant="success">настроен</Badge>
         ) : (
-          <Badge variant="neutral">не настроен</Badge>
+          <Badge variant="neutral" glyph="idle">
+            не настроен
+          </Badge>
         )
       }
     >
@@ -141,23 +154,46 @@ export function RepositoryCard({
       ) : null}
 
       {pending ? (
-        <p className="pt-facts">Загрузка настроек репозитория…</p>
+        <div className="pt-loading" role="status" aria-busy="true">
+          <Skeleton variant="lines" count={2} label="Загрузка настроек репозитория…" />
+          <p className="pt-facts">Загрузка настроек репозитория…</p>
+        </div>
       ) : (
         <>
-          {configured && repository?.provider ? (
-            <p className="pt-facts">
-              Провайдер: <span className="bd-mono">{repository.provider}</span>
-              {repository.token_mask ? (
-                <>
-                  {' '}
-                  · Токен: <span className="bd-mono">{repository.token_mask}</span>
-                </>
+          {configured && (repository?.provider || repository?.token_mask || repository?.url) ? (
+            <div className="pt-repo-facts">
+              {repository?.provider ? (
+                <span className="pt-fact-chip">
+                  <Glyph name="branch" size="sm" />
+                  <span>Провайдер:</span>
+                  <code className="bd-mono">{repository.provider}</code>
+                </span>
               ) : null}
-            </p>
+              {repository?.default_branch ? (
+                <span className="pt-fact-chip">
+                  <Glyph name="branch" size="sm" />
+                  <span>Ветка:</span>
+                  <code className="bd-mono">{repository.default_branch}</code>
+                </span>
+              ) : null}
+              {repository?.token_mask ? (
+                <span className="pt-fact-chip">
+                  <Glyph name="lock" size="sm" />
+                  <span>Токен:</span>
+                  <code className="bd-mono pt-mask">{repository.token_mask}</code>
+                </span>
+              ) : null}
+              {!canManage && repository?.url ? (
+                <span className="pt-fact-chip pt-fact-chip--wide">
+                  <span>Адрес:</span>
+                  <Truncate className="bd-mono">{repository.url}</Truncate>
+                </span>
+              ) : null}
+            </div>
           ) : null}
 
           {canManage ? (
-            <div className="pt-stack">
+            <div className="pt-repo-form">
               <div className="pt-grid">
                 <TextField
                   id="repository-url"
@@ -203,41 +239,52 @@ export function RepositoryCard({
                 />
               </div>
 
-              <div className="bd-row">
+              <div className="pt-actions-row pt-actions-row--footer">
                 <Button variant="primary" loading={saving} onClick={() => void handleSave()}>
                   {configured ? 'Сохранить репозиторий' : 'Настроить репозиторий'}
                 </Button>
                 {configured ? (
-                  confirmRemove ? (
-                    <>
-                      <Button
-                        variant="danger"
-                        loading={removing}
-                        onClick={() => void handleRemove()}
-                      >
-                        Точно удалить
-                      </Button>
-                      <Button variant="ghost" onClick={() => setConfirmRemove(false)}>
-                        Отмена
-                      </Button>
-                    </>
-                  ) : (
-                    <Button variant="danger" onClick={() => setConfirmRemove(true)}>
-                      Удалить репозиторий
-                    </Button>
-                  )
+                  <Button variant="danger" onClick={() => setConfirmRemove(true)}>
+                    Удалить репозиторий
+                  </Button>
                 ) : null}
               </div>
             </div>
           ) : (
-            <p className="pt-facts">
-              {configured
-                ? 'Репозиторий настроен. Изменять настройки могут owner и admin.'
-                : 'Репозиторий не настроен. Настроить его могут owner и admin.'}
+            <p className="pt-readonly">
+              <Glyph name="lock" size="sm" />
+              <span>
+                {configured
+                  ? 'Репозиторий настроен. Изменять настройки могут owner и admin.'
+                  : 'Репозиторий не настроен. Настроить его могут owner и admin.'}
+              </span>
             </p>
           )}
         </>
       )}
+
+      <Dialog
+        open={confirmRemove}
+        onClose={() => setConfirmRemove(false)}
+        title="Удалить настройки репозитория?"
+        description="Адрес репозитория и сохранённый токен будут удалены из проекта. Песочница агента не сможет клонировать код до повторной настройки."
+        testId="repository-remove-dialog"
+        footer={
+          <>
+            <Button variant="ghost" size="sm" onClick={() => setConfirmRemove(false)}>
+              Отмена
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              loading={removing}
+              onClick={() => void handleRemove()}
+            >
+              Удалить репозиторий
+            </Button>
+          </>
+        }
+      />
     </Card>
   );
 }

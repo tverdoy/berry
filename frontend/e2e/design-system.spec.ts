@@ -10,6 +10,7 @@ import {
   TOKENS_REL,
   checkPalette,
   contrastRatio,
+  findBlurViolations,
   findColorViolations,
   findSizeViolations,
   parseHexColor,
@@ -18,15 +19,11 @@ import {
 import type { Rgb, Violation } from './design-system-check.mjs';
 
 /**
- * Сценарии дизайн-системы berry: палитра 1-bit, растровые примитивы,
- * токены как единственный источник цветов и размеров, доступность.
- *
- * Браузерная часть выполняется строкой-выражением: проект e2e собран без
- * библиотеки DOM, поэтому обращения к document и getComputedStyle идут
- * из кода страницы, а не из TypeScript.
+ * Сценарии дизайн-языка berry (Dither / Bitmap): палитра бумаги и чернил,
+ * один сигнальный акцент, дизер-примитивы, битмап-глифы статусов, шрифты без CDN,
+ * токены как единственный источник, оверлеи, граница ошибок и доступность WCAG AA.
  */
 
-/** Страница-превью дизайн-системы: рендерит настоящие компоненты. */
 const PREVIEW_PATH = '/src/design/preview/index.html';
 
 const TOKENS_TEXT = readFileSync(path.join(FRONTEND_DIR, TOKENS_REL), 'utf8');
@@ -35,12 +32,6 @@ const PATTERNS_TEXT = readFileSync(path.join(FRONTEND_DIR, PATTERNS_REL), 'utf8'
 interface StyleSnapshot {
   outlineStyle: string;
   outlineWidth: string;
-  backgroundImage: string;
-  backgroundColor: string;
-  color: string;
-  transitionDuration: string;
-  display: string;
-  visibility: string;
 }
 
 interface TextSample {
@@ -51,8 +42,8 @@ interface TextSample {
 
 interface StatusSample {
   text: string;
-  mark: boolean;
-  pattern: string;
+  glyph: string;
+  path: string;
   color: string;
 }
 
@@ -65,12 +56,6 @@ const FOCUS_SNAPSHOT = `(() => {
   return {
     outlineStyle: style.outlineStyle,
     outlineWidth: style.outlineWidth,
-    backgroundImage: style.backgroundImage,
-    backgroundColor: style.backgroundColor,
-    color: style.color,
-    transitionDuration: style.transitionDuration,
-    display: style.display,
-    visibility: style.visibility,
   };
 })()`;
 
@@ -84,8 +69,6 @@ const FOCUSABLE_ORDER = `(() => {
       if (style.display === 'none' || style.visibility === 'hidden') {
         return false;
       }
-      // В обход попадают только элементы с положительным tabIndex:
-      // у вкладок вне выбранной стоит tabindex="-1".
       return element.tabIndex >= 0;
     })
     .map((element) => {
@@ -104,12 +87,13 @@ const ACTIVE_ELEMENT = `(() => {
 })()`;
 
 const STATUS_SAMPLES = `(() => {
-  return Array.from(document.querySelectorAll('.bd-status')).map((element) => {
-    const mark = element.querySelector('.bd-status__mark');
+  return Array.from(document.querySelectorAll('.bd-status, .bd-status-glyph')).map((element) => {
+    const svg = element.querySelector('svg[data-glyph]');
+    const pathEl = svg ? svg.querySelector('path') : null;
     return {
       text: (element.textContent || '').trim(),
-      mark: Boolean(mark),
-      pattern: mark ? getComputedStyle(mark).backgroundImage : 'none',
+      glyph: svg ? (svg.getAttribute('data-glyph') || '') : '',
+      path: pathEl ? (pathEl.getAttribute('d') || '') : '',
       color: getComputedStyle(element).color,
     };
   });
@@ -137,7 +121,7 @@ const TEXT_SAMPLES = `(() => {
       }
       node = node.parentElement;
     }
-    return { r: 255, g: 255, b: 255 };
+    return { r: 244, g: 242, b: 236 };
   };
   const result = [];
   for (const element of Array.from(document.querySelectorAll('body *'))) {
@@ -195,14 +179,14 @@ function collectRasterFiles(dir: string): string[] {
   return found;
 }
 
-test.describe('Дизайн-система 1-bit: исходники', () => {
-  test('в компонентах и поверхностях нет прямых цветов и размеров', async () => {
+test.describe('Дизайн-язык Dither/Bitmap: исходники', () => {
+  test('в компонентах, каркасе и поверхностях нет прямых цветов, размеров, градиентов и размытия', async () => {
     const report = runDesignChecks();
 
     expect(describe(report.errors), describe(report.errors)).toBe('');
   });
 
-  test('проверка ловит подставленный цвет и размер', async () => {
+  test('проверка ловит подставленный цвет, размер и размытую тень', async () => {
     const file = 'src/design/components/Card.tsx';
 
     const withColor = findColorViolations(file, '.bd-card {\n  color: #ff0000;\n}');
@@ -225,92 +209,64 @@ test.describe('Дизайн-система 1-bit: исходники', () => {
     expect(withSize.length).toBeGreaterThan(0);
     expect(withSize[0]?.kind).toBe('size');
 
-    const onTokens = '.bd-card {\n  color: var(--color-text);\n  padding: var(--space-4);\n}';
+    const withBlur = findBlurViolations(
+      'src/design/components/Card.css',
+      '.bd-card {\n  box-shadow: 0 4px 12px var(--color-shadow);\n  backdrop-filter: blur(8px);\n}',
+    );
+    expect(withBlur.length).toBe(2);
+
+    const onTokens =
+      '.bd-card {\n  color: var(--color-text);\n  padding: var(--space-4);\n  box-shadow: var(--shadow-sm);\n}';
     expect(findColorViolations(file, onTokens)).toEqual([]);
     expect(findSizeViolations(file, onTokens)).toEqual([]);
+    expect(findBlurViolations('src/design/components/Card.css', onTokens)).toEqual([]);
   });
 
-  test('палитра: монохромная база, один акцент, границы 1px, плоские тени', async () => {
+  test('палитра: бумага/чернила, один акцент, угольная тёмная тема, контраст AA', async () => {
     const palette = checkPalette(TOKENS_TEXT);
 
     expect(describe(palette.errors), describe(palette.errors)).toBe('');
+    expect(palette.themes.light.get('border-width')).toBe('1px');
 
-    const light = palette.themes.light;
-    const accentFamily = ['color-accent', 'color-accent-hover', 'color-accent-soft', 'color-focus'];
+    const darkBg = parseHexColor(palette.themes.dark.get('color-bg') ?? '');
+    expect(darkBg).not.toBeNull();
+    expect(darkBg && darkBg.r === 0 && darkBg.g === 0 && darkBg.b === 0).toBe(false);
 
-    for (const [name, value] of light) {
-      if (!name.startsWith('color-') || accentFamily.includes(name)) {
-        continue;
-      }
-      const color = parseHexColor(value);
-      expect(color, name + ' должен быть hex-цветом').not.toBeNull();
-      if (!color) {
-        continue;
-      }
-      expect(
-        color.r === color.g && color.g === color.b,
-        name + ' должен быть серым: монохромная база',
-      ).toBe(true);
-    }
-
-    // Ширина границы от темы не зависит: токен задаётся один раз.
-    expect(light.get('border-width')).toBe('1px');
-    expect(light.get('border-width-accent')).toBe('1px');
-  });
-
-  test('тёмная тема — инверсия той же палитры', async () => {
-    const palette = checkPalette(TOKENS_TEXT);
+    // Оба набора цветовых токенов совпадают.
     const lightColors = [...palette.themes.light.keys()].filter((name) =>
       name.startsWith('color-'),
     );
     const darkColors = [...palette.themes.dark.keys()].filter((name) => name.startsWith('color-'));
-
     expect(darkColors.sort()).toEqual(lightColors.sort());
-    expect(palette.errors.filter((item) => item.kind === 'palette')).toEqual([]);
-  });
-
-  test('контраст текста не ниже 4.5:1 в светлой и тёмной темах', async () => {
-    const palette = checkPalette(TOKENS_TEXT);
-    const pairs: Array<[string, string]> = [
-      ['color-text', 'color-bg'],
-      ['color-text', 'color-surface'],
-      ['color-text-muted', 'color-surface'],
-      ['color-text-subtle', 'color-surface'],
-      ['color-accent', 'color-surface'],
-      ['color-on-accent', 'color-accent'],
-    ];
-
-    for (const [themeName, tokens] of Object.entries(palette.themes)) {
-      for (const [foreground, background] of pairs) {
-        const front = parseHexColor(tokens.get(foreground) ?? '');
-        const back = parseHexColor(tokens.get(background) ?? '');
-        expect(front, themeName + ': ' + foreground).not.toBeNull();
-        expect(back, themeName + ': ' + background).not.toBeNull();
-        if (!front || !back) {
-          continue;
-        }
-        expect(
-          contrastRatio(front, back),
-          themeName + ': ' + foreground + ' на ' + background,
-        ).toBeGreaterThanOrEqual(4.5);
-      }
-    }
   });
 
   test('в дизайн-системе нет растровых изображений', async () => {
     expect(collectRasterFiles(DESIGN_DIR)).toEqual([]);
     expect(PATTERNS_TEXT).not.toContain('url(');
-    expect(TOKENS_TEXT).not.toContain('url(');
   });
 });
 
-test.describe('Дизайн-система 1-bit: отрисованная страница', () => {
+test.describe('Дизайн-язык Dither/Bitmap: отрисованная страница', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto(PREVIEW_PATH);
     await expect(page.getByTestId('design-system-preview')).toBeVisible();
   });
 
-  test('растровые примитивы применены: пустое состояние, метки статуса, заголовок раздела', async ({
+  test('шрифты загружаются с того же origin, без сторонних CDN', async ({ page }) => {
+    const externalRequests: string[] = [];
+    page.on('request', (request) => {
+      const url = new URL(request.url());
+      if (url.protocol.startsWith('http') && url.origin !== new URL(page.url()).origin) {
+        externalRequests.push(request.url());
+      }
+    });
+
+    await page.reload();
+    await expect(page.getByTestId('pixel-font-specimen')).toContainText('BERRY · ДОСКА 0123');
+    expect(externalRequests).toEqual([]);
+  });
+
+  test('дизер и растровые примитивы применены: пустое состояние, линейка, скелетон, дизерная тень', async ({
     page,
   }) => {
     const emptyBackground = await page.evaluate<string>(
@@ -325,31 +281,46 @@ test.describe('Дизайн-система 1-bit: отрисованная ст�
     );
     expect(ruleBackground).not.toBe('none');
 
-    const marks = await page.evaluate<string[]>(
-      "Array.from(document.querySelectorAll('.bd-status__mark'))" +
-        '.map((element) => getComputedStyle(element).backgroundImage)',
+    const ditherMask = await page.evaluate<string>(
+      "(() => { const element = document.querySelector('.bd-dither-shadow');" +
+        " if (!element) return 'none';" +
+        " const st = getComputedStyle(element, '::after');" +
+        " return st.maskImage || st.webkitMaskImage || 'none'; })()",
     );
-    expect(marks.filter((mark) => mark !== 'none').length).toBeGreaterThan(0);
+    expect(ditherMask).not.toBe('none');
 
-    // Фон графа: примитив сетки объявлен в стилях и доступен поверхностям.
-    expect(PATTERNS_TEXT).toContain('.bd-pattern--grid');
-    expect(PATTERNS_TEXT).toContain('.bd-pattern--dots');
-    expect(PATTERNS_TEXT).toContain('.bd-pattern--pixels');
+    await expect(page.getByTestId('preview-skeleton')).toBeVisible();
   });
 
-  test('фокус виден при обходе с клавиатуры', async ({ page }) => {
+  test('смысл статусов передаётся формой битмап-глифов и текстом, а не только цветом', async ({
+    page,
+  }) => {
+    const labels = await page.evaluate<StatusSample[]>(STATUS_SAMPLES);
+
+    expect(labels.length).toBeGreaterThan(0);
+    for (const label of labels) {
+      expect(label.text.length).toBeGreaterThan(0);
+      expect(label.glyph.length).toBeGreaterThan(0);
+      expect(label.path.length).toBeGreaterThan(0);
+    }
+
+    const distinctShapes = new Set(labels.map((label) => label.path));
+    expect(distinctShapes.size).toBeGreaterThanOrEqual(5);
+  });
+
+  test('фокус виден и порядок обхода с клавиатуры совпадает с порядком чтения', async ({
+    page,
+  }) => {
     await page.keyboard.press('Tab');
-
     const focus = await page.evaluate<StyleSnapshot | null>(FOCUS_SNAPSHOT);
-
     expect(focus).not.toBeNull();
     expect(focus?.outlineStyle).not.toBe('none');
     expect(Number.parseFloat(focus?.outlineWidth ?? '0')).toBeGreaterThan(0);
-  });
 
-  test('порядок обхода с клавиатуры совпадает с порядком чтения', async ({ page }) => {
+    // Сбрасываем фокус и проверяем последовательный обход первых элементов.
+    await page.reload();
+    await expect(page.getByTestId('design-system-preview')).toBeVisible();
     const expected = await page.evaluate<string[]>(FOCUSABLE_ORDER);
-
     expect(expected.length).toBeGreaterThan(0);
 
     const visited: string[] = [];
@@ -357,7 +328,6 @@ test.describe('Дизайн-система 1-bit: отрисованная ст�
       await page.keyboard.press('Tab');
       visited.push(await page.evaluate<string>(ACTIVE_ELEMENT));
     }
-
     expect(visited).toEqual(expected);
   });
 
@@ -374,38 +344,49 @@ test.describe('Дизайн-система 1-bit: отрисованная ст�
     await expect(page.getByRole('tabpanel')).toContainText('Список артефактов');
   });
 
-  test('смысл состояния передаётся текстом и узором, а не только цветом', async ({ page }) => {
-    const labels = await page.evaluate<StatusSample[]>(STATUS_SAMPLES);
+  test('диалог закрывается по Escape и возвращает фокус на кнопку', async ({ page }) => {
+    const openButton = page.getByTestId('preview-dialog-open');
+    await openButton.click();
+    await expect(page.getByTestId('preview-dialog')).toBeVisible();
 
-    expect(labels.length).toBeGreaterThan(0);
-    for (const label of labels) {
-      expect(label.text.length).toBeGreaterThan(0);
-      expect(label.mark).toBe(true);
-    }
-
-    const shapes = new Set(labels.map((label) => label.pattern + '|' + label.color));
-    expect(shapes.size).toBeGreaterThan(1);
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('preview-dialog')).toHaveCount(0);
+    await expect(openButton).toBeFocused();
   });
 
-  test('prefers-reduced-motion отключает переходы', async ({ page }) => {
+  test('тост появляется по действию и изолированная ошибка панели восстанавливается', async ({
+    page,
+  }) => {
+    await page.getByTestId('preview-toast-trigger').click();
+    await expect(page.getByTestId('toast')).toContainText('Настройки сохранены');
+
+    await page.getByTestId('preview-crash-trigger').click();
+    await expect(page.getByTestId('panel-error')).toBeVisible();
+    await page.getByTestId('panel-error').getByRole('button', { name: 'Повторить' }).click();
+    await expect(page.getByTestId('panel-error')).toHaveCount(0);
+  });
+
+  test('prefers-reduced-motion отключает переходы и анимацию скелетона', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
 
     const duration = await page.evaluate<string>(
       "(() => { const button = document.querySelector('.bd-button');" +
         " return button ? getComputedStyle(button).transitionDuration : '0s'; })()",
     );
-
     expect(Number.parseFloat(duration)).toBeLessThan(0.05);
+
+    const skeletonAnim = await page.evaluate<string>(
+      "(() => { const sk = document.querySelector('.bd-skeleton');" +
+        " return sk ? getComputedStyle(sk, '::before').animationName : 'none'; })()",
+    );
+    expect(skeletonAnim).toBe('none');
   });
 
   test('контраст текста на странице не ниже 4.5:1 в светлой и тёмной темах', async ({ page }) => {
     for (const colorScheme of ['light', 'dark'] as const) {
-      // Переходы выключены: смена темы меняет цвета мгновенно, иначе
-      // замер попадает в середину анимации цвета.
       await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
 
       const samples = await page.evaluate<TextSample[]>(TEXT_SAMPLES);
-
       expect(samples.length).toBeGreaterThan(0);
 
       const lowContrast = samples

@@ -9,9 +9,12 @@ import {
   Button,
   Card,
   CheckboxField,
+  EmptyState,
+  SectionHeading,
   SelectField,
   Table,
   TextField,
+  Truncate,
 } from '../../design/components';
 import { createProviderModel, deleteProviderModel, updateProviderModel } from './api';
 import { NumberField } from './fields';
@@ -242,101 +245,120 @@ export function ProviderModelsCard({
   };
 
   return (
-    <Card
-      title={`Модели провайдера: ${provider.name}`}
-      description="Параметры модели, флаги capability и цены за миллион токенов."
-    >
-      <Table
-        headers={[
-          'Идентификатор',
-          'Название',
-          'Флаги',
-          'Контекст',
-          'Выход',
-          'Цены за млн токенов',
-          'Статус',
-          'Действия',
-        ]}
-        empty="Моделей пока нет"
-      >
-        {models.map((model) => (
-          <tr key={model.id} data-testid="model-row">
-            <td className="bd-mono">{model.model_id}</td>
-            <td>{model.display_name}</td>
-            <td>
-              <div className="mp-flags">
-                {model.supports_streaming ? <Badge>поток</Badge> : null}
-                {model.supports_tools ? <Badge>тулзы</Badge> : null}
-                {model.supports_images ? <Badge>изображения</Badge> : null}
-                {model.supports_prompt_caching ? <Badge>кэш промпта</Badge> : null}
-              </div>
-            </td>
-            <td className="bd-mono">{model.context_window}</td>
-            <td className="bd-mono">{model.max_output_tokens}</td>
-            <td>
-              <div className="mp-prices bd-mono">
-                <span>вход: {formatPrice(model.input_price_per_million)}</span>
-                <span>выход: {formatPrice(model.output_price_per_million)}</span>
-                <span>кэш: {formatPrice(model.cached_price_per_million)}</span>
-                <span>{model.currency}</span>
-              </div>
-            </td>
-            <td>
-              <Badge variant={model.enabled ? 'success' : 'neutral'}>
-                {model.enabled ? 'включена' : 'выключена'}
-              </Badge>
-            </td>
-            <td>
-              <div className="bd-table__actions">
-                {canManage ? (
-                  <>
-                    <Button variant="ghost" size="sm" onClick={() => startEdit(model)}>
-                      Изменить
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      loading={busyModelId === model.id}
-                      onClick={() => void handleToggle(model)}
-                    >
-                      {model.enabled ? 'Выключить' : 'Включить'}
-                    </Button>
-                    {confirmDeleteId === model.id ? (
+    <Card className="mp-form-card">
+      <div className="mp-form-header">
+        <SectionHeading title={`Модели · ${provider.name}`} count={models.length} />
+        <p className="mp-form-desc">
+          Параметры модели, флаги capability и цены за миллион токенов.
+        </p>
+      </div>
+
+      {models.length === 0 ? (
+        <EmptyState
+          compact
+          glyph="provider"
+          title="Моделей пока нет"
+          description="Добавьте модель ниже, чтобы использовать её в цепочках fallback."
+        />
+      ) : (
+        <div className="mp-models-table">
+          <Table headers={['Модель', 'Флаги', 'Лимиты', 'Цены за млн', 'Статус', 'Действия']}>
+            {models.map((model) => (
+              <tr key={model.id} data-testid="model-row">
+                <td>
+                  <div className="mp-model-identity">
+                    <Truncate>{model.display_name}</Truncate>
+                    <Truncate className="bd-mono mp-muted">{model.model_id}</Truncate>
+                  </div>
+                </td>
+                <td>
+                  <div className="mp-flags">
+                    {model.supports_streaming ? <Badge>поток</Badge> : null}
+                    {model.supports_tools ? <Badge variant="accent">тулзы</Badge> : null}
+                    {model.supports_images ? <Badge>изображения</Badge> : null}
+                    {model.supports_prompt_caching ? <Badge>кэш промпта</Badge> : null}
+                  </div>
+                </td>
+                <td>
+                  <div className="mp-model-limits bd-mono bd-num">
+                    <span>конт. {model.context_window}</span>
+                    <span className="mp-muted">вых. {model.max_output_tokens}</span>
+                  </div>
+                </td>
+                <td>
+                  <div className="mp-prices bd-mono bd-num">
+                    <span>вход: {formatPrice(model.input_price_per_million)}</span>
+                    <span>выход: {formatPrice(model.output_price_per_million)}</span>
+                    <span>
+                      кэш: {formatPrice(model.cached_price_per_million)} · {model.currency}
+                    </span>
+                  </div>
+                </td>
+                <td>
+                  <Badge
+                    variant={model.enabled ? 'success' : 'neutral'}
+                    glyph={model.enabled ? 'done' : 'cancelled'}
+                  >
+                    {model.enabled ? 'включена' : 'выключена'}
+                  </Badge>
+                </td>
+                <td>
+                  <div className="bd-table__actions mp-model-actions">
+                    {canManage ? (
                       <>
+                        <Button variant="ghost" size="sm" onClick={() => startEdit(model)}>
+                          Изменить
+                        </Button>
                         <Button
-                          variant="danger"
+                          variant="ghost"
                           size="sm"
                           loading={busyModelId === model.id}
-                          onClick={() => void handleDelete(model)}
+                          onClick={() => void handleToggle(model)}
                         >
-                          Точно удалить
+                          {model.enabled ? 'Выключить' : 'Включить'}
                         </Button>
-                        <Button variant="ghost" size="sm" onClick={() => setConfirmDeleteId(null)}>
-                          Отмена
-                        </Button>
+                        {confirmDeleteId === model.id ? (
+                          <>
+                            <Button
+                              variant="danger"
+                              size="sm"
+                              loading={busyModelId === model.id}
+                              onClick={() => void handleDelete(model)}
+                            >
+                              Точно удалить
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setConfirmDeleteId(null)}
+                            >
+                              Отмена
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            onClick={() => setConfirmDeleteId(model.id)}
+                          >
+                            Удалить
+                          </Button>
+                        )}
                       </>
                     ) : (
-                      <Button
-                        variant="danger"
-                        size="sm"
-                        onClick={() => setConfirmDeleteId(model.id)}
-                      >
-                        Удалить
-                      </Button>
+                      <span className="mp-muted">только чтение</span>
                     )}
-                  </>
-                ) : (
-                  <span className="page__subtitle">только чтение</span>
-                )}
-              </div>
-            </td>
-          </tr>
-        ))}
-      </Table>
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </Table>
+        </div>
+      )}
 
       {canManage ? (
         <form
-          className="mp-stack"
+          className="mp-stack mp-section--bordered"
           data-testid="model-form"
           onSubmit={(event) => void handleSubmit(event)}
           noValidate
@@ -347,9 +369,9 @@ export function ProviderModelsCard({
             </Alert>
           ) : null}
 
-          <div className="mp-section__title">
-            {editingModel ? `Изменение модели: ${editingModel.model_id}` : 'Новая модель'}
-          </div>
+          <SectionHeading
+            title={editingModel ? `Изменение модели · ${editingModel.model_id}` : 'Новая модель'}
+          />
 
           <div className="mp-grid">
             <TextField
@@ -434,41 +456,51 @@ export function ProviderModelsCard({
             />
           </div>
 
-          <div className="mp-grid">
-            <CheckboxField
-              id="model-supports-streaming"
-              label="Потоковая выдача"
-              checked={draft.supportsStreaming}
-              onChange={(checked) => setDraft({ ...draft, supportsStreaming: checked })}
-            />
-            <CheckboxField
-              id="model-supports-tools"
-              label="Вызов тулзов"
-              checked={draft.supportsTools}
-              onChange={(checked) => setDraft({ ...draft, supportsTools: checked })}
-            />
-            <CheckboxField
-              id="model-supports-images"
-              label="Изображения"
-              checked={draft.supportsImages}
-              onChange={(checked) => setDraft({ ...draft, supportsImages: checked })}
-            />
-            <CheckboxField
-              id="model-supports-prompt-caching"
-              label="Кэширование промпта"
-              checked={draft.supportsPromptCaching}
-              onChange={(checked) => setDraft({ ...draft, supportsPromptCaching: checked })}
-            />
-            <CheckboxField
-              id="model-enabled"
-              label="Модель включена"
-              checked={draft.enabled}
-              onChange={(checked) => setDraft({ ...draft, enabled: checked })}
-            />
+          <div className="mp-cap-grid">
+            <div className="mp-cap-item">
+              <CheckboxField
+                id="model-supports-streaming"
+                label="Потоковая выдача"
+                checked={draft.supportsStreaming}
+                onChange={(checked) => setDraft({ ...draft, supportsStreaming: checked })}
+              />
+            </div>
+            <div className="mp-cap-item">
+              <CheckboxField
+                id="model-supports-tools"
+                label="Вызов тулзов"
+                checked={draft.supportsTools}
+                onChange={(checked) => setDraft({ ...draft, supportsTools: checked })}
+              />
+            </div>
+            <div className="mp-cap-item">
+              <CheckboxField
+                id="model-supports-images"
+                label="Изображения"
+                checked={draft.supportsImages}
+                onChange={(checked) => setDraft({ ...draft, supportsImages: checked })}
+              />
+            </div>
+            <div className="mp-cap-item">
+              <CheckboxField
+                id="model-supports-prompt-caching"
+                label="Кэширование промпта"
+                checked={draft.supportsPromptCaching}
+                onChange={(checked) => setDraft({ ...draft, supportsPromptCaching: checked })}
+              />
+            </div>
+            <div className="mp-cap-item">
+              <CheckboxField
+                id="model-enabled"
+                label="Модель включена"
+                checked={draft.enabled}
+                onChange={(checked) => setDraft({ ...draft, enabled: checked })}
+              />
+            </div>
           </div>
 
           <div className="bd-row">
-            <Button type="submit" variant="primary" loading={submitting}>
+            <Button type="submit" variant="secondary" loading={submitting}>
               {editingModel ? 'Сохранить модель' : 'Создать модель'}
             </Button>
             {editingModel ? (

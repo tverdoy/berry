@@ -1,3 +1,5 @@
+import type { GlyphName } from '../../design/glyphs';
+
 /**
  * Разделы поверхности настроек проекта (D9).
  *
@@ -21,6 +23,15 @@ export const SETTINGS_SECTION_LABELS: Record<SettingsSection, string> = {
   mcp: 'MCP-серверы',
   roles: 'Роли',
   models: 'Модели',
+};
+
+/** Битмап-глиф каждого раздела во вкладках настроек. */
+export const SETTINGS_SECTION_GLYPHS: Record<SettingsSection, GlyphName> = {
+  tools: 'tool',
+  repository: 'branch',
+  mcp: 'terminal',
+  roles: 'agent',
+  models: 'provider',
 };
 
 /** Право на чтение раздела: те же действия, что в policy-слое backend (D14). */

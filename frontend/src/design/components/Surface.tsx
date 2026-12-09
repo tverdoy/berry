@@ -190,6 +190,8 @@ interface PanelErrorBoundaryProps {
   children: ReactNode;
   /** Ключ сброса: при его смене граница снова пробует отрисовать детей. */
   resetKey?: string;
+  /** Обработчик перед повторной отрисовкой. */
+  onRetry?: () => void;
 }
 
 interface PanelErrorBoundaryState {
@@ -233,7 +235,10 @@ export class PanelErrorBoundary extends Component<
           <ErrorState
             title={`Панель «${this.props.label}» не отрисовалась`}
             code="ERR · RENDER"
-            onRetry={() => this.setState({ error: null })}
+            onRetry={() => {
+              this.props.onRetry?.();
+              this.setState({ error: null });
+            }}
           >
             Остальные панели работают. Повторите отрисовку или обновите страницу, если ошибка
             повторяется.

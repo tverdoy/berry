@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { errorMessage } from '../../api/client';
 import { getRoleAssignment, listProjectRoles, setRoleAssignment } from '../../api/office';
 import type { RoleAssignment, RoleCatalogItem } from '../../api/types';
-import { Badge, Card } from '../../design/components';
+import { Badge, Glyph, SectionHeading, StatusGlyph } from '../../design/components';
 import { ChainEditor } from '../model-providers/ChainEditor';
 import { SurfaceEmpty, SurfaceError, SurfaceForbidden, SurfaceLoading } from '../surface-state';
 import { useModelOptions } from './use-model-options';
@@ -16,6 +16,12 @@ export interface RolesSectionProps {
   /** Право `provider.manage`: без него назначение не сохраняется. */
   canManage: boolean;
 }
+
+const SCOPE_LABELS: Record<string, string> = {
+  workspace: 'workspace',
+  project: 'проект',
+  role: 'роль',
+};
 
 /**
  * Раздел ролей: каталог ролей и назначение цепочки моделей (D9, D10).
@@ -33,6 +39,10 @@ export function RolesSection({ workspaceId, projectId, canRead, canManage }: Rol
   const [savingRole, setSavingRole] = useState<string | null>(null);
 
   const models = useModelOptions(workspaceId);
+  const modelLabels = useMemo(
+    () => new Map(models.options.map((option) => [option.id, option.label])),
+    [models.options],
+  );
 
   const reload = useCallback(async () => {
     if (!projectId || !canRead) {
@@ -110,7 +120,7 @@ export function RolesSection({ workspaceId, projectId, canRead, canManage }: Rol
   }
 
   if (loading && !roles) {
-    return <SurfaceLoading label="Загрузка каталога ролей…" />;
+    return <SurfaceLoading label="Загрузка каталога ролей…" variant="cards" />;
   }
 
   if (!roles) {
@@ -125,7 +135,7 @@ export function RolesSection({ workspaceId, projectId, canRead, canManage }: Rol
 
   if (roles.length === 0) {
     return (
-      <SurfaceEmpty title="Ролей нет">
+      <SurfaceEmpty glyph="agent" title="Ролей нет">
         В проекте пока нет ролей: каталог ролей задаётся кодом.
       </SurfaceEmpty>
     );
@@ -133,6 +143,12 @@ export function RolesSection({ workspaceId, projectId, canRead, canManage }: Rol
 
   return (
     <div className="ps-stack" data-testid="settings-roles">
+      <SectionHeading
+        title="Каталог ролей"
+        count={roles.length}
+        actions={!canManage ? <Badge glyph="lock">только чтение</Badge> : undefined}
+      />
+
       {saveError ? (
         <div data-testid="settings-roles-error">
           <SurfaceError
@@ -143,73 +159,111 @@ export function RolesSection({ workspaceId, projectId, canRead, canManage }: Rol
         </div>
       ) : null}
 
-      {roles.map((role) => {
-        const assignment = assignments.get(role.role_key) ?? null;
-        const chain = assignment?.model_ids ?? [];
-        const effective = assignment?.effective_model_ids ?? role.effective_model_ids;
-        const scope = assignment?.effective_scope ?? role.effective_scope;
+      <ul className="ps-roles">
+        {roles.map((role) => {
+          const assignment = assignments.get(role.role_key) ?? null;
+          const chain = assignment?.model_ids ?? [];
+          const effective = assignment?.effective_model_ids ?? role.effective_model_ids;
+          const scope = assignment?.effective_scope ?? role.effective_scope;
 
-        return (
-          <Card key={role.role_key} title={role.name} description={role.purpose}>
-            <dl className="ps-meta">
-              <div className="ps-meta__row">
-                <dt>Ключ роли</dt>
-                <dd className="bd-mono">{role.role_key}</dd>
-              </div>
-              <div className="ps-meta__row">
-                <dt>Тулзы</dt>
-                <dd data-testid={`role-tools-${role.role_key}`}>
-                  {role.tool_names.length > 0 ? (
-                    <span className="ps-badges">
-                      {role.tool_names.map((name) => (
-                        <Badge key={name}>{name}</Badge>
-                      ))}
-                    </span>
-                  ) : (
-                    'нет'
-                  )}
-                </dd>
-              </div>
-              <div className="ps-meta__row">
-                <dt>Доступ к MCP</dt>
-                <dd data-testid={`role-mcp-${role.role_key}`}>
-                  {role.allow_mcp ? 'разрешён' : 'запрещён'}
-                </dd>
-              </div>
-              <div className="ps-meta__row">
-                <dt>Разрешённые handoff</dt>
-                <dd data-testid={`role-handoff-${role.role_key}`}>
-                  {role.handoff_targets.length > 0 ? role.handoff_targets.join(', ') : 'нет'}
-                </dd>
-              </div>
-              <div className="ps-meta__row">
-                <dt>Эффективная цепочка</dt>
-                <dd data-testid={`role-chain-${role.role_key}`}>
-                  {effective.length > 0 ? effective.join(' → ') : 'не задана'}
-                  {scope ? ` (область: ${scope})` : ''}
-                </dd>
-              </div>
-            </dl>
+          return (
+            <li key={role.role_key} className="ps-role" data-role-key={role.role_key}>
+              <header className="ps-role__head">
+                <div className="ps-role__title-block">
+                  <div className="ps-role__identity">
+                    <Glyph name="agent" size="sm" />
+                    <h2 className="ps-role__name">{role.name}</h2>
+                    <Badge variant="accent" className="bd-mono">
+                      {role.role_key}
+                    </Badge>
+                  </div>
+                  {role.purpose ? <p className="ps-role__purpose">{role.purpose}</p> : null}
+                </div>
+                <div className="ps-role__mcp" data-testid={`role-mcp-${role.role_key}`}>
+                  <StatusGlyph
+                    status={role.allow_mcp ? 'done' : 'cancelled'}
+                    label={role.allow_mcp ? 'MCP разрешён' : 'MCP запрещён'}
+                  />
+                </div>
+              </header>
 
-            {assignment ? (
-              <ChainEditor
-                heading="Цепочка моделей роли"
-                idPrefix={`role-${role.role_key}`}
-                description="Порядок моделей определяет fallback роли в проекте."
-                options={models.options}
-                chain={chain}
-                effective={effective}
-                canManage={canManage}
-                saving={savingRole === role.role_key}
-                error={null}
-                onSave={(modelIds) => save(role.role_key, modelIds)}
-              />
-            ) : !canManage ? (
-              <span className="page__subtitle">только чтение</span>
-            ) : null}
-          </Card>
-        );
-      })}
+              <dl className="ps-role__facts">
+                <div className="ps-role__fact">
+                  <dt>Тулзы</dt>
+                  <dd data-testid={`role-tools-${role.role_key}`}>
+                    {role.tool_names.length > 0 ? (
+                      <span className="ps-badges">
+                        {role.tool_names.map((name) => (
+                          <Badge key={name} className="bd-mono">
+                            {name}
+                          </Badge>
+                        ))}
+                      </span>
+                    ) : (
+                      <span className="bd-muted">нет</span>
+                    )}
+                  </dd>
+                </div>
+
+                <div className="ps-role__fact">
+                  <dt>Разрешённые handoff</dt>
+                  <dd data-testid={`role-handoff-${role.role_key}`}>
+                    {role.handoff_targets.length > 0 ? (
+                      <span className="ps-badges">
+                        {role.handoff_targets.map((target) => (
+                          <Badge key={target} variant="accent" glyph="arrow">
+                            {target}
+                          </Badge>
+                        ))}
+                      </span>
+                    ) : (
+                      <span className="bd-muted">нет</span>
+                    )}
+                  </dd>
+                </div>
+
+                <div className="ps-role__fact">
+                  <dt>Эффективная цепочка</dt>
+                  <dd data-testid={`role-chain-${role.role_key}`}>
+                    {effective.length > 0 ? (
+                      <span className="ps-chain-inline">
+                        <span className="bd-mono">
+                          {effective.map((id) => modelLabels.get(id) ?? id).join(' → ')}
+                        </span>
+                        {scope ? <Badge>область: {SCOPE_LABELS[scope] ?? scope}</Badge> : null}
+                      </span>
+                    ) : (
+                      <span className="bd-muted">не задана</span>
+                    )}
+                  </dd>
+                </div>
+              </dl>
+
+              {assignment ? (
+                <div className="ps-role__editor">
+                  <ChainEditor
+                    heading="Цепочка моделей роли"
+                    idPrefix={`role-${role.role_key}`}
+                    description="Порядок моделей определяет fallback роли в проекте."
+                    options={models.options}
+                    chain={chain}
+                    effective={effective}
+                    canManage={canManage}
+                    saving={savingRole === role.role_key}
+                    error={null}
+                    onSave={(modelIds) => save(role.role_key, modelIds)}
+                  />
+                </div>
+              ) : !canManage ? (
+                <div className="ps-role__readonly">
+                  <Badge glyph="lock">только чтение</Badge>
+                  <span>Изменять назначение моделей могут owner и admin.</span>
+                </div>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }

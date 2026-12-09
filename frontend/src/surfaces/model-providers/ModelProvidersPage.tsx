@@ -8,11 +8,26 @@ import type {
   Project,
   ProviderModel,
 } from '../../api/types';
+import { plural } from '../../app/format';
 import { canManageProviders } from '../../app/permissions';
+import { useSession } from '../../app/session/session-context';
 import { useResource } from '../../app/use-resource';
 import { useWorkspaceId } from '../../app/use-workspace-id';
 import { useWorkspaceRole } from '../../app/use-workspace-role';
-import { Alert, Badge, Button, Card, SelectField, Table } from '../../design/components';
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  ErrorState,
+  Glyph,
+  SectionHeading,
+  SelectField,
+  Skeleton,
+  SurfaceHeader,
+  Truncate,
+} from '../../design/components';
 import { ChainEditor } from './ChainEditor';
 import type { ChainOption } from './ChainEditor';
 import { ProviderForm } from './ProviderForm';
@@ -50,8 +65,10 @@ const CHECK_ERROR_LABELS: Record<string, string> = {
  */
 export function ModelProvidersPage() {
   const workspaceId = useWorkspaceId();
+  const { workspaces } = useSession();
   const role = useWorkspaceRole(workspaceId);
   const canManage = canManageProviders(role);
+  const workspaceName = workspaces.find((item) => item.workspace_id === workspaceId)?.name ?? null;
 
   // Экран доступен только управляющим: участнику без права управления данные не запрашиваются.
   const providersResource = useResource(
@@ -123,6 +140,18 @@ export function ModelProvidersPage() {
   const workspaceAssignment = assignmentResource.data;
   const projectAssignment = projectAssignmentResource.data;
   const projects = projectsResource.data ?? [];
+  const enabledCount = providers.filter((provider) => provider.enabled).length;
+  const modelsLoaded = modelsResource.data !== null;
+  const totalModels = Array.from(modelsByProvider.values()).reduce(
+    (sum, items) => sum + items.length,
+    0,
+  );
+  const firstLoad =
+    canManage &&
+    providersResource.loading &&
+    providersResource.data === null &&
+    !providersResource.error;
+  const isFormVisible = canManage && (formOpen || editingProvider !== null);
 
   const reloadProviders = async () => {
     await providersResource.reload();
@@ -219,17 +248,24 @@ export function ModelProvidersPage() {
     setFormOpen(false);
   };
 
+  const headerEyebrow = (
+    <>
+      <Glyph name="provider" size="sm" />
+      <span>Workspace</span>
+      {workspaceName ? <span className="bd-surface-header__context">{workspaceName}</span> : null}
+    </>
+  );
+
   // Экран настройки доступен только пользователям с правом управления провайдерами:
   // участник без права видит сообщение, а не данные провайдеров.
   if (role !== null && !canManage) {
     return (
       <div className="page">
-        <header className="page__header">
-          <div className="page__title-row">
-            <h1>Провайдеры моделей</h1>
-            <Badge variant="accent">{role}</Badge>
-          </div>
-        </header>
+        <SurfaceHeader
+          eyebrow={headerEyebrow}
+          title="Провайдеры моделей"
+          badges={<Badge variant="accent">{role}</Badge>}
+        />
         <div data-testid="providers-permission-warning">
           <Alert variant="warning" title="Недостаточно прав" role="alert">
             Управление провайдерами доступно owner и admin. Экран настройки провайдеров для вашей
@@ -242,23 +278,35 @@ export function ModelProvidersPage() {
 
   return (
     <div className="page">
-      <header className="page__header">
-        <div className="page__title-row">
-          <h1>Провайдеры моделей</h1>
-          <div className="bd-row">
-            {role ? <Badge variant="accent">{role}</Badge> : null}
-            {canManage ? (
-              <Button variant="primary" onClick={openCreateForm}>
-                Добавить провайдера
-              </Button>
-            ) : null}
-          </div>
-        </div>
-        <p className="page__subtitle">
-          Провайдеры, их модели и цепочка назначения моделей. API-ключ вводится один раз: после
-          сохранения доступна только маска, значение ключа обратно не читается.
-        </p>
-      </header>
+      <SurfaceHeader
+        eyebrow={headerEyebrow}
+        title="Провайдеры моделей"
+        badges={role ? <Badge variant="accent">{role}</Badge> : null}
+        meta={
+          providersResource.data ? (
+            <>
+              <span className="bd-num">
+                {plural(providers.length, 'провайдер', 'провайдера', 'провайдеров')}
+              </span>
+              <span className="bd-num">{enabledCount} включено</span>
+              {modelsLoaded ? (
+                <span className="bd-num">{plural(totalModels, 'модель', 'модели', 'моделей')}</span>
+              ) : null}
+              <span>API-ключ сохраняется однократно и читается только маской.</span>
+            </>
+          ) : (
+            'Провайдеры, их модели и цепочка назначения моделей.'
+          )
+        }
+        actions={
+          canManage ? (
+            <Button variant={isFormVisible ? 'secondary' : 'primary'} onClick={openCreateForm}>
+              <Glyph name="plus" size="sm" />
+              Добавить провайдера
+            </Button>
+          ) : null
+        }
+      />
 
       {actionError ? (
         <div data-testid="providers-action-error">
@@ -270,13 +318,16 @@ export function ModelProvidersPage() {
 
       {providersResource.error ? (
         <div data-testid="providers-load-error">
-          <Alert variant="error" title="Не удалось загрузить провайдеров" role="alert">
+          <ErrorState
+            title="Не удалось загрузить провайдеров"
+            onRetry={() => void reloadProviders()}
+          >
             {providersResource.error}
-          </Alert>
+          </ErrorState>
         </div>
       ) : null}
 
-      {canManage && (formOpen || editingProvider !== null) ? (
+      {isFormVisible ? (
         <ProviderForm
           key={editingProvider?.id ?? 'new-provider'}
           workspaceId={workspaceId}
@@ -289,115 +340,173 @@ export function ModelProvidersPage() {
         />
       ) : null}
 
-      <Table
-        headers={['Название', 'Тип', 'Base URL', 'Ключ', 'Статус', 'Проверка', 'Действия']}
-        empty="Провайдеров пока нет"
-      >
-        {providers.map((provider) => {
-          const check = checkResults[provider.id];
-          return (
-            <tr key={provider.id} data-testid="provider-row">
-              <td>
-                <span className="mp-name">{provider.name}</span>
-              </td>
-              <td>
-                <Badge>{provider.type}</Badge>
-              </td>
-              <td className="bd-mono mp-break">{provider.base_url}</td>
-              <td className="bd-mono" data-testid="provider-key-mask">
-                {provider.key_mask}
-              </td>
-              <td>
-                <Badge variant={provider.enabled ? 'success' : 'neutral'}>
-                  {provider.enabled ? 'включён' : 'выключен'}
-                </Badge>
-              </td>
-              <td>
-                {check ? (
-                  <div className="mp-check" data-testid="provider-check">
-                    {check.ok ? (
-                      <Badge variant="success">подключение работает</Badge>
-                    ) : (
-                      <>
-                        <Badge variant="danger">ошибка подключения</Badge>
-                        <span className="bd-mono">
-                          {check.error ?? 'неизвестная ошибка'} —{' '}
-                          {CHECK_ERROR_LABELS[check.error ?? ''] ?? 'тип ошибки от провайдера'}
+      {firstLoad ? <Skeleton variant="cards" count={4} label="Загрузка провайдеров…" /> : null}
+
+      {!providersResource.loading && !providersResource.error && providers.length === 0 ? (
+        <EmptyState
+          glyph="provider"
+          title="Провайдеров пока нет"
+          description="Добавьте провайдера моделей, чтобы подключить API и настроить цепочку fallback."
+          action={
+            canManage ? (
+              <Button variant="secondary" size="sm" onClick={openCreateForm}>
+                Добавить провайдера
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : null}
+
+      {providers.length > 0 ? (
+        <section className="bd-section">
+          <SectionHeading title="Подключённые провайдеры" count={providers.length} />
+          <div className="mp-providers-grid">
+            {providers.map((provider) => {
+              const check = checkResults[provider.id];
+              const providerModels = modelsByProvider.get(provider.id) ?? [];
+              const isSelected = selectedProviderId === provider.id;
+              const cardClass = [
+                'mp-card',
+                isSelected ? 'mp-card--selected' : '',
+                !provider.enabled ? 'mp-card--disabled' : '',
+              ]
+                .filter(Boolean)
+                .join(' ');
+
+              return (
+                <article key={provider.id} className={cardClass} data-testid="provider-row">
+                  <div className="mp-card__strip" aria-hidden="true" />
+                  <div className="mp-card__body">
+                    <header className="mp-card__head">
+                      <div className="mp-card__title-group">
+                        <h3 className="mp-card__title">
+                          <Truncate>{provider.name}</Truncate>
+                        </h3>
+                        <div className="mp-card__badges">
+                          <Badge variant="accent">{provider.type}</Badge>
+                          <Badge
+                            variant={provider.enabled ? 'success' : 'neutral'}
+                            glyph={provider.enabled ? 'done' : 'cancelled'}
+                          >
+                            {provider.enabled ? 'включён' : 'выключен'}
+                          </Badge>
+                        </div>
+                      </div>
+                      {modelsLoaded ? (
+                        <span className="bd-mono bd-num mp-muted">
+                          {plural(providerModels.length, 'модель', 'модели', 'моделей')}
                         </span>
-                      </>
-                    )}
+                      ) : null}
+                    </header>
+
+                    <dl className="mp-card__specs">
+                      <div className="mp-card__spec mp-card__spec--full">
+                        <dt>Base URL</dt>
+                        <dd>
+                          <Truncate className="bd-mono">{provider.base_url}</Truncate>
+                        </dd>
+                      </div>
+                      <div className="mp-card__spec">
+                        <dt>Ключ</dt>
+                        <dd className="bd-mono mp-nowrap" data-testid="provider-key-mask">
+                          {provider.key_mask}
+                        </dd>
+                      </div>
+                      <div className="mp-card__spec">
+                        <dt>Проверка</dt>
+                        <dd>
+                          {check ? (
+                            <div className="mp-check" data-testid="provider-check">
+                              {check.ok ? (
+                                <Badge variant="success">подключение работает</Badge>
+                              ) : (
+                                <>
+                                  <Badge variant="danger">ошибка подключения</Badge>
+                                  <span className="bd-mono">
+                                    {check.error ?? 'неизвестная ошибка'} —{' '}
+                                    {CHECK_ERROR_LABELS[check.error ?? ''] ??
+                                      'тип ошибки от провайдера'}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="mp-muted">не проверялся</span>
+                          )}
+                        </dd>
+                      </div>
+                    </dl>
                   </div>
-                ) : (
-                  <span className="page__subtitle">не проверялся</span>
-                )}
-              </td>
-              <td>
-                <div className="bd-table__actions">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setSelectedProviderId(provider.id)}
-                  >
-                    Модели
-                  </Button>
-                  {canManage ? (
-                    <>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        loading={checkingProviderId === provider.id}
-                        onClick={() => void handleCheck(provider)}
-                      >
-                        Проверить подключение
-                      </Button>
-                      <Button variant="ghost" size="sm" onClick={() => openEditForm(provider)}>
-                        Изменить
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        loading={busyProviderId === provider.id}
-                        onClick={() => void handleToggleProvider(provider)}
-                      >
-                        {provider.enabled ? 'Выключить' : 'Включить'}
-                      </Button>
-                      {confirmDeleteId === provider.id ? (
+
+                  <footer className="mp-card__footer">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setSelectedProviderId(provider.id)}
+                    >
+                      Модели
+                    </Button>
+                    <div className="mp-card__manage">
+                      {canManage ? (
                         <>
                           <Button
-                            variant="danger"
+                            variant="ghost"
                             size="sm"
-                            loading={busyProviderId === provider.id}
-                            onClick={() => void handleDeleteProvider(provider)}
+                            loading={checkingProviderId === provider.id}
+                            onClick={() => void handleCheck(provider)}
                           >
-                            Точно удалить
+                            Проверить подключение
+                          </Button>
+                          <Button variant="ghost" size="sm" onClick={() => openEditForm(provider)}>
+                            Изменить
                           </Button>
                           <Button
                             variant="ghost"
                             size="sm"
-                            onClick={() => setConfirmDeleteId(null)}
+                            loading={busyProviderId === provider.id}
+                            onClick={() => void handleToggleProvider(provider)}
                           >
-                            Отмена
+                            {provider.enabled ? 'Выключить' : 'Включить'}
                           </Button>
+                          {confirmDeleteId === provider.id ? (
+                            <>
+                              <Button
+                                variant="danger"
+                                size="sm"
+                                loading={busyProviderId === provider.id}
+                                onClick={() => void handleDeleteProvider(provider)}
+                              >
+                                Точно удалить
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => setConfirmDeleteId(null)}
+                              >
+                                Отмена
+                              </Button>
+                            </>
+                          ) : (
+                            <Button
+                              variant="danger"
+                              size="sm"
+                              onClick={() => setConfirmDeleteId(provider.id)}
+                            >
+                              Удалить
+                            </Button>
+                          )}
                         </>
                       ) : (
-                        <Button
-                          variant="danger"
-                          size="sm"
-                          onClick={() => setConfirmDeleteId(provider.id)}
-                        >
-                          Удалить
-                        </Button>
+                        <span className="mp-muted">только чтение</span>
                       )}
-                    </>
-                  ) : (
-                    <span className="page__subtitle">только чтение</span>
-                  )}
-                </div>
-              </td>
-            </tr>
-          );
-        })}
-      </Table>
+                    </div>
+                  </footer>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
 
       {selectedProvider ? (
         <ProviderModelsCard
@@ -410,65 +519,67 @@ export function ModelProvidersPage() {
         />
       ) : null}
 
-      <Card
-        title="Назначение моделей"
-        description="Цепочка fallback: от одной до пяти моделей, порядок значим."
-      >
-        <div className="mp-stack">
-          {assignmentResource.error ? (
-            <Alert variant="error" title="Не удалось загрузить назначение" role="alert">
-              {assignmentResource.error}
-            </Alert>
-          ) : null}
-
-          <ChainEditor
-            key={`workspace-${(workspaceAssignment?.model_ids ?? []).join(',')}`}
-            idPrefix="chain-workspace"
-            heading="Цепочка workspace"
-            description="Цепочка по умолчанию для всех проектов workspace."
-            options={chainOptions}
-            chain={workspaceAssignment?.model_ids ?? []}
-            effective={workspaceAssignment?.effective_model_ids ?? []}
-            canManage={canManage}
-            saving={savingChain}
-            error={chainError}
-            onSave={handleSaveWorkspaceChain}
-          />
-
-          <div className="mp-section">
-            <div>
-              <h3 className="mp-section__title">Переопределение для проекта</h3>
-              <p className="page__subtitle">
-                Назначение проекта переопределяет назначение workspace, если оно задано.
-              </p>
-            </div>
-            <SelectField
-              id="assignment-project"
-              label="Проект"
-              value={selectedProjectId}
-              onChange={setSelectedProjectId}
-              options={projects.map((project) => ({ value: project.id, label: project.name }))}
-              placeholder="Выберите проект"
-              disabled={projects.length === 0}
-            />
-            {selectedProjectId ? (
-              <ChainEditor
-                key={`project-${selectedProjectId}-${(projectAssignment?.model_ids ?? []).join(',')}`}
-                idPrefix="chain-project"
-                heading="Цепочка проекта"
-                description="Своя цепочка проекта и эффективная цепочка этого проекта."
-                options={chainOptions}
-                chain={projectAssignment?.model_ids ?? []}
-                effective={projectAssignment?.effective_model_ids ?? []}
-                canManage={canManage}
-                saving={savingProjectChain}
-                error={projectChainError}
-                onSave={handleSaveProjectChain}
-              />
+      <section className="bd-section">
+        <SectionHeading title="Назначение моделей" />
+        <Card>
+          <div className="mp-stack">
+            {assignmentResource.error ? (
+              <Alert variant="error" title="Не удалось загрузить назначение" role="alert">
+                {assignmentResource.error}
+              </Alert>
             ) : null}
+
+            <ChainEditor
+              key={`workspace-${(workspaceAssignment?.model_ids ?? []).join(',')}`}
+              idPrefix="chain-workspace"
+              heading="Цепочка workspace"
+              description="Цепочка fallback по умолчанию для всех проектов workspace: от одной до пяти моделей, порядок значим."
+              options={chainOptions}
+              chain={workspaceAssignment?.model_ids ?? []}
+              effective={workspaceAssignment?.effective_model_ids ?? []}
+              canManage={canManage}
+              saving={savingChain}
+              error={chainError}
+              onSave={handleSaveWorkspaceChain}
+            />
+
+            <div className="mp-section mp-section--bordered">
+              <div className="mp-section__head">
+                <h3 className="mp-section__title">Переопределение для проекта</h3>
+                <p className="mp-muted">
+                  Назначение проекта переопределяет назначение workspace, если оно задано.
+                </p>
+              </div>
+              <div className="mp-project-picker">
+                <SelectField
+                  id="assignment-project"
+                  label="Проект"
+                  value={selectedProjectId}
+                  onChange={setSelectedProjectId}
+                  options={projects.map((project) => ({ value: project.id, label: project.name }))}
+                  placeholder="Выберите проект"
+                  disabled={projects.length === 0}
+                />
+              </div>
+              {selectedProjectId ? (
+                <ChainEditor
+                  key={`project-${selectedProjectId}-${(projectAssignment?.model_ids ?? []).join(',')}`}
+                  idPrefix="chain-project"
+                  heading="Цепочка проекта"
+                  description="Своя цепочка проекта и эффективная цепочка этого проекта."
+                  options={chainOptions}
+                  chain={projectAssignment?.model_ids ?? []}
+                  effective={projectAssignment?.effective_model_ids ?? []}
+                  canManage={canManage}
+                  saving={savingProjectChain}
+                  error={projectChainError}
+                  onSave={handleSaveProjectChain}
+                />
+              ) : null}
+            </div>
           </div>
-        </div>
-      </Card>
+        </Card>
+      </section>
     </div>
   );
 }

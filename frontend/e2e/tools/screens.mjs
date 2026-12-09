@@ -104,7 +104,7 @@ for (const project of wantDeep ? projects.slice(0, 80) : []) {
             const artifacts = await api.get(`${BASE_URL}/api/tasks/${task.id}/artifacts`);
             if (artifacts.ok()) {
                 const list = await artifacts.json();
-                const entries = Array.isArray(list) ? list : (list.items ?? []);
+                const entries = Array.isArray(list) ? list : (list.artifacts ?? list.items ?? []);
                 const diff = entries.find((item) => item.kind === 'diff') ?? entries[0];
                 if (diff) artifactShot = `${projectBase}/tasks/${task.id}/artifacts/${diff.id}`;
             }

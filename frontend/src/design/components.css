@@ -324,6 +324,11 @@ select.bd-field__control {
   cursor: pointer;
 }
 
+select.bd-field__control option {
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+}
+
 .bd-field__hint {
   font-size: var(--font-size-xs);
   color: var(--color-text-muted);
@@ -1049,6 +1054,7 @@ textarea.bd-field__control {
 
 .bd-surface-header__text {
   display: flex;
+  flex: 1 1 var(--size-grid-min);
   flex-direction: column;
   gap: var(--space-2);
   min-width: 0;
@@ -1213,6 +1219,7 @@ textarea.bd-field__control {
 .bd-metric {
   display: flex;
   flex-direction: column;
+  justify-content: space-between;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
   border: var(--border-width) solid var(--color-border);

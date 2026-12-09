@@ -1,37 +1,463 @@
 /*
- * Поверхность COO: блоки метрик и список находок.
- * Значения берутся из токенов дизайн-системы (design/tokens.css).
+ * Поверхность COO: полоса окна, KPI-карточки, дизер-бары метрик и список находок.
+ * Все значения — токены дизайн-системы (design/tokens.css).
  */
 
-.coo-metrics {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(var(--surface-min-width), 1fr));
+.coo-page {
   gap: var(--space-4);
-  margin-bottom: var(--space-5);
+  container-type: inline-size;
 }
 
-.coo-metric {
+.coo-page .bd-surface-header__text {
+  flex: 1 1 var(--size-grid-min-wide);
+}
+
+.coo-page .bd-surface-header__actions {
+  flex: 0 0 auto;
+}
+
+/* ---------- Панель окна анализа ---------- */
+
+.coo-window-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.coo-window-bar__control {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.coo-window-bar__label {
+  color: var(--color-text-muted);
+  font-family: var(--font-pixel);
+  font-size: var(--font-size-pixel-sm);
+  letter-spacing: var(--letter-spacing-pixel);
+  line-height: 1;
+  text-transform: uppercase;
+  white-space: nowrap;
+  -webkit-font-smoothing: none;
+}
+
+.coo-window-bar__select {
+  width: auto;
+  min-width: var(--size-label-column);
+  height: var(--control-height-sm);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.coo-window-bar__hint {
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+}
+
+/* ---------- Сводная лента KPI (.bd-metric) ---------- */
+
+.coo-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(var(--size-grid-min), 1fr));
+  gap: var(--space-3);
+}
+
+.coo-kpi {
+  min-width: 0;
+  gap: var(--space-2);
+}
+
+.coo-kpi--waiting {
+  border-color: var(--color-accent);
+  box-shadow: inset var(--border-width-accent) 0 0 var(--color-accent);
+}
+
+.coo-kpi--danger {
+  border-color: var(--color-danger);
+  box-shadow: inset var(--border-width-accent) 0 0 var(--color-danger);
+}
+
+.coo-kpi__label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   min-width: 0;
 }
 
+.coo-kpi__glyph {
+  flex: none;
+  color: var(--color-text-muted);
+}
+
+.coo-kpi--waiting .coo-kpi__glyph {
+  color: var(--color-accent-text);
+}
+
+.coo-kpi--danger .coo-kpi__glyph {
+  color: var(--color-danger);
+}
+
+.coo-kpi__value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- Блоки метрик с дизер-барами ---------- */
+
+.coo-metrics-section {
+  min-width: 0;
+}
+
+.coo-blocks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(var(--size-grid-min-wide), 1fr));
+  gap: var(--space-3);
+}
+
+.coo-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+}
+
+.coo-block__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-bottom: var(--space-2);
+  border-bottom: var(--border-width) dashed var(--color-border);
+}
+
+.coo-block__titles {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.coo-block__title {
+  font-family: var(--font-pixel);
+  font-size: var(--font-size-pixel-sm);
+  font-weight: var(--font-weight-regular);
+  letter-spacing: var(--letter-spacing-pixel);
+  line-height: 1;
+  text-transform: uppercase;
+  -webkit-font-smoothing: none;
+}
+
+.coo-block__dim {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.coo-block__total {
+  flex: none;
+  color: var(--color-text);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+}
+
+.coo-bars {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.coo-bar-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.coo-bar-row__top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.coo-bar-row__name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.coo-bar-row__link {
+  color: var(--color-text);
+}
+
+.coo-bar-row__val {
+  flex: none;
+  color: var(--color-text);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+}
+
+/* Полоса бара: дизер-плотности Bayer 4×4 через mask-image + currentColor. */
+.coo-bar {
+  display: flex;
+  align-items: stretch;
+  height: var(--space-3);
+  padding: var(--border-width);
+  border: var(--border-width) solid var(--color-border-strong);
+  background: var(--color-surface);
+}
+
+.coo-bar__fill,
+.coo-bar__tail {
+  flex: 0 0 auto;
+  min-width: var(--space-0);
+  background-color: currentColor;
+  -webkit-mask-size: var(--dither-tile) var(--dither-tile);
+  mask-size: var(--dither-tile) var(--dither-tile);
+}
+
+.coo-bar__fill {
+  -webkit-mask-image: var(--dither-75);
+  mask-image: var(--dither-75);
+}
+
+.coo-bar__fill--medium {
+  -webkit-mask-image: var(--dither-50);
+  mask-image: var(--dither-50);
+}
+
+.coo-bar__tail {
+  -webkit-mask-image: var(--dither-25);
+  mask-image: var(--dither-25);
+}
+
+.coo-bar__fill--ink,
+.coo-bar__tail--ink,
+.coo-bar__fill--medium,
+.coo-bar__tail--medium {
+  color: var(--color-text);
+}
+
+.coo-bar__fill--waiting,
+.coo-bar__tail--waiting {
+  color: var(--color-accent);
+}
+
+.coo-bar__fill--danger,
+.coo-bar__tail--danger {
+  color: var(--color-danger);
+}
+
+.coo-bar-row__meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-2xs);
+}
+
+.coo-block__legend {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  margin-top: auto;
+  padding-top: var(--space-2);
+  border-top: var(--border-width) dashed var(--color-border);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-2xs);
+}
+
+.coo-block__legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.coo-block__swatch {
+  display: flex;
+  width: var(--space-3);
+  height: var(--space-3);
+  padding: var(--border-width);
+  border: var(--border-width) solid var(--color-border-strong);
+  background: var(--color-surface);
+}
+
+.coo-block__swatch > span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* ---------- Находки и фильтры ---------- */
+
 .coo-findings {
+  min-width: 0;
   margin-bottom: var(--space-5);
 }
 
 .coo-filters {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(var(--surface-min-width), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(var(--size-field-min), 1fr));
   gap: var(--space-3);
-  margin-bottom: var(--space-4);
 }
 
-.coo-finding-kind {
-  margin-right: var(--space-2);
-  font-weight: var(--font-weight-medium);
+.coo-finding-list {
+  display: flex;
+  flex-direction: column;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  overflow: hidden;
 }
 
-.coo-finding-subject {
-  font-size: var(--font-size-xs);
+.coo-finding {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+
+.coo-finding:last-child {
+  border-bottom: none;
+}
+
+.coo-finding--critical {
+  box-shadow: inset var(--border-width-accent) 0 0 var(--color-danger);
+}
+
+.coo-finding--warning {
+  box-shadow: inset var(--border-width-accent) 0 0 var(--color-accent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .coo-finding:hover {
+    background: var(--color-surface);
+  }
+}
+
+.coo-finding__rail {
+  display: grid;
+  place-items: center;
+  width: var(--control-height-xs);
+  height: var(--control-height-xs);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
   color: var(--color-text-muted);
-  overflow-wrap: anywhere;
+}
+
+.coo-finding--critical .coo-finding__rail {
+  border-color: var(--color-danger);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+.coo-finding--warning .coo-finding__rail {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-text);
+}
+
+.coo-finding__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.coo-finding__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.coo-finding__kind {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text);
+}
+
+.coo-finding__evidence {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-2xs);
+}
+
+.coo-finding__subject {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+}
+
+.coo-finding__subject-id {
+  max-width: var(--size-label-column-wide);
+  overflow: hidden;
+  color: var(--color-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.coo-finding__chip {
+  padding: 0 var(--space-1);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.coo-finding__aside {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-2);
+  flex: none;
+}
+
+.coo-finding__time {
+  color: var(--color-text-subtle);
+  font-size: var(--font-size-2xs);
+  white-space: nowrap;
+}
+
+.coo-finding__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+@container (max-width: 42rem) {
+  .coo-finding {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .coo-finding__aside {
+    grid-column: 2;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
 }

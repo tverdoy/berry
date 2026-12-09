@@ -216,7 +216,7 @@
   flex-direction: column;
   gap: var(--space-3);
   width: var(--size-toast);
-  max-width: calc(100vw - var(--space-6));
+  max-width: var(--size-toast-max);
 }
 
 .bd-toast {

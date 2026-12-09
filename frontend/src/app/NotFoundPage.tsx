@@ -1,21 +1,60 @@
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 
-import { Button, Card } from '../design/components';
+import { Button, Glyph } from '../design/components';
+import './not-found.css';
 
-/** Страница неизвестного маршрута. */
+/** Страница неизвестного маршрута в языке Dither/Bitmap. */
 export function NotFoundPage() {
+  const { pathname } = useLocation();
+
   return (
-    <div className="page">
-      <Card title="Страница не найдена" description="Проверьте адрес или вернитесь к списку.">
-        <div className="bd-row">
-          <Link to="/workspaces" className="bd-button bd-button--primary">
-            К workspaces
-          </Link>
-          <Button variant="ghost" onClick={() => window.history.back()}>
-            Назад
-          </Button>
+    <main className="nf-screen bd-dither bd-dither--6">
+      <section className="nf-panel bd-dither-shadow" aria-labelledby="not-found-title">
+        <header className="nf-bar">
+          <span className="nf-bar__brand">
+            <Glyph name="berry" size="sm" />
+            <span>BERRY · КОНСОЛЬ</span>
+          </span>
+          <span className="nf-bar__status">HTTP 404 · NOT_FOUND</span>
+        </header>
+
+        <div className="nf-body">
+          <div className="nf-hero">
+            <div className="nf-glyph-frame bd-pattern bd-pattern--dots" aria-hidden="true">
+              <Glyph name="search" size="hero" />
+            </div>
+
+            <div className="nf-copy">
+              <div className="nf-code" aria-hidden="true">
+                404
+              </div>
+              <h1 id="not-found-title" className="nf-title">
+                Страница не найдена
+              </h1>
+              <p className="nf-description">
+                Такого маршрута в berry нет. Проверьте адрес или вернитесь к списку пространств.
+              </p>
+            </div>
+          </div>
+
+          <div className="nf-path" title={pathname}>
+            <span>PATH</span>
+            <code className="nf-path__value">{pathname}</code>
+          </div>
+
+          <span className="bd-dither-rule" aria-hidden="true" />
+
+          <div className="nf-actions">
+            <Link to="/workspaces" className="bd-button bd-button--primary">
+              <Glyph name="workspace" size="sm" />
+              На главную
+            </Link>
+            <Button variant="secondary" onClick={() => window.history.back()}>
+              Назад
+            </Button>
+          </div>
         </div>
-      </Card>
-    </div>
+      </section>
+    </main>
   );
 }

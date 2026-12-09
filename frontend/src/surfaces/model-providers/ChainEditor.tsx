@@ -86,9 +86,9 @@ export function ChainEditor({
 
   return (
     <div className="mp-section" data-testid={`${idPrefix}-editor`}>
-      <div>
+      <div className="mp-section__head">
         <h3 className="mp-section__title">{heading}</h3>
-        {description ? <p className="page__subtitle">{description}</p> : null}
+        {description ? <p className="mp-muted">{description}</p> : null}
       </div>
 
       {error ? (
@@ -98,7 +98,7 @@ export function ChainEditor({
       ) : null}
 
       {draft.length === 0 ? (
-        <p className="page__subtitle">Цепочка не задана: добавьте от одной до пяти моделей.</p>
+        <p className="mp-muted">Цепочка не задана: добавьте от одной до пяти моделей.</p>
       ) : (
         <ol className="mp-chain" data-testid="chain-list">
           {draft.map((modelId, index) => (
@@ -108,6 +108,7 @@ export function ChainEditor({
                   {index + 1}
                 </span>
                 <span>{labels.get(modelId) ?? modelId}</span>
+                {index === 0 ? <Badge variant="accent">основная</Badge> : null}
               </span>
               {canManage ? (
                 <span className="mp-chain__actions">
@@ -145,12 +146,14 @@ export function ChainEditor({
       )}
 
       {effective.length > 0 ? (
-        <p className="page__subtitle" data-testid="effective-chain">
-          Эффективная цепочка:{' '}
-          {effective.map((modelId) => labels.get(modelId) ?? modelId).join(' → ')}
-        </p>
+        <div className="mp-effective" data-testid="effective-chain">
+          <span>Эффективная цепочка:</span>
+          <span className="mp-effective__value">
+            {effective.map((modelId) => labels.get(modelId) ?? modelId).join(' → ')}
+          </span>
+        </div>
       ) : (
-        <p className="page__subtitle">Эффективная цепочка не задана.</p>
+        <p className="mp-muted">Эффективная цепочка не задана.</p>
       )}
 
       {canManage ? (
@@ -168,11 +171,6 @@ export function ChainEditor({
               }))}
               placeholder="Выберите модель"
               disabled={draft.length >= MAX_CHAIN_LENGTH}
-              hint={
-                draft.length >= MAX_CHAIN_LENGTH
-                  ? `Цепочка не длиннее ${MAX_CHAIN_LENGTH} моделей`
-                  : 'Порядок моделей определяет fallback'
-              }
             />
             <Button
               variant="secondary"
@@ -182,7 +180,7 @@ export function ChainEditor({
               Добавить в цепочку
             </Button>
             <Button
-              variant="primary"
+              variant="secondary"
               loading={saving}
               disabled={draft.length === 0 || draft.length > MAX_CHAIN_LENGTH || !chainChanged}
               onClick={() => void onSave(draft)}
@@ -190,9 +188,13 @@ export function ChainEditor({
               Сохранить цепочку
             </Button>
           </div>
-          {draft.length === 0 ? (
-            <p className="page__subtitle">Цепочка должна содержать хотя бы одну модель.</p>
-          ) : null}
+          <p className="mp-muted">
+            {draft.length >= MAX_CHAIN_LENGTH
+              ? `Цепочка не длиннее ${MAX_CHAIN_LENGTH} моделей.`
+              : draft.length === 0
+                ? 'Цепочка должна содержать хотя бы одну модель.'
+                : 'Порядок моделей определяет fallback.'}
+          </p>
         </>
       ) : (
         <Badge>только чтение</Badge>
