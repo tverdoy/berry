@@ -1,5 +1,7 @@
 import { Link } from 'react-router-dom';
 
+import { Glyph } from '../design/components';
+
 import type { SurfaceKind } from '../api/types';
 import type { SurfaceLinkView } from './office-views';
 
@@ -30,7 +32,10 @@ export function SurfaceLinkCard({ link }: { link: SurfaceLinkView }) {
       data-testid="surface-link"
       data-surface={link.surface ?? undefined}
     >
-      <span className="assistant-surface-link__hint">Ассистент открыл поверхность:</span>
+      <span className="assistant-surface-link__hint">
+        <Glyph name="arrow" size="sm" />
+        Ассистент открыл поверхность:
+      </span>
       <Link
         className="bd-button bd-button--secondary"
         to={link.path}

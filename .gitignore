@@ -44,5 +44,7 @@ frontend/dist/
 .berry-sandbox/
 backend/sandbox_agent/bin/
 
-# Агентское состояние
-.minimax/
+# Агентское состояние и параллельные рабочие деревья
+.minimax/*
+!.minimax/hooks.json
+.worktrees/

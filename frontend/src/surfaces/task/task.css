@@ -1,43 +1,277 @@
 /*
- * Поверхность задачи: карточка, шаги, вопросы, приёмка, артефакты, комментарии.
- * Значения берутся из токенов дизайн-системы (design/tokens.css).
+ * Поверхность задачи: заголовок, сводка-инспектор справа и лента разделов.
+ * Значения — токены дизайн-системы (design/tokens.css).
  */
+
+.task-surface {
+  gap: var(--space-4);
+  container-type: inline-size;
+}
+
+.task-brief {
+  max-width: var(--content-narrow-width);
+  color: var(--color-text);
+  font-size: var(--font-size-md);
+  line-height: var(--line-height-normal);
+  white-space: pre-wrap;
+}
+
+.task-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--size-grid-min-wide);
+  gap: var(--space-5);
+  align-items: start;
+}
+
+@container (max-width: 46rem) {
+  .task-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .task-inspector {
+    position: static;
+    order: -1;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(var(--size-grid-min), 1fr));
+    align-items: start;
+  }
+}
 
 .task-stack {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+/* Разделы задачи: заголовок карточки — пиксельная метка. */
+.task-stack > .bd-card {
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+
+.task-stack > .bd-card > .bd-card__header .bd-card__title {
+  font-family: var(--font-pixel);
+  font-size: var(--font-size-pixel-sm);
+  font-weight: var(--font-weight-regular);
+  letter-spacing: var(--letter-spacing-pixel);
+  line-height: 1;
+  text-transform: uppercase;
+  -webkit-font-smoothing: none;
+}
+
+.task-stack > .bd-card > .bd-card__header .bd-card__description {
+  margin-top: var(--space-2);
+}
+
+.task-attention {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--color-border-strong);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
 }
 
 .task-empty {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   color: var(--color-text-muted);
   font-size: var(--font-size-sm);
 }
 
 .task-readonly {
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) dashed var(--color-border);
   color: var(--color-text-muted);
   font-size: var(--font-size-xs);
 }
 
-/* Шаги и передачи между ролями. */
+.task-payload {
+  max-height: var(--size-scroll-box);
+  margin: var(--space-2) 0 0;
+  padding: var(--space-2);
+  overflow: auto;
+  border: var(--border-width) solid var(--color-border);
+  background: var(--color-surface-sunken);
+  font-size: var(--font-size-2xs);
+  line-height: var(--line-height-snug);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 
-.task-steps {
+/* ---------- Инспектор ---------- */
+
+.task-inspector {
+  position: sticky;
+  top: var(--space-4);
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
 }
 
-.task-step {
+.task-inspector__block {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
+}
+
+.task-inspector__label {
+  color: var(--color-text-muted);
+  font-family: var(--font-pixel);
+  font-size: var(--font-size-pixel-sm);
+  font-weight: var(--font-weight-regular);
+  letter-spacing: var(--letter-spacing-pixel);
+  line-height: 1;
+  text-transform: uppercase;
+  -webkit-font-smoothing: none;
+}
+
+.task-inspector .bd-status-glyph {
+  font-size: var(--font-size-md);
+}
+
+.task-inspector__facts {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  border-top: var(--border-width) solid var(--color-border);
+}
+
+.task-inspector__facts > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: var(--row-height-dense);
+  border-bottom: var(--border-width) dashed var(--color-border);
+}
+
+.task-inspector__facts dt {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.task-inspector__facts dd {
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-inspector__link {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control-height-sm);
+  padding: 0 var(--space-2);
+  border: var(--border-width) solid var(--color-control-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  text-decoration: none;
+}
+
+.task-inspector__link .bd-glyph:last-child {
+  margin-left: auto;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .task-inspector__link:hover {
+    border-color: var(--color-border-strong);
+  }
+}
+
+.task-inspector__hint {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.task-inspector__danger {
+  padding-top: var(--space-3);
+  border-top: var(--border-width) solid var(--color-border);
+}
+
+/* ---------- Шаги: лента на вертикальной рейке ---------- */
+
+.task-steps {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-left: var(--space-6);
+}
+
+.task-steps::before {
+  content: '';
+  position: absolute;
+  top: var(--space-2);
+  bottom: var(--space-2);
+  left: calc(var(--space-2) + var(--size-glyph-sm) / 2);
+  width: var(--border-width);
+  background: var(--color-border);
+}
+
+.task-step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
   border: var(--border-width) solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--color-surface-sunken);
+  background: var(--color-surface-raised);
+}
+
+.task-step__node {
+  position: absolute;
+  top: var(--space-3);
+  left: calc(var(--space-6) * -1 + var(--space-2) - var(--space-0));
+  display: grid;
+  place-items: center;
+  width: calc(var(--size-glyph-sm) + var(--space-1));
+  height: calc(var(--size-glyph-sm) + var(--space-1));
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+}
+
+.task-step--waiting {
+  border-color: var(--color-accent);
+}
+
+.task-step--waiting .task-step__node {
+  color: var(--color-accent);
+}
+
+.task-step--danger .task-step__node {
+  color: var(--color-danger);
+}
+
+.task-step--success .task-step__node {
+  color: var(--color-success);
+}
+
+.task-step--muted .task-step__node {
+  color: var(--color-text-muted);
 }
 
 .task-step__handoff {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   color: var(--color-text-muted);
   font-size: var(--font-size-xs);
 }
@@ -51,409 +285,249 @@
 
 .task-step__seq {
   color: var(--color-text-muted);
+  font-size: var(--font-size-2xs);
 }
 
 .task-step__role {
-  font-weight: var(--font-weight-medium);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
 }
 
-.task-step__facts {
+.task-step__facts,
+.task-plan__facts,
+.task-run__facts,
+.task-run__attempt-facts {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(var(--size-card-grid-min), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--size-card-grid-min), 1fr));
   gap: var(--space-2) var(--space-4);
   margin: 0;
 }
 
-.task-step__facts dt {
+.task-step__facts dt,
+.task-plan__facts dt,
+.task-run__facts dt,
+.task-run__attempt-facts dt {
   color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-2xs);
 }
 
-.task-step__facts dd {
+.task-step__facts dd,
+.task-plan__facts dd,
+.task-run__facts dd,
+.task-run__attempt-facts dd {
   margin: 0;
-  font-size: var(--font-size-sm);
-}
-
-.task-step__payload summary {
-  cursor: pointer;
-  color: var(--color-text-muted);
   font-size: var(--font-size-xs);
-}
-
-.task-payload {
-  max-height: var(--size-scroll-box);
-  overflow: auto;
-  padding: var(--space-2) var(--space-3);
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
-  font-size: var(--font-size-xs);
-  white-space: pre-wrap;
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 
-/* Вопросы ролей человеку. */
-
-.task-questions {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
+.task-step__payload summary {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  cursor: pointer;
 }
 
-.task-question {
+/* ---------- Списки разделов: вопросы, приёмки, версии, артефакты, комментарии ---------- */
+
+.task-questions,
+.task-acceptances,
+.task-plan-versions,
+.task-artifacts,
+.task-comments,
+.task-run__attempt-list,
+.task-plan__version-list,
+.task-plan__nodes,
+.task-plan__edges {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
+}
+
+.task-question,
+.task-acceptance,
+.task-plan-version,
+.task-artifact,
+.task-comment,
+.task-run__attempt,
+.task-plan__node,
+.task-plan__version-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-3);
   border: var(--border-width) solid var(--color-border);
   border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
 }
 
 .task-question__head,
 .task-acceptance__head,
+.task-plan-version__head,
 .task-artifact__head,
-.task-comment__head {
+.task-comment__head,
+.task-run__attempt-head,
+.task-plan__node-head,
+.task-plan__head,
+.task-run__head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: var(--space-2);
   flex-wrap: wrap;
 }
 
+.task-question__text,
+.task-acceptance__summary,
+.task-plan-version__summary,
+.task-comment__text {
+  font-size: var(--font-size-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.task-question__context,
+.task-question__deadline,
+.task-question__date,
+.task-question__answer,
+.task-acceptance__deadline,
+.task-acceptance__decided,
+.task-acceptance__date,
+.task-plan-version__deadline,
+.task-plan-version__decided,
+.task-plan-version__date,
+.task-artifact__date,
+.task-comment__date,
+.task-plan__date {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
 .task-question__date,
 .task-acceptance__date,
+.task-plan-version__date,
 .task-artifact__date,
-.task-comment__date {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
+.task-comment__date,
+.task-plan__date {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
 }
 
-.task-question__text {
-  font-weight: var(--font-weight-medium);
-}
-
-.task-question__context {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-sm);
-}
-
-.task-question__answer {
-  padding: var(--space-2) var(--space-3);
-  border-left: var(--border-width-accent) solid var(--color-success);
-  background: var(--color-success-soft);
-  border-radius: var(--radius-sm);
-  font-size: var(--font-size-sm);
-}
-
-.task-question__deadline,
-.task-acceptance__deadline {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
+/* Ожидающие решения: сигнальная граница. */
+.task-question:has(form),
+.task-acceptance:has(.task-acceptance__actions),
+.task-plan-version:has(.task-plan-version__actions) {
+  border-color: var(--color-accent);
+  box-shadow: inset 0 var(--border-width-accent) 0 var(--color-accent);
 }
 
 .task-question__form,
 .task-acceptance__actions,
+.task-plan-version__actions,
+.task-run__actions,
 .task-comment-form {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
 }
 
-/* Приёмка задачи. */
-
-.task-acceptances {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
-.task-acceptance {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-md);
-}
-
-.task-acceptance__summary {
-  font-size: var(--font-size-sm);
-}
-
-.task-acceptance__decided {
-  font-size: var(--font-size-sm);
-}
-
-/* Артефакты задачи. */
-
-.task-artifacts {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
-.task-artifact {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-md);
+.task-comment__author {
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
 }
 
 .task-artifact__title {
+  font-size: var(--font-size-sm);
   font-weight: var(--font-weight-medium);
 }
 
 .task-artifact__url {
-  font-size: var(--font-size-sm);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
   overflow-wrap: anywhere;
 }
 
 .task-artifact__content {
-  max-height: var(--size-scroll-box-tall);
+  max-height: var(--size-scroll-box);
   overflow: auto;
-  padding: var(--space-2) var(--space-3);
+  margin: 0;
+  padding: var(--space-2);
   border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-sm);
   background: var(--color-surface-sunken);
-  font-size: var(--font-size-xs);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
-/* Комментарии задачи. */
+/* ---------- План и прогон ---------- */
 
-.task-comments {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
-.task-comment {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  padding: var(--space-3) var(--space-4);
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-md);
-}
-
-.task-comment__author {
-  font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-medium);
-}
-
-.task-comment__text {
-  font-size: var(--font-size-sm);
-  overflow-wrap: anywhere;
-}
-
-/* План задачи: активная версия, ноды, рёбра, лимиты и история версий. */
-
-.task-plan {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-
-.task-plan__active {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
-.task-plan__head,
-.task-plan__node-head,
-.task-plan__edge,
-.task-plan__version-item,
-.task-run__head,
-.task-run__attempt-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex-wrap: wrap;
-}
-
+.task-plan,
+.task-run,
+.task-run__attempts,
+.task-plan__history,
+.task-plan__active,
 .task-plan__version {
-  font-weight: var(--font-weight-medium);
-}
-
-.task-plan__date {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-}
-
-.task-plan__facts {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(var(--size-card-grid-min), 1fr));
-  gap: var(--space-2) var(--space-4);
-  margin: 0;
-}
-
-.task-plan__facts dt,
-.task-run__facts dt,
-.task-run__attempt-facts dt {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-}
-
-.task-plan__facts dd,
-.task-run__facts dd,
-.task-run__attempt-facts dd {
-  margin: 0;
-  font-size: var(--font-size-sm);
-}
-
-.task-plan__nodes,
-.task-plan__edges,
-.task-plan__version-list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.task-plan__node,
-.task-plan__edge,
-.task-plan__version-item {
-  padding: var(--space-2) var(--space-3);
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-sunken);
-  font-size: var(--font-size-sm);
-}
-
-.task-plan__edge {
-  flex-wrap: wrap;
-}
-
-.task-plan__node-title {
-  font-weight: var(--font-weight-medium);
-}
-
-.task-plan__node-role {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
+  gap: var(--space-3);
 }
 
 .task-plan__history-title,
 .task-run__attempts-title {
-  margin: 0;
+  color: var(--color-text-muted);
+  font-family: var(--font-pixel);
+  font-size: var(--font-size-pixel-sm);
+  font-weight: var(--font-weight-regular);
+  letter-spacing: var(--letter-spacing-pixel);
+  text-transform: uppercase;
+  -webkit-font-smoothing: none;
+}
+
+.task-plan__node-title {
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-semibold);
 }
 
-/* Прогон: статус, счётчики, расход, действия и попытки нод. */
-
-.task-run {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
+.task-plan__node-key {
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
 }
 
-.task-run__facts,
-.task-run__attempt-facts {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(var(--size-card-grid-min), 1fr));
-  gap: var(--space-2) var(--space-4);
-  margin: 0;
+.task-plan__node-role {
+  font-size: var(--font-size-xs);
 }
 
-.task-run__actions {
+.task-plan__edge {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border: var(--border-width) dashed var(--color-border);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+}
+
+.task-plan__edge-arrow {
+  color: var(--color-text-muted);
+}
+
+.task-run__node {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
 }
 
 .task-run__budget {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  margin: 0;
   padding: var(--space-3);
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-md);
+  border: var(--border-width) dashed var(--color-control-border);
 }
 
 .task-run__budget-fields {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(var(--size-card-grid-min), 1fr));
-  gap: var(--space-2) var(--space-3);
-}
-
-.task-run__attempts {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.task-run__attempt-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.task-run__attempt {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-md);
-}
-
-/* Подтверждение версии плана на поверхности задачи. */
-
-.task-plan-versions {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.task-plan-version {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-md);
-}
-
-.task-plan-version__head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex-wrap: wrap;
-}
-
-.task-plan-version__date {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-}
-
-.task-plan-version__summary {
-  font-size: var(--font-size-sm);
-}
-
-.task-plan-version__deadline {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-}
-
-.task-plan-version__decided {
-  font-size: var(--font-size-sm);
-}
-
-.task-plan-version__actions {
-  display: flex;
-  flex-direction: column;
+  grid-template-columns: repeat(auto-fill, minmax(var(--size-field-min), 1fr));
   gap: var(--space-2);
 }

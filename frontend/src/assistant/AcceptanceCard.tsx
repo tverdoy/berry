@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { APPROVAL_STATUS_LABELS } from '../api/types';
 import type { ApprovalStatus } from '../api/types';
 import { formatDateTime } from '../app/format';
-import { Alert, Badge, Button } from '../design/components';
+import { Alert, Badge, Button, Glyph } from '../design/components';
 import type { BadgeVariant } from '../design/components';
 import type { AcceptanceView } from './office-views';
 
@@ -55,7 +55,10 @@ export function AcceptanceCard({
       data-status={acceptance.status}
     >
       <header className="assistant-acceptance__header">
-        <span className="assistant-acceptance__title">Приёмка задачи</span>
+        <span className="assistant-acceptance__title">
+          <Glyph name="check" size="sm" />
+          Приёмка задачи
+        </span>
         <Badge variant={STATUS_VARIANTS[acceptance.status]}>
           {APPROVAL_STATUS_LABELS[acceptance.status]}
         </Badge>

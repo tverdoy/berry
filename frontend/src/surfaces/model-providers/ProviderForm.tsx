@@ -89,14 +89,18 @@ export function ProviderForm({ workspaceId, provider, onSaved, onCancel }: Provi
   };
 
   return (
-    <Card
-      title={isEdit ? `Изменение провайдера: ${provider.name}` : 'Новый провайдер'}
-      description={
-        isEdit
-          ? 'Ключ показан только маской. Оставьте поле ключа пустым, чтобы не менять его.'
-          : 'Ключ сохраняется в зашифрованном виде и обратно не читается.'
-      }
-    >
+    <Card className="mp-form-card">
+      <div className="mp-form-header">
+        <h2 className="mp-form-title">
+          {isEdit ? `Изменение провайдера · ${provider.name}` : 'Новый провайдер'}
+        </h2>
+        <p className="mp-form-desc">
+          {isEdit
+            ? 'Ключ показан только маской. Оставьте поле ключа пустым, чтобы не менять его.'
+            : 'Ключ сохраняется в зашифрованном виде и обратно не читается.'}
+        </p>
+      </div>
+
       <form
         ref={formRef}
         className="mp-stack"
@@ -111,7 +115,7 @@ export function ProviderForm({ workspaceId, provider, onSaved, onCancel }: Provi
           </Alert>
         ) : null}
 
-        <div className="mp-grid">
+        <div className="mp-grid mp-grid--wide">
           <TextField
             id="provider-name"
             label="Название"
@@ -153,12 +157,16 @@ export function ProviderForm({ workspaceId, provider, onSaved, onCancel }: Provi
           />
         </div>
 
-        <CheckboxField
-          id="provider-enabled"
-          label="Провайдер включён"
-          checked={enabled}
-          onChange={setEnabled}
-        />
+        <div className="mp-cap-grid">
+          <div className="mp-cap-item">
+            <CheckboxField
+              id="provider-enabled"
+              label="Провайдер включён"
+              checked={enabled}
+              onChange={setEnabled}
+            />
+          </div>
+        </div>
 
         <div className="bd-row">
           <Button type="submit" variant="primary" loading={submitting}>

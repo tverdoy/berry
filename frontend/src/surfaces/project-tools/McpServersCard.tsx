@@ -2,7 +2,18 @@ import { useState } from 'react';
 
 import { errorMessage } from '../../api/client';
 import type { McpCheckResult, McpServer } from '../../api/types';
-import { Alert, Badge, Button, Card, Table } from '../../design/components';
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  Dialog,
+  EmptyState,
+  Glyph,
+  StatusGlyph,
+  Table,
+  Truncate,
+} from '../../design/components';
 import { McpServerForm } from './McpServerForm';
 import { checkMcpServer, deleteMcpServer, updateMcpServer } from './api';
 
@@ -13,6 +24,8 @@ export interface McpServersCardProps {
   servers: McpServer[];
   /** Создание, изменение, удаление и проверка доступны owner и admin (D13). */
   canManage: boolean;
+  /** Вариант кнопки «Добавить сервер»: secondary, когда рядом есть другое главное действие. */
+  actionVariant?: 'primary' | 'secondary';
   onChanged: () => Promise<void>;
 }
 
@@ -27,13 +40,14 @@ export function McpServersCard({
   projectId,
   servers,
   canManage,
+  actionVariant = 'secondary',
   onChanged,
 }: McpServersCardProps) {
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<McpServer | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [checkingId, setCheckingId] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<McpServer | null>(null);
   const [checks, setChecks] = useState<Record<string, McpCheckResult>>({});
   const [error, setError] = useState<string | null>(null);
 
@@ -68,7 +82,7 @@ export function McpServersCard({
     setError(null);
     try {
       await deleteMcpServer(workspaceId, projectId, server.id);
-      setConfirmDeleteId(null);
+      setConfirmDelete(null);
       await onChanged();
     } catch (cause) {
       setError(errorMessage(cause));
@@ -82,23 +96,33 @@ export function McpServersCard({
     setEditing(null);
   };
 
+  const showingForm = canManage && (formOpen || editing !== null);
+
   return (
     <Card
       title="MCP-серверы"
       description="Серверы проекта: тулзы предлагаются модели с префиксом mcp__<сервер>__<тулз>."
       actions={
-        canManage ? (
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => {
-              setEditing(null);
-              setFormOpen(true);
-            }}
-          >
-            Добавить сервер
-          </Button>
-        ) : null
+        <div className="pt-card-summary">
+          {servers.length > 0 ? (
+            <Badge>
+              серверов: <span className="bd-num">{servers.length}</span>
+            </Badge>
+          ) : null}
+          {canManage && !showingForm ? (
+            <Button
+              variant={actionVariant}
+              size="sm"
+              onClick={() => {
+                setEditing(null);
+                setFormOpen(true);
+              }}
+            >
+              <Glyph name="plus" size="sm" />
+              Добавить сервер
+            </Button>
+          ) : null}
+        </div>
       }
     >
       {error ? (
@@ -107,7 +131,7 @@ export function McpServersCard({
         </Alert>
       ) : null}
 
-      {canManage && (formOpen || editing !== null) ? (
+      {showingForm ? (
         <McpServerForm
           key={editing?.id ?? 'new-mcp-server'}
           workspaceId={workspaceId}
@@ -121,138 +145,182 @@ export function McpServersCard({
         />
       ) : null}
 
-      <Table
-        headers={[
-          'Название',
-          'Транспорт',
-          'Адрес или команда',
-          'Секреты',
-          'Статус',
-          'Проверка',
-          'Действия',
-        ]}
-        empty="MCP-серверов пока нет"
-      >
-        {servers.map((server) => {
-          const check = checks[server.id];
-          return (
-            <tr key={server.id} data-testid="mcp-server-row" data-server-name={server.name}>
-              <td>
-                <span className="pt-name">{server.name}</span>
-              </td>
-              <td>
-                <Badge>{server.transport}</Badge>
-              </td>
-              <td className="bd-mono pt-break">
-                {server.transport === 'http'
-                  ? (server.url ?? '—')
-                  : [server.command ?? '', ...server.args].filter(Boolean).join(' ')}
-              </td>
-              <td className="pt-secrets">
-                {[
-                  ...server.header_names.map((name) => 'заголовок ' + name),
-                  ...server.env_names.map((name) => 'переменная ' + name),
-                ].join(', ') || '—'}
-              </td>
-              <td>
-                <Badge variant={server.enabled ? 'success' : 'neutral'}>
-                  {server.enabled ? 'включён' : 'выключен'}
-                </Badge>
-                {server.requires_approval ? (
-                  <Badge variant="warning">с подтверждением</Badge>
-                ) : null}
-              </td>
-              <td>
-                {check ? (
-                  <div className="pt-check" data-testid="mcp-check">
-                    {check.ok ? (
-                      <Badge variant="success">подключение работает</Badge>
-                    ) : (
-                      <>
-                        <Badge variant="danger">ошибка подключения</Badge>
-                        <span className="bd-mono">
-                          {check.error_code ?? 'неизвестная ошибка'}
-                          {check.message ? ' — ' + check.message : ''}
+      {servers.length === 0 ? (
+        showingForm ? null : (
+          <EmptyState
+            compact
+            glyph="terminal"
+            title="MCP-серверов пока нет"
+            description="Подключите HTTP или stdio MCP-сервер, чтобы расширить набор тулзов проекта."
+          />
+        )
+      ) : (
+        <Table
+          headers={[
+            'Название',
+            'Транспорт',
+            'Адрес или команда',
+            'Секреты',
+            'Статус',
+            'Проверка',
+            'Действия',
+          ]}
+        >
+          {servers.map((server) => {
+            const check = checks[server.id];
+            const endpoint =
+              server.transport === 'http'
+                ? (server.url ?? '—')
+                : [server.command ?? '', ...server.args].filter(Boolean).join(' ') || '—';
+            const secretLabels = [
+              ...server.header_names.map((name) => 'заголовок ' + name),
+              ...server.env_names.map((name) => 'переменная ' + name),
+            ];
+
+            return (
+              <tr key={server.id} data-testid="mcp-server-row" data-server-name={server.name}>
+                <td className="pt-tool-col">
+                  <span className="pt-name">{server.name}</span>
+                </td>
+                <td>
+                  <Badge variant="accent" className="bd-mono">
+                    {server.transport}
+                  </Badge>
+                </td>
+                <td className="pt-endpoint-col">
+                  <Truncate className="bd-mono pt-endpoint">{endpoint}</Truncate>
+                </td>
+                <td className="pt-secrets">
+                  {secretLabels.length > 0 ? (
+                    <span className="pt-secret-tags">
+                      {secretLabels.map((item) => (
+                        <span key={item} className="pt-secret-tag bd-mono">
+                          <Glyph name="lock" size="sm" />
+                          <span>{item}</span>
                         </span>
-                      </>
-                    )}
-                    {check.tools.length > 0 ? (
-                      <span className="pt-facts">
-                        Тулзы: {check.tools.map((tool) => tool.name).join(', ')}
-                      </span>
+                      ))}
+                    </span>
+                  ) : (
+                    '—'
+                  )}
+                </td>
+                <td>
+                  <div className="pt-status-stack">
+                    <StatusGlyph
+                      status={server.enabled ? 'active' : 'stopped'}
+                      label={server.enabled ? 'включён' : 'выключен'}
+                    />
+                    {server.requires_approval ? (
+                      <Badge variant="warning">с подтверждением</Badge>
                     ) : null}
                   </div>
-                ) : (
-                  <span className="page__subtitle">не проверялся</span>
-                )}
-              </td>
-              <td>
-                <div className="bd-table__actions">
-                  {canManage ? (
-                    <>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        loading={checkingId === server.id}
-                        onClick={() => void handleCheck(server)}
-                      >
-                        Проверить подключение
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => {
-                          setEditing(server);
-                          setFormOpen(false);
-                        }}
-                      >
-                        Изменить
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        loading={busyId === server.id}
-                        onClick={() => void handleToggle(server)}
-                      >
-                        {server.enabled ? 'Выключить' : 'Включить'}
-                      </Button>
-                      {confirmDeleteId === server.id ? (
-                        <>
-                          <Button
-                            variant="danger"
-                            size="sm"
-                            loading={busyId === server.id}
-                            onClick={() => void handleDelete(server)}
-                          >
-                            Точно удалить
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => setConfirmDeleteId(null)}
-                          >
-                            Отмена
-                          </Button>
-                        </>
+                </td>
+                <td>
+                  {check ? (
+                    <div className="pt-check" data-testid="mcp-check">
+                      {check.ok ? (
+                        <StatusGlyph status="done" label="подключение работает" />
                       ) : (
+                        <>
+                          <StatusGlyph status="error" label="ошибка подключения" />
+                          <span className="bd-mono pt-check__error">
+                            {check.error_code ?? 'неизвестная ошибка'}
+                            {check.message ? ' — ' + check.message : ''}
+                          </span>
+                        </>
+                      )}
+                      {check.tools.length > 0 ? (
+                        <span className="pt-check__tools">
+                          {check.tools.map((tool) => (
+                            <Badge key={tool.name} className="bd-mono">
+                              {tool.name}
+                            </Badge>
+                          ))}
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <StatusGlyph status="idle" label="не проверялся" />
+                  )}
+                </td>
+                <td>
+                  <div className="bd-table__actions">
+                    {canManage ? (
+                      <>
                         <Button
-                          variant="danger"
+                          variant="secondary"
                           size="sm"
-                          onClick={() => setConfirmDeleteId(server.id)}
+                          loading={checkingId === server.id}
+                          onClick={() => void handleCheck(server)}
                         >
+                          Проверить подключение
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            setEditing(server);
+                            setFormOpen(false);
+                          }}
+                        >
+                          Изменить
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          loading={busyId === server.id}
+                          onClick={() => void handleToggle(server)}
+                        >
+                          {server.enabled ? 'Выключить' : 'Включить'}
+                        </Button>
+                        <Button variant="danger" size="sm" onClick={() => setConfirmDelete(server)}>
                           Удалить
                         </Button>
-                      )}
-                    </>
-                  ) : (
-                    <span className="page__subtitle">только чтение</span>
-                  )}
-                </div>
-              </td>
-            </tr>
-          );
-        })}
-      </Table>
+                      </>
+                    ) : (
+                      <Badge glyph="lock">только чтение</Badge>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
+        </Table>
+      )}
+
+      <Dialog
+        open={confirmDelete !== null}
+        onClose={() => setConfirmDelete(null)}
+        title="Удалить MCP-сервер?"
+        description={
+          confirmDelete ? (
+            <>
+              Сервер <code className="bd-mono">{confirmDelete.name}</code> и его секреты будут
+              удалены из проекта. Тулзы сервера станут недоступны ролям.
+            </>
+          ) : undefined
+        }
+        testId="mcp-delete-dialog"
+        footer={
+          <>
+            <Button variant="ghost" size="sm" onClick={() => setConfirmDelete(null)}>
+              Отмена
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              loading={confirmDelete !== null && busyId === confirmDelete.id}
+              onClick={() => {
+                if (confirmDelete) {
+                  void handleDelete(confirmDelete);
+                }
+              }}
+            >
+              Удалить
+            </Button>
+          </>
+        }
+      />
     </Card>
   );
 }

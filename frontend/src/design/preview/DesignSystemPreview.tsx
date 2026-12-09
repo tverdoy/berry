@@ -1,32 +1,170 @@
 import { useState } from 'react';
 
+import { THEME_LABELS, useTheme } from '../../app/theme/theme-context';
+import type { ThemeMode } from '../../app/theme/theme-context';
 import {
   Alert,
   Badge,
   Button,
   Card,
+  CheckboxField,
+  Dialog,
   EmptyState,
+  ErrorState,
+  Glyph,
+  Kbd,
   List,
+  PanelErrorBoundary,
+  PixelProgress,
+  Popover,
   SectionHeading,
+  SelectField,
+  Skeleton,
+  StatusGlyph,
   StatusLabel,
+  SurfaceHeader,
   Table,
   Tabs,
   TextField,
+  useToast,
 } from '../components';
+import { GLYPHS } from '../glyphs';
+import type { GlyphName } from '../glyphs';
+
+const GLYPH_NAMES = Object.keys(GLYPHS) as GlyphName[];
+
+function BrokenPanel({ broken }: { broken: boolean }) {
+  if (broken) {
+    throw new Error('Симуляция сбоя панели');
+  }
+  return <p className="bd-muted">Панель работает штатно.</p>;
+}
 
 /**
- * Превью дизайн-системы: страница для проверки доступности и токенов.
- *
- * Служит целью e2e-сценария design-system.spec.ts: контраст, фокус,
- * обход с клавиатуры, смысл состояния и prefers-reduced-motion.
+ * Превью дизайн-системы: витрина языка Dither/Bitmap и цель e2e-проверок
+ * `design-system.spec.ts` (токены, шрифты, дизер, глифы, контраст, фокус,
+ * оверлеи, граница ошибок и `prefers-reduced-motion`).
  */
 export function DesignSystemPreview() {
   const [title, setTitle] = useState('');
+  const [modeValue, setModeValue] = useState('allowed');
+  const [checked, setChecked] = useState(true);
   const [tab, setTab] = useState('plan');
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [broken, setBroken] = useState(false);
+  const { mode, setMode } = useTheme();
+  const toast = useToast();
 
   return (
     <main className="bd-preview" data-testid="design-system-preview">
-      <h1>Дизайн-система berry</h1>
+      <SurfaceHeader
+        eyebrow={
+          <>
+            <Glyph name="berry" size="sm" />
+            <span>Dither / Bitmap</span>
+            <span className="bd-surface-header__context">витрина дизайн-языка</span>
+          </>
+        }
+        title="Дизайн-система berry"
+        meta={
+          <>
+            <span>Geist · Geist Mono · Berry Pixel</span>
+            <span>Bayer 4×4</span>
+            <span>8×8 битмап-глифы</span>
+          </>
+        }
+        actions={
+          <div className="bd-row bd-row--tight" role="group" aria-label="Тема превью">
+            {(['light', 'dark', 'system'] as ThemeMode[]).map((item) => (
+              <Button
+                key={item}
+                variant={mode === item ? 'primary' : 'secondary'}
+                size="sm"
+                onClick={() => setMode(item)}
+              >
+                {THEME_LABELS[item]}
+              </Button>
+            ))}
+          </div>
+        }
+      />
+
+      <SectionHeading title="Типографика" />
+      <Card>
+        <p className="bd-preview__pixel-specimen bd-pixel" data-testid="pixel-font-specimen">
+          BERRY · ДОСКА 0123
+        </p>
+        <p>
+          Основной интерфейс — Geist (база 13px): лаконичная плотность для работы с агентами,
+          очередями и логами.
+        </p>
+        <p className="bd-mono bd-num">
+          Geist Mono · task-26c4 · 12 480 ток. · 0,42 $ · 09.12.2026 18:06:35
+        </p>
+      </Card>
+
+      <SectionHeading title="Палитра" />
+      <ul className="bd-preview__swatches" aria-label="Цвета палитры">
+        <li className="bd-preview__swatch">
+          <span className="bd-preview__chip bd-preview__chip--bg" />
+          <span className="bd-mono">bg</span>
+        </li>
+        <li className="bd-preview__swatch">
+          <span className="bd-preview__chip bd-preview__chip--surface" />
+          <span className="bd-mono">surface</span>
+        </li>
+        <li className="bd-preview__swatch">
+          <span className="bd-preview__chip bd-preview__chip--raised" />
+          <span className="bd-mono">raised</span>
+        </li>
+        <li className="bd-preview__swatch">
+          <span className="bd-preview__chip bd-preview__chip--ink" />
+          <span className="bd-mono">ink</span>
+        </li>
+        <li className="bd-preview__swatch">
+          <span className="bd-preview__chip bd-preview__chip--accent" />
+          <span className="bd-mono">signal</span>
+        </li>
+        <li className="bd-preview__swatch">
+          <span className="bd-preview__chip bd-preview__chip--danger" />
+          <span className="bd-mono">danger</span>
+        </li>
+        <li className="bd-preview__swatch">
+          <span className="bd-preview__chip bd-preview__chip--ok" />
+          <span className="bd-mono">ok</span>
+        </li>
+      </ul>
+
+      <SectionHeading title="Дизер-примитивы" />
+      <div className="bd-preview__dither-grid" data-testid="dither-primitives">
+        <div className="bd-preview__tile bd-dither bd-dither--6">
+          <span className="bd-preview__tile-label">6%</span>
+        </div>
+        <div className="bd-preview__tile bd-dither">
+          <span className="bd-preview__tile-label">12%</span>
+        </div>
+        <div className="bd-preview__tile bd-dither bd-dither--25">
+          <span className="bd-preview__tile-label">25%</span>
+        </div>
+        <div className="bd-preview__tile bd-dither bd-dither--50">
+          <span className="bd-preview__tile-label">50%</span>
+        </div>
+        <div className="bd-preview__tile bd-preview__tile--raised bd-dither-shadow">
+          <span className="bd-preview__tile-label">Дизерная тень</span>
+        </div>
+      </div>
+      <span className="bd-dither-rule" aria-hidden="true" />
+      <Skeleton variant="lines" count={2} label="Пример скелетона" testId="preview-skeleton" />
+
+      <SectionHeading title="Битмап-глифы" count={GLYPH_NAMES.length} />
+      <ul className="bd-preview__glyphs" data-testid="glyph-gallery">
+        {GLYPH_NAMES.map((name) => (
+          <li key={name} className="bd-preview__glyph-item">
+            <Glyph name={name} size="md" />
+            <span className="bd-mono">{name}</span>
+          </li>
+        ))}
+      </ul>
 
       <SectionHeading title="Кнопки" />
       <div className="bd-preview__row">
@@ -37,28 +175,62 @@ export function DesignSystemPreview() {
         <Button variant="secondary" loading>
           Загрузка
         </Button>
+        <Kbd keys={['⌘', 'K']} />
       </div>
 
       <SectionHeading title="Метки статусов" />
       <div className="bd-preview__row" data-testid="status-labels">
         <StatusLabel tone="neutral" label="Черновик" />
-        <StatusLabel tone="accent" label="В работе" />
+        <StatusLabel tone="accent" label="В очереди" />
         <StatusLabel tone="running" label="Запущено" />
         <StatusLabel tone="success" label="Готово" />
         <StatusLabel tone="warning" label="Ждёт ответа" />
         <StatusLabel tone="danger" label="Отказ" />
         <Badge variant="accent">роль</Badge>
       </div>
+      <div className="bd-preview__row" data-testid="status-glyphs">
+        <StatusGlyph status="new" label="Новая" />
+        <StatusGlyph status="queued" label="В очереди" />
+        <StatusGlyph status="running" label="В работе" />
+        <StatusGlyph status="waiting_human" label="Ждёт человека" />
+        <StatusGlyph status="blocked" label="Заблокирована" />
+        <StatusGlyph status="failed" label="Ошибка" />
+        <StatusGlyph status="done" label="Готова" />
+        <StatusGlyph status="cancelled" label="Отменена" />
+      </div>
+      <PixelProgress
+        cells={['done', 'done', 'active', 'waiting', 'failed', 'pending']}
+        label="Прогресс шагов"
+      />
 
-      <SectionHeading title="Поле" />
+      <SectionHeading title="Поля" />
       <Card title="Задача">
-        <TextField
-          id="preview-title"
-          label="Название"
-          value={title}
-          onChange={setTitle}
-          hint="Подсказка под полем"
-        />
+        <div className="bd-stack">
+          <TextField
+            id="preview-title"
+            label="Название"
+            value={title}
+            onChange={setTitle}
+            hint="Подсказка под полем"
+          />
+          <SelectField
+            id="preview-mode"
+            label="Режим тулза"
+            value={modeValue}
+            onChange={setModeValue}
+            options={[
+              { value: 'allowed', label: 'Разрешён' },
+              { value: 'approval_required', label: 'Требует подтверждения' },
+              { value: 'disabled', label: 'Отключён' },
+            ]}
+          />
+          <CheckboxField
+            id="preview-check"
+            label="Запрашивать подтверждение на запись"
+            checked={checked}
+            onChange={setChecked}
+          />
+        </div>
       </Card>
 
       <SectionHeading title="Вкладки" />
@@ -77,8 +249,8 @@ export function DesignSystemPreview() {
       <List
         label="Шаги задачи"
         items={[
-          { id: 'step-1', title: 'Собрать требования', description: 'Аналитик' },
-          { id: 'step-2', title: 'Внести изменения', description: 'Разработчик' },
+          { id: 'step-1', title: 'Собрать требования', description: 'Аналитик', meta: '2,4 с' },
+          { id: 'step-2', title: 'Внести изменения', description: 'Разработчик', meta: '14,1 с' },
         ]}
       />
 
@@ -100,17 +272,89 @@ export function DesignSystemPreview() {
         </tr>
       </Table>
 
+      <SectionHeading title="Оверлеи и граница ошибок" />
+      <div className="bd-preview__row">
+        <Button
+          variant="secondary"
+          data-testid="preview-dialog-open"
+          onClick={() => setDialogOpen(true)}
+        >
+          Открыть диалог
+        </Button>
+        <Popover
+          label="Меню действий"
+          trigger="Поповер"
+          triggerClassName="bd-button bd-button--secondary"
+        >
+          {(close) => (
+            <div className="bd-menu" role="menu">
+              <button type="button" className="bd-menu__item" role="menuitem" onClick={close}>
+                Пункт меню
+              </button>
+            </div>
+          )}
+        </Popover>
+        <Button
+          variant="secondary"
+          data-testid="preview-toast-trigger"
+          onClick={() => toast.show({ title: 'Настройки сохранены', tone: 'success' })}
+        >
+          Показать тост
+        </Button>
+        <Button
+          variant="danger"
+          data-testid="preview-crash-trigger"
+          onClick={() => setBroken(true)}
+        >
+          Сломать панель
+        </Button>
+      </div>
+      <PanelErrorBoundary
+        label="Тестовая панель"
+        resetKey={broken ? 'broken' : 'ok'}
+        onRetry={() => setBroken(false)}
+      >
+        <BrokenPanel broken={broken} />
+      </PanelErrorBoundary>
+      <Dialog
+        open={dialogOpen}
+        onClose={() => setDialogOpen(false)}
+        title="Подтверждение действия"
+        description="Диалог удерживает фокус и закрывается клавишей Escape."
+        testId="preview-dialog"
+        footer={
+          <Button variant="primary" size="sm" onClick={() => setDialogOpen(false)}>
+            Понятно
+          </Button>
+        }
+      />
+
       <SectionHeading title="Пустое состояние" />
       <EmptyState
+        glyph="artifact"
         title="Артефактов нет"
         description="Спека и diff появятся после того, как агент закончит шаг."
         action={<Button variant="secondary">Обновить</Button>}
       />
 
-      <SectionHeading title="Уведомление" />
-      <Alert variant="error" title="Шаг не выполнен">
-        Попытка завершилась ошибкой. Детали — в журнале прогона.
-      </Alert>
+      <SectionHeading title="Уведомления и ошибка" />
+      <div className="bd-stack bd-stack--tight">
+        <Alert variant="info" title="Информация">
+          Поток событий подключён к проекту.
+        </Alert>
+        <Alert variant="success" title="Шаг завершён">
+          Пул-реквест готов к проверке.
+        </Alert>
+        <Alert variant="warning" title="Требуется решение">
+          Агент ждёт подтверждения запуска команды.
+        </Alert>
+        <Alert variant="error" title="Шаг не выполнен">
+          Попытка завершилась ошибкой. Детали — в журнале прогона.
+        </Alert>
+        <ErrorState title="Не удалось загрузить данные" code="ERR · 503" onRetry={() => undefined}>
+          Сервер временно недоступен. Попробуйте повторить запрос.
+        </ErrorState>
+      </div>
     </main>
   );
 }

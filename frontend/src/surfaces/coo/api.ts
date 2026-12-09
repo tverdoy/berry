@@ -68,3 +68,25 @@ export function fetchCooFindings(
     },
   }).then((raw) => normalizeCooFindings(raw));
 }
+
+/** Итог ручного запуска анализа COO (D11, D15). */
+export interface CooAnalysisRunResult {
+  project_id: string;
+  analysis_id: string;
+  status: string;
+  window_start: string;
+  window_end: string;
+  findings_count: number;
+  consistency: string | null;
+  base_seq: number | null;
+  created: boolean;
+  session_id: string | null;
+  turn_id: string | null;
+}
+
+/** Ручной запуск анализа COO по проекту: право `coo.run` проверяет backend. */
+export function runCooAnalysis(projectId: string): Promise<CooAnalysisRunResult> {
+  return apiRequest<CooAnalysisRunResult>(`/projects/${projectId}/coo/analysis`, {
+    method: 'POST',
+  });
+}

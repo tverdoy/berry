@@ -2,6 +2,7 @@ import { Fragment, useLayoutEffect, useRef } from 'react';
 
 import type { AgentMessage, AgentUsage } from '../api/types';
 import { formatCost, formatDateTime, formatTokens } from '../app/format';
+import { Glyph } from '../design/components';
 import { AcceptanceCard } from './AcceptanceCard';
 import { ApprovalCard } from './ApprovalCard';
 import { PlanVersionCard } from './PlanVersionCard';
@@ -212,9 +213,15 @@ export function MessageThread({
       ) : null}
 
       {isEmpty ? (
-        <p className="assistant-thread__empty" data-testid="empty-thread">
-          Отправьте первое сообщение — агент ответит в этой сессии.
-        </p>
+        <div className="assistant-thread__empty" data-testid="empty-thread">
+          <span className="assistant-thread__empty-glyph" aria-hidden="true">
+            <Glyph name="agent" size="xl" />
+          </span>
+          <p className="assistant-thread__empty-title">Сессия пуста</p>
+          <p className="assistant-thread__empty-text">
+            Отправьте первое сообщение — агент ответит в этой сессии.
+          </p>
+        </div>
       ) : null}
 
       {timeline.map((item) => {
@@ -302,6 +309,11 @@ export function MessageThread({
               data-message-id={message.id}
             >
               <header className="assistant-message__meta">
+                <Glyph
+                  name={message.role === 'user' ? 'human' : 'agent'}
+                  size="sm"
+                  className="assistant-message__glyph"
+                />
                 <span className="assistant-message__role">{ROLE_LABELS[message.role]}</span>
                 <span className="assistant-message__time">
                   {formatDateTime(message.created_at)}
@@ -334,12 +346,16 @@ export function MessageThread({
           data-testid="chat-message-streaming"
         >
           <header className="assistant-message__meta">
+            <Glyph name="running" size="sm" className="assistant-message__glyph" />
             <span className="assistant-message__role">{ROLE_LABELS.assistant}</span>
             <span className="assistant-message__time">ответ формируется…</span>
           </header>
-          <p className="assistant-message__text" data-testid="stream-text">
-            {streaming.text}
-          </p>
+          <div className="assistant-message__stream">
+            <p className="assistant-message__text" data-testid="stream-text">
+              {streaming.text}
+            </p>
+            <Glyph name="caret" size="sm" className="assistant-message__caret" />
+          </div>
         </article>
       ) : null}
     </div>

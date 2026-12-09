@@ -4,7 +4,8 @@ import { Navigate, useNavigate, useParams } from 'react-router-dom';
 
 import { errorMessage } from '../../api/client';
 import type { SessionResponse } from '../../api/types';
-import { Alert, Badge, Button, Card, TextField } from '../../design/components';
+import { Alert, Badge, Button, TextField } from '../../design/components';
+import { AuthShell } from './AuthShell';
 import { useSession } from '../../app/session/session-context';
 import { fetchInviteInfo, register } from './api';
 import { mapErrorToFields } from './field-errors';
@@ -98,94 +99,86 @@ export function InvitePage() {
   const usable = invite?.status === 'pending';
 
   return (
-    <div className="auth-page">
-      <Card className="auth-card">
-        <div className="auth-card__header">
-          <h1 className="auth-card__title">Приглашение в workspace</h1>
-          <p className="auth-card__subtitle">
-            Регистрация доступна только по действующему приглашению.
-          </p>
-        </div>
+    <AuthShell
+      eyebrow="Приглашение"
+      title="Приглашение в workspace"
+      subtitle="Регистрация доступна только по действующему приглашению."
+      footer={<a href="/login">Вернуться ко входу</a>}
+    >
+      {loadError ? (
+        <Alert variant="error" title="Приглашение недоступно">
+          {loadError}
+        </Alert>
+      ) : null}
 
-        {loadError ? (
-          <Alert variant="error" title="Приглашение недоступно">
-            {loadError}
-          </Alert>
-        ) : null}
-
-        {invite ? (
-          <div className="auth-meta">
-            <div className="bd-row bd-row--tight">
-              <span>Workspace:</span>
-              <strong>{invite.workspace_name}</strong>
-            </div>
-            <div className="bd-row bd-row--tight">
-              <span>Роль:</span>
-              <Badge variant="accent">{invite.role}</Badge>
-            </div>
-            <div className="bd-row bd-row--tight">
-              <span>Статус:</span>
-              <Badge variant={usable ? 'success' : 'warning'}>
-                {STATUS_LABELS[invite.status] ?? invite.status}
-              </Badge>
-            </div>
-            <div className="bd-row bd-row--tight">
-              <span>Действует до:</span>
-              <span className="bd-mono">{new Date(invite.expires_at).toLocaleString('ru-RU')}</span>
-            </div>
+      {invite ? (
+        <div className="auth-meta">
+          <div className="bd-row bd-row--tight">
+            <span>Workspace:</span>
+            <strong>{invite.workspace_name}</strong>
           </div>
-        ) : null}
+          <div className="bd-row bd-row--tight">
+            <span>Роль:</span>
+            <Badge variant="accent">{invite.role}</Badge>
+          </div>
+          <div className="bd-row bd-row--tight">
+            <span>Статус:</span>
+            <Badge variant={usable ? 'success' : 'warning'}>
+              {STATUS_LABELS[invite.status] ?? invite.status}
+            </Badge>
+          </div>
+          <div className="bd-row bd-row--tight">
+            <span>Действует до:</span>
+            <span className="bd-mono">{new Date(invite.expires_at).toLocaleString('ru-RU')}</span>
+          </div>
+        </div>
+      ) : null}
 
-        {usable ? (
-          <form
-            className="bd-stack"
-            data-testid="invite-form"
-            noValidate
-            onSubmit={(event) => void handleSubmit(event)}
-          >
-            <TextField
-              id="invite-username"
-              label="Имя пользователя"
-              value={username}
-              onChange={setUsername}
-              required
-              autoComplete="username"
-              error={fieldErrors['username']}
-            />
-            <TextField
-              id="invite-password"
-              label="Пароль"
-              type="password"
-              value={password}
-              onChange={setPassword}
-              required
-              autoComplete="new-password"
-              error={fieldErrors['password']}
-              hint="Не менее 12 символов"
-            />
-            {formError ? (
-              <p className="bd-field__error" role="alert">
-                {formError}
-              </p>
-            ) : null}
-            <Button type="submit" variant="primary" fullWidth loading={submitting}>
-              Зарегистрироваться
-            </Button>
-          </form>
-        ) : null}
+      {usable ? (
+        <form
+          className="bd-stack"
+          data-testid="invite-form"
+          noValidate
+          onSubmit={(event) => void handleSubmit(event)}
+        >
+          <TextField
+            id="invite-username"
+            label="Имя пользователя"
+            value={username}
+            onChange={setUsername}
+            required
+            autoComplete="username"
+            error={fieldErrors['username']}
+          />
+          <TextField
+            id="invite-password"
+            label="Пароль"
+            type="password"
+            value={password}
+            onChange={setPassword}
+            required
+            autoComplete="new-password"
+            error={fieldErrors['password']}
+            hint="Не менее 12 символов"
+          />
+          {formError ? (
+            <p className="bd-field__error" role="alert">
+              {formError}
+            </p>
+          ) : null}
+          <Button type="submit" variant="primary" fullWidth loading={submitting}>
+            Зарегистрироваться
+          </Button>
+        </form>
+      ) : null}
 
-        {invite && !usable ? (
-          <Alert variant="warning" title="Приглашение недоступно">
-            {'Приглашение ' +
-              (STATUS_LABELS[invite.status] ?? invite.status) +
-              '. Попросите администратора выпустить новое.'}
-          </Alert>
-        ) : null}
-
-        <p className="auth-card__footer">
-          <a href="/login">Вернуться ко входу</a>
-        </p>
-      </Card>
-    </div>
+      {invite && !usable ? (
+        <Alert variant="warning" title="Приглашение недоступно">
+          {'Приглашение ' +
+            (STATUS_LABELS[invite.status] ?? invite.status) +
+            '. Попросите администратора выпустить новое.'}
+        </Alert>
+      ) : null}
+    </AuthShell>
   );
 }

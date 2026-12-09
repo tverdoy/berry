@@ -1,29 +1,44 @@
-/* Общий каркас страниц рабочего пространства. */
-
-.page {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-  max-width: var(--content-max-width);
-  margin: 0 auto;
-  padding: var(--space-6) var(--space-5) var(--space-8);
-}
+/*
+ * Экраны workspace вне проекта: заголовки страниц, карточки пространств и проектов,
+ * компактные формы, таблицы участников, приглашений, сессий и токенов.
+ * Каркас `.page` — app/layout/app-layout.css. Все значения — из design/tokens.css.
+ */
 
 .page__header {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+  padding-bottom: var(--space-4);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+
+.page__eyebrow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-muted);
+  font-family: var(--font-pixel);
+  font-size: var(--font-size-pixel);
+  letter-spacing: var(--letter-spacing-pixel);
+  line-height: 1;
+  text-transform: uppercase;
+  -webkit-font-smoothing: none;
 }
 
 .page__title-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-4);
+  gap: var(--space-3);
   flex-wrap: wrap;
 }
 
+.page__title-row h1 {
+  font-size: var(--font-size-2xl);
+}
+
 .page__subtitle {
+  max-width: var(--content-narrow-width);
   font-size: var(--font-size-sm);
   color: var(--color-text-muted);
 }
@@ -42,8 +57,8 @@
 }
 
 .inline-form .bd-field {
-  min-width: 12rem;
-  flex: 1 1 12rem;
+  min-width: var(--size-field-min);
+  flex: 1 1 var(--size-field-basis);
 }
 
 .inline-form .bd-button {
@@ -51,52 +66,464 @@
 }
 
 .workspace-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--size-grid-min-wide), 1fr));
+  gap: var(--space-3);
 }
 
 .workspace-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-4);
+  gap: var(--space-3);
   flex-wrap: wrap;
 }
+
+/* ---------- Форма создания / выпуска ---------- */
+
+.ws-form-card {
+  gap: var(--space-3);
+}
+
+.ws-form-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.ws-form-card__title {
+  font-family: var(--font-pixel);
+  font-size: var(--font-size-pixel-sm);
+  font-weight: var(--font-weight-regular);
+  letter-spacing: var(--letter-spacing-pixel);
+  line-height: 1;
+  text-transform: uppercase;
+  color: var(--color-text);
+  -webkit-font-smoothing: none;
+}
+
+.ws-form-card__hint {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+/* ---------- Сетка карточек workspaces ---------- */
+
+.ws-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--surface-min-width), 1fr));
+  gap: var(--space-4);
+}
+
+.ws-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ws-card:hover {
+    border-color: var(--color-border-strong);
+    box-shadow: var(--shadow-md);
+    transform: translate(calc(var(--border-width) * -1), calc(var(--border-width) * -1));
+  }
+}
+
+.ws-card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.ws-card__identity {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ws-card__mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--space-6);
+  height: var(--space-6);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-inverse-bg);
+  color: var(--color-inverse-text);
+  font-family: var(--font-pixel);
+  font-size: var(--font-size-pixel);
+  line-height: 1;
+  -webkit-font-smoothing: none;
+}
+
+.ws-card__titles {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0);
+  min-width: 0;
+}
+
+.ws-card__name {
+  overflow: hidden;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-card__slug {
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-card__meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.ws-card__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  margin-top: auto;
+  padding-top: var(--space-3);
+  border-top: var(--border-width) dashed var(--color-border);
+}
+
+.ws-card__manage {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+}
+
+.ws-card__edit {
+  padding-top: var(--space-3);
+  border-top: var(--border-width) solid var(--color-border);
+}
+
+/* ---------- Сетка карточек проектов с битмап-обложкой ---------- */
+
+.proj-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--size-grid-min-wide), 1fr));
+  gap: var(--space-4);
+}
+
+.proj-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  overflow: hidden;
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .proj-card:hover {
+    border-color: var(--color-border-strong);
+    box-shadow: var(--shadow-md);
+    transform: translate(calc(var(--border-width) * -1), calc(var(--border-width) * -1));
+  }
+}
+
+.proj-card__cover {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  height: var(--size-project-cover);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: var(--border-width) solid var(--color-border);
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  text-decoration: none;
+}
+
+.proj-card__emblem {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--space-8);
+  height: var(--space-8);
+  padding: var(--space-2);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  box-shadow: var(--shadow-sm);
+}
+
+.proj-card__bitmap {
+  width: 100%;
+  height: 100%;
+  fill: currentColor;
+  image-rendering: pixelated;
+}
+
+.proj-card__cover-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.proj-card__id {
+  padding: 0 var(--space-1);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.proj-card__body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-3);
+}
+
+.proj-card__title {
+  overflow: hidden;
+  color: var(--color-text);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-snug);
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .proj-card__title:hover {
+    text-decoration: underline;
+    text-decoration-color: var(--color-text);
+  }
+}
+
+.proj-card__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.proj-card__footer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-top: var(--border-width) dashed var(--color-border);
+  background: var(--color-surface);
+}
+
+.proj-card__quick {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+}
+
+.proj-card__manage {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  padding-top: var(--space-2);
+  border-top: var(--border-width) dashed var(--color-border);
+}
+
+.proj-card__edit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-top: var(--border-width) solid var(--color-border);
+  background: var(--color-surface);
+}
+
+/* ---------- Секреты и области прав токенов ---------- */
 
 .secret-value {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   flex-wrap: wrap;
+  padding: var(--space-2);
+  border: var(--border-width) dashed var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
 }
 
 .secret-value .bd-field__control {
-  flex: 1 1 18rem;
-  min-width: 12rem;
+  flex: 1 1 var(--size-grid-min-wide);
+  min-width: var(--size-field-min);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
 }
 
 .scope-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
-  gap: var(--space-2);
+  grid-template-columns: repeat(auto-fill, minmax(var(--size-field-basis), 1fr));
+  gap: var(--space-1);
 }
 
-.bd-checkbox {
+.ws-scope-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.ws-scope-count {
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.ws-scope-item {
+  padding: var(--space-1) var(--space-2);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  transition: border-color var(--duration-fast) var(--ease-standard);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ws-scope-item:hover {
+    border-color: var(--color-control-border);
+  }
+}
+
+.ws-scope-item .bd-checkbox {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+}
+
+.ws-scope-item:has(input:checked) {
+  border-color: var(--color-border-strong);
+  background: var(--color-surface-raised);
+}
+
+/* ---------- Таблицы участников, приглашений, сессий и токенов ---------- */
+
+.ws-table-user {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  font-size: var(--font-size-sm);
+  min-width: 0;
 }
 
-.bd-checkbox input {
-  width: 1rem;
-  height: 1rem;
-  accent-color: var(--color-accent);
+.ws-table-avatar {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--size-avatar);
+  height: var(--size-avatar);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-family: var(--font-pixel);
+  font-size: var(--font-size-pixel-sm);
+  line-height: 1;
+  -webkit-font-smoothing: none;
 }
 
-@media (max-width: 48rem) {
-  .page {
-    padding: var(--space-5) var(--space-4) var(--space-8);
-  }
+.ws-table-avatar--owner {
+  background: var(--color-inverse-bg);
+  color: var(--color-inverse-text);
+}
+
+.ws-table-nowrap {
+  white-space: nowrap;
+}
+
+.ws-table-ua {
+  max-width: var(--size-grid-min);
+}
+
+.ws-table-session-user {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0);
+  min-width: 0;
+}
+
+.ws-table-session-id {
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.ws-table-end .bd-table th:last-child {
+  text-align: right;
+}
+
+.ws-table-scopes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  max-width: var(--size-dialog);
+}
+
+.ws-readonly-note {
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  white-space: nowrap;
+}
+
+.ws-role-edit {
+  min-width: var(--size-field-basis);
+}
+
+.ws-table-actions-end {
+  justify-content: flex-end;
 }

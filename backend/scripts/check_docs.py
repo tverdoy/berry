@@ -48,7 +48,14 @@ REQUIRED_DOCS = (
     "AGENTS.md",
 )
 
-MEMORY_FILES = ("activeContext.md", "progress.md", "techContext.md")
+MEMORY_FILES = (
+    "activeContext.md",
+    "lessons.md",
+    "projectbrief.md",
+    "productContext.md",
+    "systemPatterns.md",
+    "techContext.md",
+)
 
 
 def _strip_fences(text: str) -> str:

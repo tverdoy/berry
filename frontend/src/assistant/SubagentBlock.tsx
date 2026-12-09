@@ -1,5 +1,5 @@
 import { formatDuration } from '../app/format';
-import { Badge } from '../design/components';
+import { Badge, Glyph } from '../design/components';
 import type { BadgeVariant } from '../design/components';
 import type { SubagentView } from './views';
 
@@ -49,7 +49,10 @@ export function SubagentBlock({ subagent }: SubagentBlockProps) {
       data-status={subagent.status}
     >
       <header className="assistant-subagent__header">
-        <span className="assistant-subagent__name">Саб-агент: {subagent.name}</span>
+        <span className="assistant-subagent__name">
+          <Glyph name="agent" size="sm" />
+          Саб-агент: {subagent.name}
+        </span>
         <Badge variant={STATUS_VARIANTS[subagent.status]}>{STATUS_LABELS[subagent.status]}</Badge>
       </header>
       <p className="assistant-subagent__facts" data-testid="subagent-facts">

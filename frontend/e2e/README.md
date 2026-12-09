@@ -164,6 +164,20 @@ BERRY_COO_MAX_LAG_EVENTS=1       # порог отставания проекц�
 
 Без `BERRY_E2E_COO_SCENARIO=1` сценарий пропускается с пояснением.
 
+## Сценарии дизайн-языка и каркаса
+
+| Сценарий                                                                                  | Спека                   |
+| ----------------------------------------------------------------------------------------- | ----------------------- |
+| Токены, палитра Dither/Bitmap, отсутствие хардкода/размытия, контраст AA, глифы           | `design-system.spec.ts` |
+| Палитра команд `⌘K`, тема с сохранением, свёртка сайдбара, `SplitPane`, хоткеи `?`, тосты | `app-shell.spec.ts`     |
+
+Для визуального ревью всех экранов в светлой и тёмной темах:
+
+```bash
+cd frontend && BERRY_E2E_BASE_URL=http://localhost:5173 node e2e/tools/screens.mjs /tmp/berry-screens light
+cd frontend && BERRY_E2E_BASE_URL=http://localhost:5173 node e2e/tools/screens.mjs /tmp/berry-screens dark
+```
+
 ## Браузеры
 
 ```bash

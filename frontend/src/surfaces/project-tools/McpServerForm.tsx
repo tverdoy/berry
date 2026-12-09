@@ -5,9 +5,11 @@ import { apiFieldError, errorMessage } from '../../api/client';
 import type { McpServer, McpTransport } from '../../api/types';
 import {
   Alert,
+  Badge,
   Button,
   Card,
   CheckboxField,
+  Glyph,
   SelectField,
   TextField,
 } from '../../design/components';
@@ -104,8 +106,10 @@ export function McpServerForm({
 
   return (
     <Card
+      className="pt-form-card bd-dither-shadow"
       title={isEdit ? 'Изменение MCP-сервера: ' + server.name : 'Новый MCP-сервер'}
       description="Секреты вводятся один раз: сервер возвращает только имена, значения обратно не читаются."
+      actions={<Badge variant="warning">с подтверждением</Badge>}
     >
       <form className="pt-stack" onSubmit={(event) => void handleSubmit(event)} noValidate>
         {error ? (
@@ -171,7 +175,7 @@ export function McpServerForm({
               </div>
               <textarea
                 id="mcp-args"
-                className="bd-field__control"
+                className="bd-field__control bd-mono"
                 value={argsText}
                 placeholder={'Один аргумент в строке\n-mcp-server'}
                 onChange={(event) => setArgsText(event.target.value)}
@@ -181,21 +185,23 @@ export function McpServerForm({
           </div>
         )}
 
-        <SecretRows
-          idPrefix="mcp-header"
-          title="Заголовки"
-          rows={headers}
-          onChange={setHeaders}
-          hint="Имена заголовков открыты, значения — секрет."
-        />
+        <div className="pt-secrets-grid">
+          <SecretRows
+            idPrefix="mcp-header"
+            title="Заголовки"
+            rows={headers}
+            onChange={setHeaders}
+            hint="Имена заголовков открыты, значения — секрет."
+          />
 
-        <SecretRows
-          idPrefix="mcp-env"
-          title="Переменные окружения"
-          rows={env}
-          onChange={setEnv}
-          hint="Имена переменных открыты, значения — секрет."
-        />
+          <SecretRows
+            idPrefix="mcp-env"
+            title="Переменные окружения"
+            rows={env}
+            onChange={setEnv}
+            hint="Имена переменных открыты, значения — секрет."
+          />
+        </div>
 
         <div className="pt-flags">
           <CheckboxField
@@ -204,10 +210,13 @@ export function McpServerForm({
             checked={enabled}
             onChange={setEnabled}
           />
-          <p className="pt-facts">Вызовы тулзов сервера всегда требуют подтверждения человека.</p>
+          <span className="pt-mandatory">
+            <Glyph name="lock" size="sm" />
+            <span>Вызовы тулзов сервера всегда требуют подтверждения человека.</span>
+          </span>
         </div>
 
-        <div className="bd-row">
+        <div className="pt-actions-row">
           <Button type="submit" variant="primary" loading={submitting}>
             {isEdit ? 'Сохранить сервер' : 'Создать сервер'}
           </Button>
@@ -239,12 +248,12 @@ function SecretRows({ idPrefix, title, rows, onChange, hint }: SecretRowsProps) 
   };
 
   return (
-    <fieldset className="bd-fieldset">
+    <fieldset className="bd-fieldset pt-secret-group">
       <legend>{title}</legend>
       {rows.length === 0 ? (
         <p className="pt-facts">Секреты не заданы.</p>
       ) : (
-        <div className="pt-stack">
+        <div className="pt-secret-list">
           {rows.map((row, index) => (
             <div className="pt-row" key={idPrefix + '-row-' + index}>
               <TextField
@@ -274,13 +283,16 @@ function SecretRows({ idPrefix, title, rows, onChange, hint }: SecretRowsProps) 
           ))}
         </div>
       )}
-      <Button
-        variant="secondary"
-        size="sm"
-        onClick={() => onChange([...rows, { name: '', value: '' }])}
-      >
-        Добавить секрет
-      </Button>
+      <div className="pt-actions-row">
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => onChange([...rows, { name: '', value: '' }])}
+        >
+          <Glyph name="plus" size="sm" />
+          Добавить секрет
+        </Button>
+      </div>
     </fieldset>
   );
 }

@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import type { ReactNode } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
 import {
   canManageMcpServers,
@@ -13,9 +13,10 @@ import {
   canReadRoles,
   canReadTools,
 } from '../../app/permissions';
+import { useProject } from '../../app/use-project';
 import { useResource } from '../../app/use-resource';
 import { useWorkspaceRole } from '../../app/use-workspace-role';
-import { Badge, Tabs } from '../../design/components';
+import { Badge, Button, Glyph, SurfaceHeader, Tabs } from '../../design/components';
 import type { TabItem } from '../../design/components';
 import { McpServersCard } from '../project-tools/McpServersCard';
 import { RepositoryCard } from '../project-tools/RepositoryCard';
@@ -25,6 +26,7 @@ import { SurfaceError, SurfaceForbidden, SurfaceLoading } from '../surface-state
 import { ModelsSection } from './ModelsSection';
 import { RolesSection } from './RolesSection';
 import {
+  SETTINGS_SECTION_GLYPHS,
   SETTINGS_SECTION_LABELS,
   SETTINGS_SECTION_PERMISSIONS,
   SETTINGS_SECTIONS,
@@ -48,6 +50,7 @@ export function ProjectSettingsSurface() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const role = useWorkspaceRole(workspaceId);
+  const project = useProject(workspaceId, projectId);
 
   const requested = searchParams.get('section') ?? '';
   const section: SettingsSection = isSettingsSection(requested) ? requested : 'tools';
@@ -103,6 +106,14 @@ export function ProjectSettingsSurface() {
   };
 
   const basePath = `/workspaces/${workspaceId}/projects/${projectId}/settings`;
+  const toolsPath = `/workspaces/${workspaceId}/projects/${projectId}/tools`;
+  const providersPath = `/workspaces/${workspaceId}/providers`;
+
+  const canRefreshActive = section === 'tools' || section === 'repository' || section === 'mcp';
+  const refreshing =
+    (section === 'tools' && catalog.loading && catalog.data !== null) ||
+    (section === 'repository' && repository.loading && repository.data !== null) ||
+    (section === 'mcp' && servers.loading && servers.data !== null);
 
   const toolsPanel = (
     <div className="ps-stack" data-testid="settings-tools">
@@ -113,14 +124,17 @@ export function ProjectSettingsSurface() {
           onRetry={() => void catalog.reload()}
         />
       ) : null}
-      {catalog.loading && !catalog.data ? <SurfaceLoading label="Загрузка тулзов…" /> : null}
-      <ToolPolicyCard
-        workspaceId={workspaceId}
-        projectId={projectId}
-        tools={catalog.data?.tools ?? []}
-        canManage={manageTools}
-        onChanged={reloadAll}
-      />
+      {catalog.loading && !catalog.data ? (
+        <SurfaceLoading label="Загрузка тулзов…" variant="rows" />
+      ) : !catalog.error ? (
+        <ToolPolicyCard
+          workspaceId={workspaceId}
+          projectId={projectId}
+          tools={catalog.data?.tools ?? []}
+          canManage={manageTools}
+          onChanged={reloadAll}
+        />
+      ) : null}
     </div>
   );
 
@@ -153,14 +167,18 @@ export function ProjectSettingsSurface() {
           onRetry={() => void servers.reload()}
         />
       ) : null}
-      {servers.loading && !servers.data ? <SurfaceLoading label="Загрузка MCP-серверов…" /> : null}
-      <McpServersCard
-        workspaceId={workspaceId}
-        projectId={projectId}
-        servers={servers.data?.servers ?? []}
-        canManage={manageMcp}
-        onChanged={reloadAll}
-      />
+      {servers.loading && !servers.data ? (
+        <SurfaceLoading label="Загрузка MCP-серверов…" variant="rows" />
+      ) : !servers.error ? (
+        <McpServersCard
+          workspaceId={workspaceId}
+          projectId={projectId}
+          servers={servers.data?.servers ?? []}
+          canManage={manageMcp}
+          actionVariant="primary"
+          onChanged={reloadAll}
+        />
+      ) : null}
     </div>
   );
 
@@ -192,22 +210,47 @@ export function ProjectSettingsSurface() {
 
   const tabs: TabItem[] = visibleSections.map((item) => ({
     id: item,
-    label: SETTINGS_SECTION_LABELS[item],
+    label: (
+      <span className="ps-tab-label">
+        <Glyph name={SETTINGS_SECTION_GLYPHS[item]} size="sm" />
+        <span>{SETTINGS_SECTION_LABELS[item]}</span>
+      </span>
+    ),
     panel: panels[item],
   }));
 
   return (
-    <div className="page" data-testid="settings-surface" data-section={section}>
-      <header className="page__header">
-        <div className="page__title-row">
-          <h1>Настройки проекта</h1>
-          {role ? <Badge variant="accent">{role}</Badge> : null}
-        </div>
-        <p className="page__subtitle">
-          Тулзы, репозиторий, MCP-серверы, роли и модели проекта. Секреты вводятся один раз и
-          обратно не читаются.
-        </p>
-      </header>
+    <div className="page ps-page" data-testid="settings-surface" data-section={section}>
+      <SurfaceHeader
+        eyebrow={
+          <>
+            <Glyph name="settings" size="sm" />
+            <span>Настройки</span>
+            <span className="bd-surface-header__context">{project?.name ?? '…'}</span>
+          </>
+        }
+        title="Настройки проекта"
+        badges={role ? <Badge variant="accent">{role}</Badge> : null}
+        meta={
+          <>
+            <span>Секреты вводятся один раз и обратно не читаются</span>
+            <Link to={toolsPath}>Тулзы и песочница</Link>
+            <Link to={providersPath}>Провайдеры workspace</Link>
+          </>
+        }
+        actions={
+          canRefreshActive && allowed[section] ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={refreshing}
+              onClick={() => void reloadAll()}
+            >
+              Обновить
+            </Button>
+          ) : null
+        }
+      />
 
       {allowed[section] ? (
         <Tabs

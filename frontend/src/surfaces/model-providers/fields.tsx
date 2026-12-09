@@ -18,7 +18,8 @@ export interface NumberFieldProps {
  * Числовое поле поверхности провайдеров.
  *
  * В дизайн-системе нет поля числа, поэтому разметка повторяет TextField
- * (`bd-field`), а отличие — только type="number" и границы значения.
+ * (`bd-field`), а отличие — только type="number", табличный моноширинный набор
+ * и границы значения.
  */
 export function NumberField({
   id,
@@ -55,7 +56,7 @@ export function NumberField({
       </div>
       <input
         id={id}
-        className="bd-field__control"
+        className="bd-field__control bd-mono bd-num"
         type="number"
         value={value}
         onChange={handleChange}

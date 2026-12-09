@@ -1,0 +1,307 @@
+/*
+ * Оверлеи berry: диалог, поповер, тосты и подсказки.
+ * Глубина — дизерная тень (dither.css) и чернильная рамка, без размытия.
+ */
+
+/* ---------- Подложка и диалог ---------- */
+
+.bd-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-dialog);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: var(--overlay-offset) var(--space-4) var(--space-4);
+  isolation: isolate;
+}
+
+/* Подложка: дизер 50% бумагой поверх приложения — затемнение без прозрачной вуали. */
+.bd-overlay::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-color: var(--color-bg);
+  -webkit-mask-image: var(--dither-50);
+  mask-image: var(--dither-50);
+  -webkit-mask-size: var(--dither-tile) var(--dither-tile);
+  mask-size: var(--dither-tile) var(--dither-tile);
+  animation: bd-fade-in var(--duration-fast) var(--ease-out);
+}
+
+.bd-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: 100%;
+  max-width: var(--size-dialog);
+  max-height: var(--dialog-max-height);
+  padding: var(--space-4);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  animation: bd-rise var(--duration-normal) var(--ease-out);
+}
+
+.bd-dialog--wide {
+  max-width: var(--size-dialog-wide);
+}
+
+.bd-dialog:focus-visible {
+  outline: none;
+}
+
+.bd-dialog__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.bd-dialog__title {
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+}
+
+.bd-dialog__close,
+.bd-toast__close {
+  display: grid;
+  place-items: center;
+  width: var(--control-height-xs);
+  height: var(--control-height-xs);
+  padding: 0;
+  border: var(--border-width) solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-muted);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .bd-dialog__close:hover,
+  .bd-toast__close:hover {
+    border-color: var(--color-border);
+    color: var(--color-text);
+  }
+}
+
+.bd-dialog__description {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.bd-dialog__body {
+  min-height: 0;
+  overflow: auto;
+}
+
+.bd-dialog__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: var(--border-width) solid var(--color-border);
+}
+
+/* ---------- Поповер ---------- */
+
+.bd-popover {
+  position: relative;
+  display: inline-flex;
+}
+
+.bd-popover__panel {
+  position: absolute;
+  z-index: var(--z-popover);
+  min-width: var(--size-popover);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  animation: bd-rise var(--duration-fast) var(--ease-out);
+}
+
+.bd-popover__panel--bottom {
+  top: calc(100% + var(--space-2));
+}
+
+.bd-popover__panel--top {
+  bottom: calc(100% + var(--space-2));
+}
+
+.bd-popover__panel--right {
+  bottom: 0;
+  left: calc(100% + var(--space-2));
+}
+
+.bd-popover__panel--bottom.bd-popover__panel--start,
+.bd-popover__panel--top.bd-popover__panel--start {
+  left: 0;
+}
+
+.bd-popover__panel--bottom.bd-popover__panel--end,
+.bd-popover__panel--top.bd-popover__panel--end {
+  right: 0;
+}
+
+/* Меню внутри поповера. */
+.bd-menu {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-1);
+}
+
+.bd-menu__label {
+  padding: var(--space-2) var(--space-2) var(--space-1);
+  color: var(--color-text-muted);
+  font-family: var(--font-pixel);
+  font-size: var(--font-size-pixel-sm);
+  letter-spacing: var(--letter-spacing-pixel);
+  text-transform: uppercase;
+  -webkit-font-smoothing: none;
+}
+
+.bd-menu__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: var(--control-height-sm);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text);
+  font-size: var(--font-size-sm);
+  text-align: left;
+  text-decoration: none;
+}
+
+.bd-menu__item[aria-checked='true'] {
+  font-weight: var(--font-weight-semibold);
+}
+
+.bd-menu__item[aria-checked='true']::after {
+  content: '';
+  width: var(--size-status-mark);
+  height: var(--size-status-mark);
+  margin-left: auto;
+  background: var(--color-text);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .bd-menu__item:hover {
+    background: var(--color-surface-sunken);
+    color: var(--color-text);
+  }
+}
+
+.bd-menu__separator {
+  height: 0;
+  margin: var(--space-1) 0;
+  border-top: var(--border-width) solid var(--color-border);
+}
+
+/* ---------- Тосты ---------- */
+
+.bd-toaster {
+  position: fixed;
+  right: var(--space-4);
+  bottom: var(--space-4);
+  z-index: var(--z-toast);
+  pointer-events: none;
+}
+
+.bd-toaster__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: var(--size-toast);
+  max-width: var(--size-toast-max);
+}
+
+.bd-toast {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  pointer-events: auto;
+  animation: bd-rise var(--duration-normal) var(--ease-out);
+}
+
+.bd-toast__glyph {
+  display: grid;
+  place-items: center;
+  height: calc(var(--font-size-sm) * var(--line-height-normal));
+  color: var(--color-text);
+}
+
+.bd-toast--success .bd-toast__glyph {
+  color: var(--color-success);
+}
+
+.bd-toast--error .bd-toast__glyph {
+  color: var(--color-danger);
+}
+
+.bd-toast--waiting .bd-toast__glyph {
+  color: var(--color-accent-text);
+}
+
+.bd-toast__content {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.bd-toast__title {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+}
+
+.bd-toast__description {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+/* ---------- Подсказка по атрибуту ---------- */
+
+[data-tooltip] {
+  position: relative;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  [data-tooltip]:hover::after,
+  [data-tooltip]:focus-visible::after {
+    content: attr(data-tooltip);
+    position: absolute;
+    top: 50%;
+    left: calc(100% + var(--space-2));
+    z-index: var(--z-popover);
+    padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-md);
+    background: var(--color-inverse-bg);
+    color: var(--color-inverse-text);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
+    white-space: nowrap;
+    pointer-events: none;
+    transform: translateY(-50%);
+  }
+}
+
+/* ---------- Движение ---------- */
+
+@keyframes bd-rise {
+  from {
+    opacity: 0;
+    transform: translateY(var(--space-1));
+  }
+}
+
+@keyframes bd-fade-in {
+  from {
+    opacity: 0;
+  }
+}

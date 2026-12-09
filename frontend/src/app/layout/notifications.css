@@ -1,52 +1,62 @@
 /*
- * Уведомления в шапке: кнопка со счётчиком, выпадающий список и отметка прочитанным (D10).
+ * Уведомления в боковой панели: кнопка со счётчиком, поповер списка и отметка прочитанным.
  * Значения берутся из токенов дизайн-системы (frontend/src/design/tokens.css).
  */
 
 .notifications {
   position: relative;
+  min-width: 0;
 }
 
-.notifications__trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
+.notifications__trigger.bd-button {
+  justify-content: flex-start;
+  width: 100%;
+  height: var(--control-height-sm);
+  padding: 0 var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-regular);
 }
 
 .notifications__icon {
-  font-size: var(--font-size-sm);
-  line-height: 1;
+  color: var(--color-text);
+}
+
+.notifications__label {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
 }
 
 .notifications__count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 1.25rem;
+  display: inline-grid;
+  place-items: center;
+  min-width: var(--size-badge);
+  height: var(--size-badge);
   padding: 0 var(--space-1);
-  border-radius: var(--radius-pill);
+  border: var(--border-width) solid var(--color-border-strong);
   background: var(--color-accent);
   color: var(--color-on-accent);
-  font-size: var(--font-size-xs);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
   font-weight: var(--font-weight-semibold);
+  font-variant-numeric: tabular-nums;
 }
 
 .notifications__panel {
   position: absolute;
-  top: calc(100% + var(--space-2));
-  right: 0;
-  z-index: 20;
+  bottom: 0;
+  left: calc(100% + var(--space-3));
+  z-index: var(--z-popover);
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  width: min(22rem, 80vw);
-  max-height: 24rem;
-  padding: var(--space-3);
-  overflow-y: auto;
-  background: var(--color-surface-raised);
-  border: var(--border-width) solid var(--color-border);
+  width: var(--size-popover-wide);
+  max-height: var(--popover-max-height);
+  border: var(--border-width) solid var(--color-border-strong);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-md);
+  background: var(--color-surface-raised);
+  animation: bd-rise var(--duration-fast) var(--ease-out);
 }
 
 .notifications__head {
@@ -54,64 +64,97 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  border-bottom: var(--border-width) solid var(--color-border);
 }
 
 .notifications__title {
+  font-family: var(--font-pixel);
+  font-size: var(--font-size-pixel);
+  letter-spacing: var(--letter-spacing-pixel);
+  text-transform: uppercase;
+  -webkit-font-smoothing: none;
+}
+
+.notifications__hint,
+.notifications__error {
+  padding: var(--space-4) var(--space-3);
+  color: var(--color-text-muted);
   font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-semibold);
 }
 
 .notifications__error {
-  font-size: var(--font-size-sm);
   color: var(--color-danger);
 }
 
-.notifications__hint {
-  font-size: var(--font-size-sm);
-  color: var(--color-text-muted);
-}
-
 .notifications__list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .notifications__item {
-  margin: 0;
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+
+.notifications__item:last-child {
+  border-bottom: 0;
 }
 
 .notifications__item-button {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  grid-template-areas:
+    'dot kind badge'
+    '. time time';
   align-items: center;
-  gap: var(--space-2);
+  column-gap: var(--space-2);
+  row-gap: var(--space-0);
   width: 100%;
-  padding: var(--space-2);
-  border: var(--border-width) solid transparent;
-  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-3);
+  border: 0;
   background: transparent;
-  color: inherit;
-  font-size: var(--font-size-sm);
+  color: var(--color-text);
   text-align: left;
-  cursor: pointer;
 }
 
-.notifications__item-button:hover:not(:disabled) {
-  background: var(--color-surface-sunken);
+@media (hover: hover) and (pointer: fine) {
+  .notifications__item-button:hover:not(:disabled) {
+    background: var(--color-surface);
+  }
 }
 
 .notifications__item-button:disabled {
-  cursor: default;
-  opacity: 0.7;
+  opacity: 0.6;
+}
+
+.notifications__item-dot {
+  grid-area: dot;
+  width: var(--size-status-mark);
+  height: var(--size-status-mark);
+  border: var(--border-width) solid var(--color-text-muted);
+}
+
+.notifications__item-button[data-read='false'] .notifications__item-dot {
+  border-color: var(--color-border-strong);
+  background: var(--color-accent);
 }
 
 .notifications__item-kind {
+  grid-area: kind;
+  overflow: hidden;
+  font-size: var(--font-size-sm);
   font-weight: var(--font-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .notifications__item-time {
-  margin-left: auto;
+  grid-area: time;
   color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+}
+
+.notifications__item-button .bd-badge {
+  grid-area: badge;
 }

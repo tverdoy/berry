@@ -1,59 +1,180 @@
 /*
- * Дизайн-система berry: базовые компоненты (D13).
+ * Дизайн-система berry: базовые компоненты языка Dither/Bitmap.
  *
  * Все значения — CSS-переменные из tokens.css. Прямых цветов и размеров
- * здесь нет: цвет, отступы, типографику и радиус задают токены.
- * Растровые примитивы подключаются классами `bd-pattern--*` из patterns.css.
+ * здесь нет. Дизер-примитивы — dither.css, растровые узоры — patterns.css,
+ * оверлеи (диалог, поповер, тосты, палитра) — overlays.css.
  */
 
 @import './patterns.css';
+@import './dither.css';
+@import './overlays.css';
 
-/* Кнопка. */
+/* ---------- Глиф ---------- */
+
+.bd-glyph {
+  display: inline-block;
+  flex: none;
+  width: var(--size-glyph);
+  height: var(--size-glyph);
+  fill: currentColor;
+  vertical-align: middle;
+  image-rendering: pixelated;
+}
+
+.bd-glyph--sm {
+  width: var(--size-glyph-sm);
+  height: var(--size-glyph-sm);
+}
+
+.bd-glyph--lg {
+  width: var(--size-glyph-lg);
+  height: var(--size-glyph-lg);
+}
+
+.bd-glyph--xl {
+  width: var(--size-glyph-xl);
+  height: var(--size-glyph-xl);
+}
+
+.bd-glyph--hero {
+  width: var(--size-glyph-hero);
+  height: var(--size-glyph-hero);
+}
+
+/* Кадры: кадр i виден в своей доле цикла, переходы — шагами. */
+.bd-glyph--frames-2 .bd-glyph__frame {
+  animation: bd-glyph-frame-2 var(--duration-blink) steps(1, end) infinite;
+  animation-delay: calc(var(--frame) * var(--duration-blink) / -2 - var(--duration-blink) / 2);
+}
+
+.bd-glyph--frames-4 .bd-glyph__frame {
+  animation: bd-glyph-frame-4 var(--duration-march) steps(1, end) infinite;
+  animation-delay: calc((4 - var(--frame)) * var(--duration-march) / -4);
+}
+
+@keyframes bd-glyph-frame-2 {
+  0% {
+    visibility: hidden;
+  }
+  50% {
+    visibility: visible;
+  }
+}
+
+@keyframes bd-glyph-frame-4 {
+  0% {
+    visibility: visible;
+  }
+  25% {
+    visibility: hidden;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bd-glyph__frame {
+    animation: none !important;
+    visibility: hidden;
+  }
+
+  .bd-glyph__frame:first-child {
+    visibility: visible;
+  }
+}
+
+/* ---------- Статус глифом ---------- */
+
+.bd-status-glyph {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--color-text);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+}
+
+.bd-status-glyph .bd-glyph {
+  color: var(--color-text);
+}
+
+.bd-status-glyph--waiting .bd-glyph {
+  color: var(--color-accent);
+}
+
+.bd-status-glyph--danger .bd-glyph {
+  color: var(--color-danger);
+}
+
+.bd-status-glyph--success .bd-glyph {
+  color: var(--color-success);
+}
+
+.bd-status-glyph--muted,
+.bd-status-glyph--muted .bd-glyph {
+  color: var(--color-text-muted);
+}
+
+.bd-status-glyph__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- Кнопка ---------- */
 
 .bd-button {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
+  min-width: var(--control-height-xs);
   height: var(--control-height);
   padding: 0 var(--control-padding-x);
   border: var(--border-width) solid transparent;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-medium);
   line-height: 1;
-  cursor: pointer;
+  letter-spacing: var(--letter-spacing-tight);
+  text-decoration: none;
   white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
   transition:
     background-color var(--duration-fast) var(--ease-standard),
     border-color var(--duration-fast) var(--ease-standard),
-    color var(--duration-fast) var(--ease-standard);
+    color var(--duration-fast) var(--ease-standard),
+    transform var(--duration-instant) var(--ease-standard);
+}
+
+.bd-button:active:not(:disabled) {
+  transform: translateY(var(--border-width));
 }
 
 .bd-button:disabled {
   cursor: not-allowed;
-  opacity: 0.5;
+  opacity: 0.45;
 }
 
+/* Главное действие: сигнальная заливка с чернильным текстом и жёсткой тенью. */
 .bd-button--primary {
   background: var(--color-accent);
-  border-color: var(--color-accent);
+  border-color: var(--color-border-strong);
   color: var(--color-on-accent);
+  box-shadow: var(--shadow-sm);
 }
 
-.bd-button--primary:hover:not(:disabled) {
-  background: var(--color-accent-hover);
-  border-color: var(--color-accent-hover);
+.bd-button--primary:active:not(:disabled) {
+  box-shadow: none;
+  transform: translate(var(--border-width), var(--border-width));
 }
 
 .bd-button--secondary {
-  background: var(--color-surface);
+  background: var(--color-surface-raised);
   color: var(--color-text);
-  border-color: var(--color-border-strong);
-}
-
-.bd-button--secondary:hover:not(:disabled) {
-  background: var(--color-surface-sunken);
+  border-color: var(--color-control-border);
 }
 
 .bd-button--ghost {
@@ -62,25 +183,37 @@
   border-color: transparent;
 }
 
-.bd-button--ghost:hover:not(:disabled) {
-  background: var(--color-surface-sunken);
-  color: var(--color-text);
-}
-
 .bd-button--danger {
-  background: var(--color-danger);
+  background: var(--color-surface-raised);
   border-color: var(--color-danger);
-  color: var(--color-on-danger);
+  color: var(--color-danger);
 }
 
-.bd-button--danger:hover:not(:disabled) {
-  background: var(--color-danger-hover);
-  border-color: var(--color-danger-hover);
+@media (hover: hover) and (pointer: fine) {
+  .bd-button--primary:hover:not(:disabled) {
+    background: var(--color-accent-hover);
+    color: var(--color-on-accent);
+  }
+
+  .bd-button--secondary:hover:not(:disabled) {
+    border-color: var(--color-border-strong);
+    color: var(--color-text);
+  }
+
+  .bd-button--ghost:hover:not(:disabled) {
+    background: var(--color-surface-sunken);
+    color: var(--color-text);
+  }
+
+  .bd-button--danger:hover:not(:disabled) {
+    background: var(--color-danger);
+    color: var(--color-on-danger);
+  }
 }
 
 .bd-button--sm {
-  height: calc(var(--control-height) - var(--space-2));
-  padding: 0 var(--space-3);
+  height: var(--control-height-sm);
+  padding: 0 var(--control-padding-x-sm);
   font-size: var(--font-size-xs);
 }
 
@@ -88,13 +221,25 @@
   width: 100%;
 }
 
+.bd-button--icon {
+  width: var(--control-height);
+  padding: 0;
+}
+
+.bd-button--sm.bd-button--icon {
+  width: var(--control-height-sm);
+}
+
+/* Индикатор загрузки: шагово вращающийся пиксельный квадрат. */
 .bd-button__spinner {
   width: var(--size-spinner);
   height: var(--size-spinner);
-  border: var(--size-spinner-border) solid currentcolor;
-  border-right-color: transparent;
-  border-radius: var(--radius-pill);
-  animation: bd-spin var(--duration-normal) linear infinite;
+  background-color: currentColor;
+  -webkit-mask-image: var(--dither-50);
+  mask-image: var(--dither-50);
+  -webkit-mask-size: var(--dither-tile) var(--dither-tile);
+  mask-size: var(--dither-tile) var(--dither-tile);
+  animation: bd-dither-march var(--duration-march) steps(4) infinite;
 }
 
 @keyframes bd-spin {
@@ -103,7 +248,7 @@
   }
 }
 
-/* Поле формы. */
+/* ---------- Поле формы ---------- */
 
 .bd-field {
   display: flex;
@@ -119,27 +264,40 @@
 }
 
 .bd-field__label {
-  font-size: var(--font-size-sm);
+  font-size: var(--font-size-xs);
   font-weight: var(--font-weight-medium);
   color: var(--color-text);
 }
 
 .bd-field__required {
-  color: var(--color-danger);
-  font-size: var(--font-size-sm);
+  color: var(--color-accent-text);
+  font-size: var(--font-size-xs);
 }
 
 .bd-field__control {
   width: 100%;
   height: var(--control-height);
-  padding: 0 var(--control-padding-x);
-  border: var(--border-width) solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
+  padding: 0 var(--control-padding-x-sm);
+  border: var(--border-width) solid var(--color-control-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
   color: var(--color-text);
   font-family: inherit;
   font-size: var(--font-size-sm);
   line-height: var(--line-height-normal);
+  transition: border-color var(--duration-fast) var(--ease-standard);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .bd-field__control:hover:not(:disabled) {
+    border-color: var(--color-text-muted);
+  }
+}
+
+.bd-field__control:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: 0;
+  border-color: var(--color-border-strong);
 }
 
 .bd-field__control::placeholder {
@@ -156,26 +314,47 @@
   border-color: var(--color-danger);
 }
 
+select.bd-field__control {
+  padding-right: var(--space-6);
+  appearance: none;
+  background-image: var(--select-chevron);
+  background-position: calc(100% - var(--space-2)) 50%;
+  background-size: var(--size-glyph-sm) var(--size-glyph-sm);
+  background-repeat: no-repeat;
+  cursor: pointer;
+}
+
+select.bd-field__control option {
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+}
+
 .bd-field__hint {
   font-size: var(--font-size-xs);
   color: var(--color-text-muted);
 }
 
 .bd-field__error {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
   font-size: var(--font-size-xs);
   color: var(--color-danger);
 }
 
 textarea.bd-field__control {
   height: auto;
-  min-height: calc(var(--control-height) * 2);
-  padding: var(--space-2) var(--control-padding-x);
+  min-height: calc(var(--control-height) * 2.5);
+  padding: var(--space-2) var(--control-padding-x-sm);
   resize: vertical;
 }
 
-/* Группа полей. */
+/* ---------- Группа полей ---------- */
 
 .bd-fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
   border: 0;
   margin: 0;
   padding: 0;
@@ -184,52 +363,82 @@ textarea.bd-field__control {
 
 .bd-fieldset legend {
   padding: 0;
+  margin-bottom: var(--space-2);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
 }
 
-/* Флажок. */
+/* ---------- Флажок: квадрат-пиксель ---------- */
 
 .bd-checkbox {
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  min-height: var(--control-height-xs);
   font-size: var(--font-size-sm);
   color: var(--color-text);
+  cursor: pointer;
 }
 
 .bd-checkbox input {
-  width: var(--size-status-mark);
-  height: var(--size-status-mark);
-  accent-color: var(--color-accent);
+  display: grid;
+  place-content: center;
+  flex: none;
+  width: var(--size-glyph);
+  height: var(--size-glyph);
+  margin: 0;
+  border: var(--border-width) solid var(--color-control-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+  appearance: none;
+  cursor: pointer;
 }
 
-/* Карточка. */
+.bd-checkbox input::before {
+  content: '';
+  width: var(--size-status-mark);
+  height: var(--size-status-mark);
+  background: var(--color-text);
+  transform: scale(0);
+}
+
+.bd-checkbox input:checked {
+  border-color: var(--color-border-strong);
+}
+
+.bd-checkbox input:checked::before {
+  transform: scale(1);
+}
+
+/* ---------- Карточка ---------- */
 
 .bd-card {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
-  padding: var(--space-5);
-  background: var(--color-surface);
+  min-width: 0;
+  padding: var(--space-4);
+  background: var(--color-surface-raised);
   border: var(--border-width) solid var(--color-border);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-sm);
 }
 
 .bd-card__header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: var(--space-4);
+  gap: var(--space-3);
   flex-wrap: wrap;
 }
 
 .bd-card__title {
-  font-size: var(--font-size-lg);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
 }
 
 .bd-card__description {
   margin-top: var(--space-1);
-  font-size: var(--font-size-sm);
+  font-size: var(--font-size-xs);
   color: var(--color-text-muted);
 }
 
@@ -240,23 +449,24 @@ textarea.bd-field__control {
   flex-wrap: wrap;
 }
 
-/* Таблица. */
+/* ---------- Таблица: плотные строки, табличные цифры ---------- */
 
 .bd-table-wrap {
   overflow-x: auto;
   border: var(--border-width) solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--color-surface);
+  background: var(--color-surface-raised);
 }
 
 .bd-table {
   width: 100%;
   border-collapse: collapse;
   font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
 }
 
 .bd-table caption {
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-2) var(--space-3);
   text-align: left;
   font-size: var(--font-size-xs);
   color: var(--color-text-muted);
@@ -264,20 +474,30 @@ textarea.bd-field__control {
 
 .bd-table th,
 .bd-table td {
-  padding: var(--space-3) var(--space-4);
+  height: var(--row-height);
+  padding: var(--space-1) var(--space-3);
   text-align: left;
-  vertical-align: top;
+  vertical-align: middle;
   border-bottom: var(--border-width) solid var(--color-border);
 }
 
 .bd-table th {
-  background: var(--color-surface-sunken);
-  font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-semibold);
+  position: sticky;
+  top: 0;
+  background: var(--color-surface);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-medium);
   text-transform: uppercase;
   letter-spacing: var(--letter-spacing-wide);
   color: var(--color-text-muted);
   white-space: nowrap;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .bd-table tbody tr:hover td {
+    background: var(--color-surface);
+  }
 }
 
 .bd-table tbody tr:last-child td {
@@ -298,7 +518,7 @@ textarea.bd-field__control {
   font-size: var(--font-size-sm);
 }
 
-/* Список. */
+/* ---------- Список ---------- */
 
 .bd-list {
   display: flex;
@@ -308,7 +528,7 @@ textarea.bd-field__control {
   list-style: none;
   border: var(--border-width) solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--color-surface);
+  background: var(--color-surface-raised);
   overflow: hidden;
 }
 
@@ -317,7 +537,8 @@ textarea.bd-field__control {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
+  min-height: calc(var(--row-height) + var(--space-3));
+  padding: var(--space-2) var(--space-3);
   border-bottom: var(--border-width) solid var(--color-border);
 }
 
@@ -328,14 +549,16 @@ textarea.bd-field__control {
 .bd-list__main {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: var(--space-0);
   min-width: 0;
 }
 
 .bd-list__title {
+  overflow: hidden;
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-medium);
   color: var(--color-text);
+  text-overflow: ellipsis;
 }
 
 .bd-list__description {
@@ -344,8 +567,10 @@ textarea.bd-field__control {
 }
 
 .bd-list__meta {
-  font-size: var(--font-size-xs);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
   color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
@@ -361,52 +586,74 @@ textarea.bd-field__control {
   text-align: center;
   color: var(--color-text-muted);
   font-size: var(--font-size-sm);
-  background-color: var(--color-surface-sunken);
+  background-color: var(--color-surface);
 }
 
-/* Вкладки. */
+/* ---------- Вкладки: сегменты с чернильным активным ---------- */
 
 .bd-tabs-wrapper {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
 .bd-tabs {
   display: flex;
-  gap: var(--space-1);
+  gap: var(--space-4);
+  overflow-x: auto;
   border-bottom: var(--border-width) solid var(--color-border);
+  scrollbar-width: none;
 }
 
 .bd-tabs__tab {
-  padding: var(--space-2) var(--space-3);
-  border: var(--border-width) solid transparent;
-  border-bottom: none;
-  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control-height);
+  padding: 0;
+  border: 0;
   background: transparent;
   color: var(--color-text-muted);
   font-family: inherit;
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-medium);
+  white-space: nowrap;
   cursor: pointer;
-  transition:
-    background-color var(--duration-fast) var(--ease-standard),
-    color var(--duration-fast) var(--ease-standard);
+  transition: color var(--duration-fast) var(--ease-standard);
 }
 
-.bd-tabs__tab:hover:not(:disabled) {
-  background: var(--color-surface-sunken);
-  color: var(--color-text);
+.bd-tabs__tab::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--border-width) * -1);
+  height: var(--border-width-accent);
+  background: transparent;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .bd-tabs__tab:hover:not(:disabled) {
+    color: var(--color-text);
+  }
 }
 
 .bd-tabs__tab[aria-selected='true'] {
-  background: var(--color-text);
-  border-color: var(--color-border);
-  color: var(--color-surface);
+  color: var(--color-text);
+}
+
+.bd-tabs__tab[aria-selected='true']::after {
+  background: var(--color-border-strong);
+}
+
+.bd-tabs__tab:focus-visible {
+  outline-offset: calc(var(--focus-ring-offset) * -1);
 }
 
 .bd-tabs__tab:disabled {
   cursor: not-allowed;
-  opacity: 0.5;
+  opacity: 0.45;
 }
 
 .bd-tabs__panel {
@@ -415,17 +662,17 @@ textarea.bd-field__control {
   color: var(--color-text);
 }
 
-/* Метка статуса: смысл не только в цвете — текст, форма и узор. */
+/* ---------- Метка статуса: глиф и подпись ---------- */
 
 .bd-status {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
-  height: calc(var(--control-height) - var(--space-4));
+  gap: var(--space-1);
+  height: var(--control-height-xs);
   padding: 0 var(--space-2);
-  border: var(--border-width) solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
   color: var(--color-text);
   font-size: var(--font-size-xs);
   font-weight: var(--font-weight-medium);
@@ -433,44 +680,63 @@ textarea.bd-field__control {
 }
 
 .bd-status__mark {
-  width: var(--size-status-mark);
-  height: var(--size-status-mark);
-  border: var(--border-width) solid var(--color-text);
-  background-color: transparent;
+  color: var(--color-text);
 }
 
-/* Узор метки задаёт класс из patterns.css: форма и текст несут смысл, а не цвет. */
-.bd-status--accent .bd-status__mark {
-  background-color: var(--color-accent);
+.bd-status--warning {
   border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.bd-status--warning .bd-status__mark {
+  color: var(--color-accent-text);
+}
+
+.bd-status--danger .bd-status__mark {
+  color: var(--color-danger);
 }
 
 .bd-status--success .bd-status__mark {
-  background-color: var(--color-text);
-}
-
-.bd-status--running .bd-status__mark,
-.bd-status--warning .bd-status__mark,
-.bd-status--danger .bd-status__mark {
-  background-color: var(--color-surface);
+  color: var(--color-success);
 }
 
 .bd-status__label {
   color: var(--color-text);
 }
 
-/* Пустое состояние. */
+/* ---------- Пустое состояние: глиф на дизер-поле ---------- */
 
 .bd-empty {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-8) var(--space-4);
-  border: var(--border-width) solid var(--color-border);
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-8) var(--space-5);
+  border: var(--border-width) dashed var(--color-border);
   border-radius: var(--radius-md);
-  background-color: var(--color-surface-sunken);
+  background-color: var(--color-surface);
   text-align: center;
+}
+
+.bd-empty--compact {
+  padding: var(--space-5) var(--space-4);
+}
+
+.bd-empty__glyph {
+  display: grid;
+  place-items: center;
+  padding: var(--space-3);
+  margin-bottom: var(--space-2);
+  border: var(--border-width) solid var(--color-border-strong);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  box-shadow: var(--shadow-md);
+}
+
+.bd-empty--compact .bd-empty__glyph {
+  padding: var(--space-2);
+  box-shadow: var(--shadow-sm);
 }
 
 .bd-empty__title {
@@ -480,7 +746,7 @@ textarea.bd-field__control {
 }
 
 .bd-empty__description {
-  max-width: var(--content-max-width);
+  max-width: var(--content-narrow-width);
   font-size: var(--font-size-sm);
   color: var(--color-text-muted);
 }
@@ -491,9 +757,10 @@ textarea.bd-field__control {
   gap: var(--space-2);
   flex-wrap: wrap;
   justify-content: center;
+  margin-top: var(--space-2);
 }
 
-/* Заголовок раздела. */
+/* ---------- Заголовок раздела: пиксельная метка и дизерная линейка ---------- */
 
 .bd-section {
   display: flex;
@@ -504,22 +771,31 @@ textarea.bd-field__control {
 .bd-section__header {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
+  min-height: var(--control-height-sm);
 }
 
 .bd-section__title {
-  font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-semibold);
+  font-family: var(--font-pixel);
+  font-size: var(--font-size-pixel-sm);
+  letter-spacing: var(--letter-spacing-pixel);
+  line-height: 1;
   text-transform: uppercase;
-  letter-spacing: var(--letter-spacing-wide);
-  color: var(--color-text-muted);
+  color: var(--color-text);
   white-space: nowrap;
+  -webkit-font-smoothing: none;
+}
+
+.bd-section__count {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  color: var(--color-text-muted);
 }
 
 .bd-section__rule {
   flex: 1 1 auto;
-  height: var(--pattern-stripe-gap);
-  background-color: var(--color-surface-sunken);
+  height: var(--dither-tile);
+  opacity: 0.7;
 }
 
 .bd-section__actions {
@@ -529,108 +805,219 @@ textarea.bd-field__control {
   flex-wrap: wrap;
 }
 
-/* Уведомление. */
+/* ---------- Алерт ---------- */
 
 .bd-alert {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
-  border: var(--border-width) solid var(--color-border-strong);
-  border-left-width: var(--border-width-accent);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-sunken);
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-left: var(--border-width-accent) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
   font-size: var(--font-size-sm);
 }
 
-.bd-alert__title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-weight: var(--font-weight-semibold);
+.bd-alert__marker {
+  display: grid;
+  place-items: center;
+  flex: none;
+  height: calc(var(--font-size-sm) * var(--line-height-normal));
   color: var(--color-text);
 }
 
-.bd-alert__marker {
-  width: var(--size-status-mark);
-  height: var(--size-status-mark);
-  border: var(--border-width) solid var(--color-text);
-  background-color: var(--color-text);
+.bd-alert__content {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
 }
 
-.bd-alert--info {
-  background: var(--color-accent-soft);
-  border-color: var(--color-accent);
-}
-
-.bd-alert--info .bd-alert__marker {
-  background-color: var(--color-accent);
-  border-color: var(--color-accent);
-}
-
-.bd-alert--success {
-  background: var(--color-success-soft);
-  border-color: var(--color-border-strong);
-}
-
-.bd-alert--warning {
-  background: var(--color-warning-soft);
-  border-color: var(--color-border-strong);
-}
-
-.bd-alert--error {
-  background: var(--color-danger-soft);
-  border-color: var(--color-border-strong);
+.bd-alert__title {
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text);
 }
 
 .bd-alert__body {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  color: var(--color-text);
+  color: var(--color-text-muted);
 }
 
-/* Метка. */
+.bd-alert__action {
+  flex: none;
+}
+
+.bd-alert--info {
+  border-left-color: var(--color-border-strong);
+}
+
+.bd-alert--success {
+  border-left-color: var(--color-success);
+}
+
+.bd-alert--success .bd-alert__marker {
+  color: var(--color-success);
+}
+
+.bd-alert--warning {
+  border-left-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.bd-alert--warning .bd-alert__marker {
+  color: var(--color-accent-text);
+}
+
+.bd-alert--error {
+  border-left-color: var(--color-danger);
+  background: var(--color-danger-soft);
+}
+
+.bd-alert--error .bd-alert__marker {
+  color: var(--color-danger);
+}
+
+/* ---------- Метка ---------- */
 
 .bd-badge {
   display: inline-flex;
   align-items: center;
-  height: calc(var(--control-height) - var(--space-4));
+  gap: var(--space-1);
+  max-width: 100%;
+  height: var(--size-badge);
   padding: 0 var(--space-2);
   border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-sunken);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
   color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-2xs);
   font-weight: var(--font-weight-medium);
+  line-height: 1;
   white-space: nowrap;
+  vertical-align: middle;
 }
 
+.bd-badge__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bd-badge__glyph {
+  width: var(--size-status-mark);
+  height: var(--size-status-mark);
+}
+
+/* Тег: роль, вид, счётчик — чернильная рамка. */
 .bd-badge--accent {
-  background: var(--color-accent-soft);
-  border-color: var(--color-accent);
-  color: var(--color-accent);
+  border-color: var(--color-text-muted);
+  color: var(--color-text);
 }
 
 .bd-badge--success {
-  background: var(--color-success-soft);
-  border-color: var(--color-border-strong);
+  color: var(--color-text);
+}
+
+.bd-badge--success .bd-badge__glyph {
   color: var(--color-success);
 }
 
+/* Ожидание человека — единственный акцентный статус. */
 .bd-badge--warning {
-  background: var(--color-warning-soft);
-  border-color: var(--color-border-strong);
-  color: var(--color-warning);
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
+  color: var(--color-text);
+}
+
+.bd-badge--warning .bd-badge__glyph {
+  color: var(--color-accent-text);
 }
 
 .bd-badge--danger {
   background: var(--color-danger-soft);
-  border-color: var(--color-border-strong);
+  border-color: var(--color-danger);
+  color: var(--color-text);
+}
+
+.bd-badge--danger .bd-badge__glyph {
   color: var(--color-danger);
 }
 
-/* Горизонтальный ряд. */
+/* ---------- Клавиша ---------- */
+
+.bd-kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: var(--size-kbd);
+  height: var(--size-kbd);
+  padding: 0 var(--space-1);
+  border: var(--border-width) solid var(--color-border);
+  border-bottom-width: var(--border-width-accent);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  line-height: 1;
+}
+
+.bd-kbd-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0);
+}
+
+/* ---------- Пиксельный прогресс: ячейки ---------- */
+
+.bd-progress {
+  display: flex;
+  gap: var(--border-width);
+  height: var(--size-progress-height);
+}
+
+.bd-progress__cell {
+  flex: 1 1 0;
+  min-width: var(--border-width);
+  max-width: var(--space-5);
+  background: var(--color-border);
+}
+
+.bd-progress__cell--done {
+  background: var(--color-text);
+}
+
+.bd-progress__cell--active {
+  color: var(--color-text);
+  background-color: currentColor;
+  -webkit-mask-image: var(--dither-50);
+  mask-image: var(--dither-50);
+  -webkit-mask-size: var(--dither-tile) var(--dither-tile);
+  mask-size: var(--dither-tile) var(--dither-tile);
+  animation: bd-dither-march var(--duration-march) steps(4) infinite;
+}
+
+.bd-progress__cell--waiting {
+  background: var(--color-accent);
+}
+
+.bd-progress__cell--failed {
+  background: var(--color-danger);
+}
+
+/* ---------- Обрезка с подсказкой ---------- */
+
+.bd-truncate {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- Ряды и стопки ---------- */
 
 .bd-row {
   display: flex;
@@ -651,4 +1038,210 @@ textarea.bd-field__control {
 
 .bd-stack--tight {
   gap: var(--space-2);
+}
+
+/* ---------- Заголовок поверхности ---------- */
+
+.bd-surface-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  padding-bottom: var(--space-4);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+
+.bd-surface-header__text {
+  display: flex;
+  flex: 1 1 var(--size-grid-min);
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.bd-surface-header__eyebrow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--color-text-muted);
+  font-family: var(--font-pixel);
+  font-size: var(--font-size-pixel-sm);
+  letter-spacing: var(--letter-spacing-pixel);
+  line-height: 1;
+  text-transform: uppercase;
+  -webkit-font-smoothing: none;
+}
+
+.bd-surface-header__eyebrow > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Значение контекста — обычным шрифтом: длинные имена не читаются пикселем. */
+.bd-surface-header__context {
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  letter-spacing: normal;
+  text-transform: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+.bd-surface-header__context a {
+  color: inherit;
+}
+
+.bd-surface-header__title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.bd-surface-header__title {
+  font-size: var(--font-size-2xl);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: var(--letter-spacing-tight);
+}
+
+.bd-surface-header__meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.bd-surface-header__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+/* ---------- Состояние ошибки ---------- */
+
+.bd-error-state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  border: var(--border-width) solid var(--color-danger);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+}
+
+.bd-error-state__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.bd-error-state__code {
+  color: var(--color-danger);
+  font-family: var(--font-pixel);
+  font-size: var(--font-size-pixel);
+  letter-spacing: var(--letter-spacing-pixel);
+  -webkit-font-smoothing: none;
+}
+
+.bd-error-state__title {
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+}
+
+.bd-error-state__body {
+  max-width: var(--content-narrow-width);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.bd-error-state__details {
+  max-width: 100%;
+  overflow: auto;
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  background: var(--color-surface-sunken);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  white-space: pre-wrap;
+}
+
+/* ---------- Скелетоны поверхностей ---------- */
+
+.bd-skeleton-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.bd-skeleton--line {
+  height: var(--space-3);
+}
+
+.bd-skeleton--title {
+  width: 40%;
+  height: var(--space-5);
+}
+
+.bd-skeleton--row {
+  height: var(--row-height);
+}
+
+.bd-skeleton--card {
+  height: calc(var(--row-height) * 3);
+}
+
+.bd-skeleton-columns {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(var(--size-board-column-min), var(--size-board-column-max));
+  gap: var(--space-3);
+  overflow: hidden;
+}
+
+.bd-skeleton-column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* ---------- Метрика ---------- */
+
+.bd-metric {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+}
+
+.bd-metric__label {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.bd-metric__value {
+  font-family: var(--font-pixel);
+  font-size: var(--font-size-pixel-xl);
+  letter-spacing: var(--letter-spacing-pixel);
+  line-height: 1;
+  -webkit-font-smoothing: none;
+}
+
+.bd-metric__hint {
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
 }

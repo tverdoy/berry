@@ -1,5 +1,8 @@
 import type { ReactNode } from 'react';
 
+import type { GlyphName } from '../glyphs';
+import { Glyph } from './Glyph';
+
 export type StatusTone = 'neutral' | 'accent' | 'success' | 'running' | 'warning' | 'danger';
 
 export interface StatusLabelProps {
@@ -9,27 +12,25 @@ export interface StatusLabelProps {
   className?: string;
 }
 
-/**
- * Узор метки статуса: разные состояния отличаются формой и текстом,
- * а не только цветом (требование доступности дизайн-системы).
- */
-const TONE_PATTERN: Record<StatusTone, string> = {
-  neutral: '',
-  accent: '',
-  success: '',
-  running: 'bd-pattern--pixels',
-  warning: 'bd-pattern--ink-stripes',
-  danger: 'bd-pattern--dots',
+/** Глиф тона: форма отличает статус в монохроме. */
+const TONE_GLYPH: Record<StatusTone, GlyphName> = {
+  neutral: 'idle',
+  accent: 'queued',
+  success: 'done',
+  running: 'running',
+  warning: 'waiting',
+  danger: 'error',
 };
 
-/** Метка статуса: подпись состояния плюс узорной маркер. */
+/**
+ * Метка статуса: битмап-глиф и подпись. Смысл передают форма глифа и текст,
+ * цвет — только усиление (спека `design-language`).
+ */
 export function StatusLabel({ tone = 'neutral', label, title, className }: StatusLabelProps) {
   const classes = ['bd-status', `bd-status--${tone}`, className ?? ''].filter(Boolean).join(' ');
-  const markClasses = ['bd-status__mark', TONE_PATTERN[tone]].filter(Boolean).join(' ');
-
   return (
-    <span className={classes} title={title}>
-      <span className={markClasses} aria-hidden="true" />
+    <span className={classes} title={title} data-tone={tone}>
+      <Glyph name={TONE_GLYPH[tone]} size="sm" className="bd-status__mark" />
       <span className="bd-status__label">{label}</span>
     </span>
   );

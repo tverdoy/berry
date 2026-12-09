@@ -1,5 +1,6 @@
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 
+import { plural } from '../../app/format';
 import {
   canManageMcpServers,
   canManageRepository,
@@ -8,13 +9,24 @@ import {
   canReadRepository,
   canReadTools,
 } from '../../app/permissions';
+import { useProject } from '../../app/use-project';
 import { useResource } from '../../app/use-resource';
 import { useWorkspaceRole } from '../../app/use-workspace-role';
-import { Alert, Badge } from '../../design/components';
+import {
+  Alert,
+  Badge,
+  Button,
+  ErrorState,
+  Glyph,
+  Skeleton,
+  StatusGlyph,
+  SurfaceHeader,
+} from '../../design/components';
 import { McpServersCard } from './McpServersCard';
 import { RepositoryCard } from './RepositoryCard';
 import { ToolPolicyCard } from './ToolPolicyCard';
 import { fetchMcpServers, fetchRepository, fetchToolCatalog } from './api';
+import './project-tools.css';
 
 /**
  * Поверхность тулзов проекта: репозиторий, политика тулзов и MCP-серверы.
@@ -27,6 +39,7 @@ export function ProjectToolsPage() {
   const workspaceId = params.workspaceId ?? '';
   const projectId = params.projectId ?? '';
   const role = useWorkspaceRole(workspaceId);
+  const project = useProject(workspaceId, projectId);
 
   const canReadPolicy = canReadTools(role);
   const canReadRepo = canReadRepository(role);
@@ -55,19 +68,56 @@ export function ProjectToolsPage() {
 
   const tools = catalog.data?.tools ?? [];
   const mcpServers = servers.data?.servers ?? [];
+  const settingsPath = `/workspaces/${workspaceId}/projects/${projectId}/settings`;
+  const refreshing =
+    (catalog.loading && catalog.data !== null) ||
+    (servers.loading && servers.data !== null) ||
+    (repository.loading && repository.data !== null);
 
   return (
-    <div className="page">
-      <header className="page__header">
-        <div className="page__title-row">
-          <h1>Тулзы и песочница</h1>
-          {role ? <Badge variant="accent">{role}</Badge> : null}
-        </div>
-        <p className="page__subtitle">
-          Настройки проекта для работы агента: репозиторий, режимы тулзов и MCP-серверы. Секреты
-          вводятся один раз и обратно не читаются.
-        </p>
-      </header>
+    <div className="page pt-page" data-testid="project-tools-page">
+      <SurfaceHeader
+        eyebrow={
+          <>
+            <Glyph name="terminal" size="sm" />
+            <span>Тулзы</span>
+            <span className="bd-surface-header__context">{project?.name ?? '…'}</span>
+          </>
+        }
+        title="Тулзы и песочница"
+        badges={role ? <Badge variant="accent">{role}</Badge> : null}
+        meta={
+          <>
+            {!repository.loading && repository.data !== null ? (
+              <StatusGlyph
+                status={repository.data.configured ? 'done' : 'idle'}
+                label={
+                  repository.data.configured ? 'репозиторий подключён' : 'репозиторий не подключён'
+                }
+              />
+            ) : null}
+            {catalog.data ? (
+              <span className="bd-num">{plural(tools.length, 'тулз', 'тулза', 'тулзов')}</span>
+            ) : null}
+            {servers.data ? (
+              <span className="bd-num">
+                {plural(mcpServers.length, 'MCP-сервер', 'MCP-сервера', 'MCP-серверов')}
+              </span>
+            ) : null}
+            <Link to={settingsPath}>Все настройки проекта</Link>
+          </>
+        }
+        actions={
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={refreshing}
+            onClick={() => void reloadAll()}
+          >
+            Обновить
+          </Button>
+        }
+      />
 
       {role !== null && !(canManagePolicy && canManageRepo && canManageMcp) ? (
         <Alert variant="warning" title="Только чтение" role="alert">
@@ -77,21 +127,27 @@ export function ProjectToolsPage() {
       ) : null}
 
       {catalog.error ? (
-        <Alert variant="error" title="Не удалось загрузить каталог тулзов" role="alert">
+        <ErrorState
+          title="Не удалось загрузить каталог тулзов"
+          onRetry={() => void catalog.reload()}
+        >
           {catalog.error}
-        </Alert>
+        </ErrorState>
       ) : null}
 
       {repository.error ? (
-        <Alert variant="error" title="Не удалось загрузить настройки репозитория" role="alert">
+        <ErrorState
+          title="Не удалось загрузить настройки репозитория"
+          onRetry={() => void repository.reload()}
+        >
           {repository.error}
-        </Alert>
+        </ErrorState>
       ) : null}
 
       {servers.error ? (
-        <Alert variant="error" title="Не удалось загрузить MCP-серверы" role="alert">
+        <ErrorState title="Не удалось загрузить MCP-серверы" onRetry={() => void servers.reload()}>
           {servers.error}
-        </Alert>
+        </ErrorState>
       ) : null}
 
       <div className="pt-stack">
@@ -104,21 +160,30 @@ export function ProjectToolsPage() {
           onChanged={reloadAll}
         />
 
-        <ToolPolicyCard
-          workspaceId={workspaceId}
-          projectId={projectId}
-          tools={tools}
-          canManage={canManagePolicy}
-          onChanged={reloadAll}
-        />
+        {catalog.loading && !catalog.data ? (
+          <Skeleton variant="rows" count={5} label="Загрузка каталога тулзов…" />
+        ) : (
+          <ToolPolicyCard
+            workspaceId={workspaceId}
+            projectId={projectId}
+            tools={tools}
+            canManage={canManagePolicy}
+            onChanged={reloadAll}
+          />
+        )}
 
-        <McpServersCard
-          workspaceId={workspaceId}
-          projectId={projectId}
-          servers={mcpServers}
-          canManage={canManageMcp}
-          onChanged={reloadAll}
-        />
+        {servers.loading && !servers.data ? (
+          <Skeleton variant="rows" count={3} label="Загрузка MCP-серверов…" />
+        ) : (
+          <McpServersCard
+            workspaceId={workspaceId}
+            projectId={projectId}
+            servers={mcpServers}
+            canManage={canManageMcp}
+            actionVariant="secondary"
+            onChanged={reloadAll}
+          />
+        )}
       </div>
     </div>
   );
