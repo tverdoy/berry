@@ -41,6 +41,12 @@ export class ApiError extends Error {
 }
 
 let csrfToken: string | null = null;
+let unauthorizedHandler: (() => void) | null = null;
+
+/** Регистрирует глобальный обработчик 401 (сброс сессии в SessionProvider). */
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
 
 /** Сохраняет CSRF-токен сессии: ответы входа и /api/auth/me. */
 export function setCsrfToken(token: string | null): void {
@@ -95,7 +101,16 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
       signal: options.signal,
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
     });
-  } catch {
+  } catch (cause) {
+    // Отмена запроса через AbortController не является сетевой ошибкой (D13).
+    if (
+      (typeof DOMException !== 'undefined' &&
+        cause instanceof DOMException &&
+        cause.name === 'AbortError') ||
+      (cause instanceof Error && cause.name === 'AbortError')
+    ) {
+      throw cause;
+    }
     throw new ApiError({
       status: 0,
       code: 'network_error',
@@ -111,7 +126,16 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
   const payload = parseJson(raw);
 
   if (!response.ok) {
-    throw toApiError(response.status, payload);
+    const apiError = toApiError(response.status, payload);
+    if (
+      response.status === 401 &&
+      unauthorizedHandler &&
+      !path.startsWith('/auth/login') &&
+      !path.startsWith('/auth/me')
+    ) {
+      unauthorizedHandler();
+    }
+    throw apiError;
   }
 
   return payload as T;

@@ -37,7 +37,9 @@ export interface StreamClient {
 
 const DEFAULT_BASE_DELAY_MS = 500;
 const DEFAULT_MAX_DELAY_MS = 8000;
-const FRAME_SEPARATOR = '\n\n';
+const TERMINAL_HTTP_STATUSES = new Set([401, 403, 404]);
+const FRAME_SPLIT_RE = /\r?\n\r?\n/;
+const LINE_SPLIT_RE = /\r?\n/;
 
 /**
  * Клиент потока сессии поверх fetch.
@@ -87,6 +89,12 @@ export function createStreamClient(options: StreamClientOptions): StreamClient {
           signal: controller.signal,
         });
 
+        if (TERMINAL_HTTP_STATUSES.has(response.status)) {
+          stopped = true;
+          options.onStatus('stopped');
+          options.onError(`Поток недоступен: HTTP ${response.status}`);
+          return;
+        }
         if (response.status === 409) {
           const code = await readErrorCode(response);
           if (code === 'stream_cursor_expired') {
@@ -102,7 +110,11 @@ export function createStreamClient(options: StreamClientOptions): StreamClient {
         attempt = 0;
         options.onStatus('live');
         await readFrames(response.body, (frame) => {
-          cursor = Math.max(cursor, frame.seq);
+          // Скалярная дедупликация для per-session потока `/agent-sessions/{id}/stream` (D13).
+          if (frame.seq <= cursor) {
+            return;
+          }
+          cursor = frame.seq;
           options.onFrame(frame);
         });
         if (stopped || current !== generation) {
@@ -178,15 +190,15 @@ async function readFrames(
         break;
       }
       buffer += decoder.decode(value, { stream: true });
-      let boundary = buffer.indexOf(FRAME_SEPARATOR);
-      while (boundary !== -1) {
-        const raw = buffer.slice(0, boundary);
-        buffer = buffer.slice(boundary + FRAME_SEPARATOR.length);
+      let match = FRAME_SPLIT_RE.exec(buffer);
+      while (match !== null) {
+        const raw = buffer.slice(0, match.index);
+        buffer = buffer.slice(match.index + match[0].length);
         const frame = parseFrame(raw);
         if (frame) {
           onFrame(frame);
         }
-        boundary = buffer.indexOf(FRAME_SEPARATOR);
+        match = FRAME_SPLIT_RE.exec(buffer);
       }
     }
     buffer += decoder.decode();
@@ -205,7 +217,7 @@ function parseFrame(raw: string): AgentStreamFrame | null {
   let event: string | null = null;
   const data: string[] = [];
 
-  for (const line of raw.split('\n')) {
+  for (const line of raw.split(LINE_SPLIT_RE)) {
     if (!line || line.startsWith(':')) {
       continue;
     }

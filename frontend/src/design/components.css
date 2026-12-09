@@ -1245,3 +1245,101 @@ textarea.bd-field__control {
   font-family: var(--font-mono);
   font-size: var(--font-size-2xs);
 }
+
+/* ---------- ConfirmDialog, Tooltip и MarkdownView (v2 Tactical Editorial) ---------- */
+
+.bd-confirm__text {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-normal);
+}
+
+.bd-tooltip {
+  z-index: var(--z-popover);
+  max-width: var(--size-popover);
+  padding: var(--space-1) var(--space-2);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-inverse-bg);
+  color: var(--color-inverse-text);
+  font-size: var(--font-size-2xs);
+  line-height: var(--line-height-snug);
+  box-shadow: var(--shadow-sm);
+}
+
+.bd-markdown {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-normal);
+  color: var(--color-text);
+  word-break: break-word;
+}
+
+.bd-markdown p,
+.bd-markdown ul,
+.bd-markdown ol,
+.bd-markdown blockquote {
+  margin: 0;
+}
+
+.bd-markdown ul,
+.bd-markdown ol {
+  padding-left: var(--space-5);
+}
+
+.bd-markdown code {
+  padding: 0 var(--space-1);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-code-scale);
+}
+
+.bd-markdown__code-block {
+  position: relative;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+}
+
+.bd-markdown__code-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding: var(--space-1) var(--space-2);
+  border-bottom: var(--border-width) solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.bd-markdown__pre {
+  margin: 0;
+  padding: var(--space-3);
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-normal);
+}
+
+.bd-markdown__pre code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.bd-markdown__unsafe-link {
+  color: var(--color-text-muted);
+  text-decoration: line-through;
+}
+
+.bd-diff-line--add {
+  background: var(--color-diff-add-bg);
+  color: var(--color-diff-add);
+}
+
+.bd-diff-line--remove {
+  background: var(--color-diff-remove-bg);
+  color: var(--color-diff-remove);
+}
