@@ -63,7 +63,7 @@ test('admin настраивает провайдера, модель, цепо�
   try {
     await page.goto(`/workspaces/${workspaceId}/providers`);
     await expect(page.getByRole('heading', { name: 'Провайдеры моделей' })).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Providers' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Провайдеры' })).toBeVisible();
 
     // Создание провайдера: ключ вводится один раз и обратно не читается.
     const providerName = `Провайдер e2e ${suffix}`;
@@ -224,7 +224,7 @@ test('member не управляет провайдерами, а изменяю
     await expect(page.getByRole('heading', { name: 'Провайдеры моделей' })).toBeVisible();
 
     // Пункт меню скрыт: право управления провайдерами есть только у owner и admin.
-    await expect(page.getByRole('link', { name: 'Providers' })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Провайдеры' })).toHaveCount(0);
 
     // Экран сообщает о недостатке прав и не показывает управляющих элементов.
     await expect(page.getByTestId('providers-permission-warning')).toContainText(

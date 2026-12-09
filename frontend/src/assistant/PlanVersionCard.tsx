@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { APPROVAL_STATUS_LABELS } from '../api/types';
 import type { ApprovalStatus } from '../api/types';
 import { formatDateTime } from '../app/format';
-import { Alert, Badge, Button } from '../design/components';
+import { Alert, Badge, Button, Glyph } from '../design/components';
 import type { BadgeVariant } from '../design/components';
 import type { PlanVersionView } from './office-views';
 
@@ -55,7 +55,10 @@ export function PlanVersionCard({
       data-status={approval.status}
     >
       <header className="assistant-plan-version__header">
-        <span className="assistant-plan-version__title">Новая версия плана</span>
+        <span className="assistant-plan-version__title">
+          <Glyph name="graph" size="sm" />
+          Новая версия плана
+        </span>
         <Badge variant={STATUS_VARIANTS[approval.status]}>
           {APPROVAL_STATUS_LABELS[approval.status]}
         </Badge>

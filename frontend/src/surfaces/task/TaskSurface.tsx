@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 
 import { errorMessage } from '../../api/client';
 import {
@@ -22,7 +22,22 @@ import {
   canWriteWorkflow,
 } from '../../app/permissions';
 import { useWorkspaceRole } from '../../app/use-workspace-role';
-import { Alert, Badge, Button, Card } from '../../design/components';
+import { formatRelative, plural } from '../../app/format';
+import {
+  Alert,
+  Badge,
+  Button,
+  Dialog,
+  EmptyState,
+  ErrorState,
+  Glyph,
+  PixelProgress,
+  Skeleton,
+  StatusGlyph,
+  SurfaceHeader,
+} from '../../design/components';
+import type { ProgressCell } from '../../design/components';
+import { statusGlyph } from '../../design/status';
 import { TaskAcceptanceCard } from './TaskAcceptanceCard';
 import { TaskArtifactsCard } from './TaskArtifactsCard';
 import { TaskCommentsCard } from './TaskCommentsCard';
@@ -80,6 +95,7 @@ export function TaskSurface({ params: routeParams }: SurfaceComponentProps) {
 
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState(false);
 
   // Активный шаг: у него своя сессия, по её потоку приходят вопросы и решения.
   const activeSessionId = useMemo(() => findActiveSessionId(data), [data]);
@@ -165,19 +181,34 @@ export function TaskSurface({ params: routeParams }: SurfaceComponentProps) {
     );
   }
 
+  const boardPath = `/workspaces/${params.workspaceId ?? ''}/projects/${params.projectId ?? ''}/board`;
+
   if (card.notFound) {
     return (
       <div className="page" data-testid="task-surface">
-        <header className="page__header">
-          <div className="page__title-row">
-            <h1>Задача</h1>
-          </div>
-        </header>
-        <Alert variant="warning" title="Задача не найдена" role="alert">
-          <span data-testid="task-not-found">
-            Задача не найдена или принадлежит другому проекту.
-          </span>
-        </Alert>
+        <SurfaceHeader
+          eyebrow={
+            <>
+              <Glyph name="board" size="sm" />
+              <span>Задача</span>
+            </>
+          }
+          title="Задача"
+        />
+        <EmptyState
+          glyph="search"
+          title="Задача не найдена"
+          description={
+            <span data-testid="task-not-found">
+              Задача не найдена или принадлежит другому проекту.
+            </span>
+          }
+          action={
+            <Link className="bd-button bd-button--secondary bd-button--sm" to={boardPath}>
+              Открыть доску
+            </Link>
+          }
+        />
       </div>
     );
   }
@@ -185,9 +216,9 @@ export function TaskSurface({ params: routeParams }: SurfaceComponentProps) {
   if (card.loading && !data) {
     return (
       <div className="page" data-testid="task-surface">
-        <p className="page__subtitle" data-testid="task-loading">
-          Загрузка карточки задачи…
-        </p>
+        <div data-testid="task-loading">
+          <Skeleton variant="lines" count={6} label="Загрузка карточки задачи…" />
+        </div>
       </div>
     );
   }
@@ -195,14 +226,9 @@ export function TaskSurface({ params: routeParams }: SurfaceComponentProps) {
   if (!data) {
     return (
       <div className="page" data-testid="task-surface">
-        <Alert variant="error" title="Карточка задачи недоступна" role="alert">
+        <ErrorState title="Карточка задачи недоступна" onRetry={() => void card.reload()}>
           {card.error ?? 'Не удалось загрузить карточку задачи.'}
-        </Alert>
-        <div className="bd-row">
-          <Button variant="primary" onClick={() => void card.reload()}>
-            Повторить
-          </Button>
-        </div>
+        </ErrorState>
       </div>
     );
   }
@@ -211,28 +237,55 @@ export function TaskSurface({ params: routeParams }: SurfaceComponentProps) {
   const isFinal = TASK_FINAL_STATUSES.includes(task.status);
   const acceptances = data.approvals.filter((approval) => approval.kind === 'task_acceptance');
   const planVersions = data.approvals.filter((approval) => approval.kind === 'plan_change');
+  const pendingQuestions = data.questions.filter(
+    (question) => question.status === 'pending',
+  ).length;
+  const pendingApprovals = data.approvals.filter(
+    (approval) => approval.status === 'pending',
+  ).length;
+  const waitingHuman = pendingQuestions + pendingApprovals > 0;
+  const workflowPath = `/workspaces/${params.workspaceId ?? ''}/projects/${params.projectId ?? ''}/tasks/${task.id}/workflow`;
 
   return (
-    <div className="page" data-testid="task-surface">
-      <header className="page__header">
-        <div className="page__title-row">
-          <h1>{task.title}</h1>
-          <div className="bd-row">
+    <div className="page task-surface" data-testid="task-surface">
+      <SurfaceHeader
+        eyebrow={
+          <>
+            <Glyph name="board" size="sm" />
+            <span>Задача</span>
+            <span className="bd-surface-header__context">
+              <Link to={boardPath}>Доска</Link> /{' '}
+              <span className="bd-mono">#{task.id.slice(0, 8)}</span>
+            </span>
+          </>
+        }
+        title={task.title}
+        badges={
+          <>
             <span data-testid="task-status" data-status={task.status}>
-              <Badge variant={TASK_STATUS_VARIANTS[task.status]}>
+              <Badge variant={TASK_STATUS_VARIANTS[task.status]} glyph={statusGlyph(task.status)}>
                 {TASK_STATUS_LABELS[task.status]}
               </Badge>
             </span>
             {task.current_role ? (
               <span data-testid="task-current-role">
-                <Badge variant="accent">{roleLabel(task.current_role)}</Badge>
+                <Badge variant="accent" glyph="agent">
+                  {roleLabel(task.current_role)}
+                </Badge>
               </span>
             ) : null}
-            {role ? <Badge>{role}</Badge> : null}
-          </div>
-        </div>
-        {task.description ? <p className="page__subtitle">{task.description}</p> : null}
-      </header>
+          </>
+        }
+        meta={
+          <>
+            <span>создана {formatRelative(task.created_at)}</span>
+            <span>обновлена {formatRelative(task.updated_at)}</span>
+            {role ? <span>вы: {role}</span> : null}
+          </>
+        }
+      />
+
+      {task.description ? <p className="task-brief">{task.description}</p> : null}
 
       {!canRead ? (
         <Alert variant="warning" title="Нет доступа к задаче" role="alert">
@@ -252,88 +305,213 @@ export function TaskSurface({ params: routeParams }: SurfaceComponentProps) {
         </Alert>
       ) : null}
 
-      <div className="task-stack">
-        {canWrite && !isFinal ? (
-          <Card title="Действия" description="Отмена задачи переводит шаг и ожидания в отмену.">
-            {cancelError ? (
-              <Alert variant="error" title="Задача не отменена" role="alert">
-                {cancelError}
-              </Alert>
+      <div className="task-layout">
+        <div className="task-stack">
+          {waitingHuman ? (
+            <div className="task-attention" role="status">
+              <Glyph name="waiting" size="sm" />
+              <span>
+                Задача ждёт вас:{' '}
+                {[
+                  pendingQuestions > 0
+                    ? plural(pendingQuestions, 'вопрос', 'вопроса', 'вопросов')
+                    : null,
+                  pendingApprovals > 0
+                    ? plural(pendingApprovals, 'подтверждение', 'подтверждения', 'подтверждений')
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' и ')}
+              </span>
+            </div>
+          ) : null}
+
+          {data.questions.length > 0 ? (
+            <TaskQuestionCard
+              questions={data.questions}
+              canAnswer={canAnswer}
+              onAnswer={handleAnswer}
+            />
+          ) : null}
+
+          {acceptances.length > 0 ? (
+            <TaskAcceptanceCard
+              approvals={acceptances}
+              canDecide={canDecide}
+              onDecide={handleDecide}
+            />
+          ) : null}
+
+          {planVersions.length > 0 ? (
+            <TaskPlanVersionCard
+              approvals={planVersions}
+              canDecide={canDecide}
+              onDecide={handleDecide}
+            />
+          ) : null}
+
+          <TaskStepsCard steps={data.steps} handoffs={data.handoffs} />
+
+          {canReadWorkflowPlan ? (
+            <>
+              <TaskPlanCard
+                plan={plan.data}
+                loading={plan.loading}
+                error={plan.error}
+                notFound={plan.notFound}
+              />
+              <TaskRunCard
+                run={run.data?.run ?? null}
+                attempts={run.data?.attempts ?? []}
+                loading={run.loading}
+                error={run.error}
+                notFound={run.notFound}
+                canWrite={canWriteWorkflowPlan}
+                onRestart={handleRestart}
+                onBudgetChange={handleBudget}
+              />
+            </>
+          ) : (
+            <Alert variant="warning" title="План недоступен" role="alert">
+              В этой роли план и прогон задачи недоступны.
+            </Alert>
+          )}
+
+          {canReadArtifactList ? (
+            <TaskArtifactsCard artifacts={artifacts} />
+          ) : (
+            <Alert variant="warning" title="Артефакты недоступны" role="alert">
+              В этой роли артефакты задачи недоступны.
+            </Alert>
+          )}
+
+          <TaskCommentsCard
+            comments={data.comments}
+            canComment={canWrite}
+            onSubmit={handleComment}
+          />
+        </div>
+
+        <aside className="task-inspector" aria-label="Сводка задачи">
+          <section className="task-inspector__block">
+            <h2 className="task-inspector__label">Статус</h2>
+            <StatusGlyph status={task.status} label={TASK_STATUS_LABELS[task.status]} size="md" />
+            {data.steps.length > 0 ? (
+              <PixelProgress cells={stepProgress(data.steps)} label="Шаги задачи" />
             ) : null}
-            <div className="bd-row">
+          </section>
+
+          <dl className="task-inspector__facts">
+            <div>
+              <dt>Роль</dt>
+              <dd>{task.current_role ? roleLabel(task.current_role) : '—'}</dd>
+            </div>
+            <div>
+              <dt>Шагов</dt>
+              <dd className="bd-num">{data.steps.length}</dd>
+            </div>
+            <div>
+              <dt>Вопросов</dt>
+              <dd className="bd-num">{data.questions.length}</dd>
+            </div>
+            <div>
+              <dt>Артефактов</dt>
+              <dd className="bd-num">{data.artifacts.length}</dd>
+            </div>
+            <div>
+              <dt>Комментариев</dt>
+              <dd className="bd-num">{data.comments.length}</dd>
+            </div>
+          </dl>
+
+          {canReadWorkflowPlan ? (
+            <Link className="task-inspector__link" to={workflowPath}>
+              <Glyph name="graph" size="sm" />
+              Граф воркфлоу
+              <Glyph name="arrow" size="sm" />
+            </Link>
+          ) : null}
+
+          {canWrite && !isFinal ? (
+            <section className="task-inspector__block task-inspector__danger">
+              <h2 className="task-inspector__label">Действия</h2>
+              <p className="task-inspector__hint">
+                Отмена задачи переводит шаг и ожидания в отмену.
+              </p>
+              {cancelError ? (
+                <Alert variant="error" title="Задача не отменена" role="alert">
+                  {cancelError}
+                </Alert>
+              ) : null}
               <Button
                 variant="danger"
+                size="sm"
+                fullWidth
                 loading={cancelling}
                 data-testid="task-cancel"
-                onClick={() => void handleCancel()}
+                onClick={() => setConfirmCancel(true)}
               >
                 Отменить задачу
               </Button>
-            </div>
-          </Card>
-        ) : null}
+            </section>
+          ) : null}
 
-        {isFinal ? (
-          <Alert variant="info" title="Задача в итоговом статусе">
-            <span data-testid="task-final-notice">
-              Новые действия недоступны: задача в статусе «{TASK_STATUS_LABELS[task.status]}».
-            </span>
-          </Alert>
-        ) : null}
-
-        <TaskStepsCard steps={data.steps} handoffs={data.handoffs} />
-
-        {canReadWorkflowPlan ? (
-          <>
-            <TaskPlanCard
-              plan={plan.data}
-              loading={plan.loading}
-              error={plan.error}
-              notFound={plan.notFound}
-            />
-            <TaskRunCard
-              run={run.data?.run ?? null}
-              attempts={run.data?.attempts ?? []}
-              loading={run.loading}
-              error={run.error}
-              notFound={run.notFound}
-              canWrite={canWriteWorkflowPlan}
-              onRestart={handleRestart}
-              onBudgetChange={handleBudget}
-            />
-          </>
-        ) : (
-          <Alert variant="warning" title="План недоступен" role="alert">
-            В этой роли план и прогон задачи недоступны.
-          </Alert>
-        )}
-
-        <TaskQuestionCard
-          questions={data.questions}
-          canAnswer={canAnswer}
-          onAnswer={handleAnswer}
-        />
-
-        <TaskAcceptanceCard approvals={acceptances} canDecide={canDecide} onDecide={handleDecide} />
-
-        <TaskPlanVersionCard
-          approvals={planVersions}
-          canDecide={canDecide}
-          onDecide={handleDecide}
-        />
-
-        {canReadArtifactList ? (
-          <TaskArtifactsCard artifacts={artifacts} />
-        ) : (
-          <Alert variant="warning" title="Артефакты недоступны" role="alert">
-            В этой роли артефакты задачи недоступны.
-          </Alert>
-        )}
-
-        <TaskCommentsCard comments={data.comments} canComment={canWrite} onSubmit={handleComment} />
+          {isFinal ? (
+            <Alert variant="info" title="Задача в итоговом статусе">
+              <span data-testid="task-final-notice">
+                Новые действия недоступны: задача в статусе «{TASK_STATUS_LABELS[task.status]}».
+              </span>
+            </Alert>
+          ) : null}
+        </aside>
       </div>
+
+      <Dialog
+        open={confirmCancel}
+        onClose={() => setConfirmCancel(false)}
+        title="Отменить задачу?"
+        description="Активный шаг остановится, вопросы и подтверждения перейдут в отмену. Действие необратимо."
+        testId="task-cancel-dialog"
+        footer={
+          <>
+            <Button variant="ghost" size="sm" onClick={() => setConfirmCancel(false)}>
+              Оставить
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              data-testid="task-cancel-confirm"
+              loading={cancelling}
+              onClick={() => {
+                setConfirmCancel(false);
+                void handleCancel();
+              }}
+            >
+              Отменить задачу
+            </Button>
+          </>
+        }
+      />
     </div>
   );
+}
+
+/** Ячейки прогресса по шагам задачи. */
+function stepProgress(steps: TaskCard['steps']): ProgressCell[] {
+  return steps.slice(-16).map((step) => {
+    switch (step.status) {
+      case 'succeeded':
+        return 'done';
+      case 'running':
+        return 'active';
+      case 'waiting_human':
+        return 'waiting';
+      case 'failed':
+        return 'failed';
+      default:
+        return 'pending';
+    }
+  });
 }
 
 /**

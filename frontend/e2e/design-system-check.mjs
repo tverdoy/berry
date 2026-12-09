@@ -1,11 +1,16 @@
 /**
- * Проверка дизайн-системы berry.
+ * Проверка дизайн-языка berry: Dither / Bitmap (change premium-dither-frontend, D10).
  *
- * Модуль решает три задачи (D12, D13):
- *  - находит прямые цвета и размеры в исходниках компонентов и поверхностей;
- *  - проверяет инварианты палитры 1-bit: монохромная база, один акцент,
- *    сплошные границы 1px, плоские тени, тёмная тема как инверсия;
- *  - считает контраст текста в светлой и тёмной темах.
+ * Модуль решает четыре задачи:
+ *  - находит прямые цвета, прямые размеры, декоративные градиенты, размытые тени
+ *    и glassmorphism (backdrop-filter) в исходниках приложения;
+ *  - проверяет инварианты палитры «бумага/чернила»: нейтральный хром, ровно один
+ *    сигнальный акцент, узкие семантические чернила (danger/ok), угольный фон
+ *    тёмной темы (не #000000), плоские тени без размытия, тайлы Bayer 4×4;
+ *  - считает контраст текста (≥ 4.5:1) и границ контролов (≥ 3.0:1) в светлой
+ *    и тёмной темах, разрешая трёхслойные ссылки `var(--...)`;
+ *  - проверяет отсутствие растровых изображений в дизайн-системе (разрешены
+ *    локальные шрифты woff2/ttf и SVG data-URI в tokens.css).
  *
  * Запуск отдельно: node e2e/design-system-check.mjs
  * Из e2e-сценария проверка вызывается теми же функциями.
@@ -27,9 +32,13 @@ export const DESIGN_DIR = path.join(SRC_DIR, 'design');
 export const SURFACES_DIR = path.join(SRC_DIR, 'surfaces');
 /** Файл токенов — единственное место, где цвет и размер задаются явно. */
 export const TOKENS_REL = 'src/design/tokens.css';
-/** Файл растровых примитивов — единственное место, где допустимы градиентные функции. */
+/** Файл шрифтов — единственное место с локальными url() на woff2/ttf. */
+export const FONTS_REL = 'src/design/fonts.css';
+/** Файлы растровых и дизер-примитивов: здесь градиентные функции рисуют сетку. */
 export const PATTERNS_REL = 'src/design/patterns.css';
+export const DITHER_REL = 'src/design/dither.css';
 
+const GRADIENT_ALLOWED = new Set([PATTERNS_REL, DITHER_REL]);
 const SOURCE_EXTENSIONS = new Set(['.css', '.ts', '.tsx']);
 const RASTER_EXTENSIONS = new Set([
     '.png',
@@ -77,8 +86,8 @@ const HEX_PATTERN = /#[0-9a-fA-F]{3,8}\b/g;
 const FUNCTIONAL_COLOR_PATTERN = /\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color-mix|color)\(/g;
 const LENGTH_PATTERN = /(\d*\.?\d+)(px|rem|em|pt|pc|in|cm|mm|q|vh|vw|vmin|vmax|ch|ex)\b/g;
 const GRADIENT_PATTERN = /\b(?:repeating-)?(?:linear|radial|conic)-gradient\(/g;
-const URL_PATTERN = /url\(/g;
-const DECLARATION_PATTERN = /^\s*[-a-zA-Z][-a-zA-Z0-9]*\s*:\s*(.+?);?\s*$/;
+const URL_PATTERN = /url\(\s*(['"]?)([^)'"]+)\1\s*\)/g;
+const DECLARATION_PATTERN = /^\s*([-a-zA-Z][-a-zA-Z0-9]*)\s*:\s*(.+?);?\s*$/;
 
 /**
  * Нарушение правила дизайн-системы.
@@ -111,10 +120,10 @@ function listSourceFiles(dir) {
     return files;
 }
 
-/** Значение строки объявления CSS или null. */
-function declarationValue(line) {
+/** Имя и значение строки объявления CSS или null. */
+function parseDeclaration(line) {
     const match = DECLARATION_PATTERN.exec(line);
-    return match ? match[1] : null;
+    return match ? { prop: match[1].toLowerCase(), value: match[2] } : null;
 }
 
 /**
@@ -131,6 +140,10 @@ export function findColorViolations(file, text) {
 
     lines.forEach((line, index) => {
         const lineNumber = index + 1;
+        const trimmed = line.trim();
+        if (trimmed.startsWith('/*') || trimmed.startsWith('*') || trimmed.startsWith('//')) {
+            return;
+        }
         const withoutUrls = line.replace(/url\([^)]*\)/g, 'url()');
 
         for (const match of withoutUrls.matchAll(HEX_PATTERN)) {
@@ -153,13 +166,16 @@ export function findColorViolations(file, text) {
             });
         }
 
-        // Именованный цвет ищется и в значениях CSS, и в инлайн-стилях.
         const styleMatch = /style=\{\{([\s\S]*?)\}\}/.exec(line);
-        const value = isCss ? declarationValue(line) : styleMatch ? styleMatch[1] : null;
+        const decl = isCss ? parseDeclaration(line) : null;
+        const value = isCss ? (decl?.value ?? null) : styleMatch ? styleMatch[1] : null;
         if (value === null) {
             return;
         }
-        for (const word of value.split(/[^a-zA-Z-]+/)) {
+        // Содержимое `content: '...'` в CSS не является именем цвета.
+        const cleaned =
+            isCss && decl?.prop === 'content' ? value.replace(/'[^']*'|"[^"]*"/g, '') : value;
+        for (const word of cleaned.split(/[^a-zA-Z-]+/)) {
             const name = word.toLowerCase();
             if (!name || COLOR_KEYWORDS.has(name) || !NAMED_COLORS.has(name)) {
                 continue;
@@ -196,11 +212,11 @@ export function findSizeViolations(file, text) {
         }
 
         if (file.endsWith('.css')) {
-            const value = declarationValue(line);
-            if (value === null) {
+            const decl = parseDeclaration(line);
+            if (!decl) {
                 return;
             }
-            for (const match of value.matchAll(LENGTH_PATTERN)) {
+            for (const match of decl.value.matchAll(LENGTH_PATTERN)) {
                 violations.push({
                     file,
                     line: lineNumber,
@@ -214,6 +230,10 @@ export function findSizeViolations(file, text) {
 
         const styleMatch = /style=\{\{([\s\S]*?)\}\}/.exec(line);
         if (!styleMatch) {
+            return;
+        }
+        // CSS-переменная раскладки (`--split-size`) передаётся динамически из JS.
+        if (/['"]--[a-z0-9-]+['"]\s*:/.test(styleMatch[1])) {
             return;
         }
         for (const match of styleMatch[1].matchAll(LENGTH_PATTERN)) {
@@ -242,14 +262,14 @@ export function findSizeViolations(file, text) {
 }
 
 /**
- * Ищет градиентные функции: допустимы только в файле растровых примитивов.
+ * Ищет градиентные функции: допустимы только в файлах паттернов/дизера.
  *
  * @param {string} file
  * @param {string} text
  * @returns {Violation[]}
  */
 export function findGradientViolations(file, text) {
-    if (relative(file) === PATTERNS_REL) {
+    if (GRADIENT_ALLOWED.has(file) || GRADIENT_ALLOWED.has(relative(file))) {
         return [];
     }
     const violations = [];
@@ -267,45 +287,109 @@ export function findGradientViolations(file, text) {
     return violations;
 }
 
-/** Разбирает hex-цвет в каналы RGB. */
+/**
+ * Ищет размытые тени и glassmorphism (`backdrop-filter`) в CSS (спека `design-language`).
+ *
+ * @param {string} file
+ * @param {string} text
+ * @returns {Violation[]}
+ */
+export function findBlurViolations(file, text) {
+    if (!file.endsWith('.css')) {
+        return [];
+    }
+    const violations = [];
+    text.split(/\r?\n/).forEach((line, index) => {
+        const decl = parseDeclaration(line);
+        if (!decl) {
+            return;
+        }
+        if (decl.prop === 'backdrop-filter' || decl.prop === '-webkit-backdrop-filter') {
+            if (decl.value !== 'none') {
+                violations.push({
+                    file,
+                    line: index + 1,
+                    kind: 'blur',
+                    snippet: decl.prop + ': ' + decl.value,
+                    message: 'размытие фона (backdrop-filter) запрещено дизайн-языком',
+                });
+            }
+            return;
+        }
+        if (decl.prop === 'filter' && /\bblur\(/i.test(decl.value)) {
+            violations.push({
+                file,
+                line: index + 1,
+                kind: 'blur',
+                snippet: decl.value,
+                message: 'фильтр blur() запрещён дизайн-языком',
+            });
+            return;
+        }
+        if (decl.prop === 'box-shadow' && decl.value !== 'none') {
+            // Допускаются ссылки на токены (`var(--shadow-*)`) или плоские inset-рамки с blur = 0.
+            if (/^var\(--shadow-[a-z0-9-]+\)$/.test(decl.value)) {
+                return;
+            }
+            const tokens = decl.value
+                .replace(/\binset\b/g, '')
+                .trim()
+                .split(/\s+/);
+            // 3-й аргумент box-shadow — радиус размытия: обязан быть 0.
+            if (tokens.length >= 3 && tokens[2] !== '0') {
+                violations.push({
+                    file,
+                    line: index + 1,
+                    kind: 'blur',
+                    snippet: decl.value,
+                    message: 'размытая тень box-shadow запрещена (размытие ' + tokens[2] + ')',
+                });
+            }
+        }
+    });
+    return violations;
+}
+
+/** Разбирает hex-цвет `#rgb` или `#rrggbb` в RGB. */
 export function parseHexColor(value) {
-    const hex = value.trim().replace('#', '').toLowerCase();
-    if (!/^[0-9a-f]{3,8}$/.test(hex)) {
+    const trimmed = value.trim();
+    const short = /^#([0-9a-fA-F]{3})$/.exec(trimmed);
+    if (short) {
+        const [r, g, b] = short[1].split('').map((digit) => Number.parseInt(digit + digit, 16));
+        return { r, g, b };
+    }
+    const full = /^#([0-9a-fA-F]{6})$/.exec(trimmed);
+    if (!full) {
         return null;
     }
-    const expanded =
-        hex.length === 3 || hex.length === 4
-            ? hex
-                  .split('')
-                  .map((char) => char + char)
-                  .join('')
-            : hex;
     return {
-        r: parseInt(expanded.slice(0, 2), 16),
-        g: parseInt(expanded.slice(2, 4), 16),
-        b: parseInt(expanded.slice(4, 6), 16),
+        r: Number.parseInt(full[1].slice(0, 2), 16),
+        g: Number.parseInt(full[1].slice(2, 4), 16),
+        b: Number.parseInt(full[1].slice(4, 6), 16),
     };
 }
 
-/** Относительная яркость по WCAG. */
+/** Относительная яркость по WCAG 2.1. */
 export function relativeLuminance(color) {
     const channel = (value) => {
-        const ratio = value / 255;
-        return ratio <= 0.03928 ? ratio / 12.92 : Math.pow((ratio + 0.055) / 1.055, 2.4);
+        const normalized = value / 255;
+        return normalized <= 0.03928
+            ? normalized / 12.92
+            : Math.pow((normalized + 0.055) / 1.055, 2.4);
     };
     return 0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b);
 }
 
-/** Контраст двух цветов по WCAG. */
+/** Контраст пары цветов по WCAG 2.1. */
 export function contrastRatio(first, second) {
-    const a = relativeLuminance(first);
-    const b = relativeLuminance(second);
-    const light = Math.max(a, b);
-    const dark = Math.min(a, b);
-    return (light + 0.05) / (dark + 0.05);
+    const l1 = relativeLuminance(first);
+    const l2 = relativeLuminance(second);
+    const lighter = Math.max(l1, l2);
+    const darker = Math.min(l1, l2);
+    return (lighter + 0.05) / (darker + 0.05);
 }
 
-/** Оттенок цвета в градусах. */
+/** Тон цвета в градусах [0..360). */
 function hue(color) {
     const max = Math.max(color.r, color.g, color.b);
     const min = Math.min(color.r, color.g, color.b);
@@ -347,7 +431,7 @@ function cssBlock(text, startIndex) {
     return null;
 }
 
-/** Карта токенов блока. */
+/** Карта `--token -> значение` внутри блока CSS. */
 function tokenMap(body) {
     const tokens = new Map();
     const pattern = /--([a-z0-9-]+)\s*:\s*([^;]+);/g;
@@ -357,11 +441,30 @@ function tokenMap(body) {
     return tokens;
 }
 
+/** Разрешает ссылки `var(--primitive)` в значениях токенов. */
+function resolveToken(name, themeMap, fallbackMap, seen = new Set()) {
+    if (seen.has(name)) {
+        return null;
+    }
+    seen.add(name);
+    const raw = themeMap.get(name) ?? fallbackMap.get(name);
+    if (!raw) {
+        return null;
+    }
+    const ref = /^var\(--([a-z0-9-]+)\)$/.exec(raw);
+    if (ref) {
+        return resolveToken(ref[1], themeMap, fallbackMap, seen);
+    }
+    return raw;
+}
+
 /**
- * Инварианты палитры 1-bit и контраст текста.
+ * Инварианты дизайн-языка Dither/Bitmap:
+ * палитра бумаги/чернил, один сигнальный акцент, угольная тёмная тема,
+ * тайлы Bayer, плоские тени, контраст текста ≥ 4.5:1 и контролов ≥ 3:1.
  *
  * @param {string} tokensText содержимое tokens.css
- * @returns {{ errors: Violation[], warnings: Violation[], themes: object }}
+ * @returns {{ errors: Violation[], warnings: Violation[], themes: { light: Map<string, string>, dark: Map<string, string> } }}
  */
 export function checkPalette(tokensText) {
     const errors = [];
@@ -374,138 +477,275 @@ export function checkPalette(tokensText) {
 
     const rootIndex = tokensText.indexOf(':root');
     const rootBlock = rootIndex === -1 ? null : cssBlock(tokensText, rootIndex);
-    const darkIndex = tokensText.indexOf('prefers-color-scheme: dark');
-    const darkBlock = darkIndex === -1 ? null : cssBlock(tokensText, darkIndex);
+    const darkAttrIndex = tokensText.indexOf(":root[data-theme='dark']");
+    const darkAttrBlock = darkAttrIndex === -1 ? null : cssBlock(tokensText, darkAttrIndex);
+    const darkMediaIndex = tokensText.indexOf('prefers-color-scheme: dark');
+    const darkMediaBlock = darkMediaIndex === -1 ? null : cssBlock(tokensText, darkMediaIndex);
 
     if (!rootBlock) {
         push(errors, 1, 'palette', ':root', 'в tokens.css нет блока :root');
-        return { errors, warnings, themes: {} };
+        return { errors, warnings, themes: { light: new Map(), dark: new Map() } };
     }
-    if (!darkBlock) {
-        push(errors, 1, 'palette', 'dark', 'в tokens.css нет тёмной темы');
-        return { errors, warnings, themes: {} };
+    if (!darkAttrBlock) {
+        push(errors, 1, 'palette', 'dark', "в tokens.css нет блока :root[data-theme='dark']");
+        return { errors, warnings, themes: { light: new Map(), dark: new Map() } };
+    }
+    if (!darkMediaBlock) {
+        push(errors, 1, 'palette', 'dark', 'в tokens.css нет системной тёмной темы');
+        return { errors, warnings, themes: { light: new Map(), dark: new Map() } };
     }
 
-    const light = tokenMap(rootBlock.body);
-    const dark = tokenMap(darkBlock.body);
+    const lightRaw = tokenMap(rootBlock.body);
+    const darkAttrRaw = tokenMap(darkAttrBlock.body);
+    const darkMediaRaw = tokenMap(darkMediaBlock.body);
 
-    /*
-     * Тёмная тема — инверсия той же палитры: набор цветовых токенов тот же.
-     * Остальные токены (типографика, отступы, радиусы) от темы не зависят
-     * и переопределяться не обязаны.
-     */
+    const resolveAll = (rawMap) => {
+        const resolved = new Map();
+        for (const name of rawMap.keys()) {
+            const value = resolveToken(name, rawMap, lightRaw);
+            if (value !== null) {
+                resolved.set(name, value);
+            }
+        }
+        return resolved;
+    };
+
+    const light = resolveAll(lightRaw);
+    const dark = resolveAll(darkAttrRaw);
+    const darkMedia = resolveAll(darkMediaRaw);
+
+    // Все цветовые токены светлой темы переопределены в обоих блоках тёмной темы.
     const colorTokens = (tokens) =>
         [...tokens.keys()].filter((name) => name.startsWith('color-')).sort();
 
     const lightNames = colorTokens(light);
-    const darkNames = colorTokens(dark);
-    const missingInDark = lightNames.filter((name) => !dark.has(name));
-    const extraInDark = darkNames.filter((name) => !light.has(name));
-    for (const name of missingInDark) {
-        push(errors, 1, 'palette', name, 'цветовой токен не переопределён в тёмной теме');
-    }
-    for (const name of extraInDark) {
-        push(errors, 1, 'palette', name, 'цветовой токен есть только в тёмной теме');
+    for (const [label, darkMap] of [
+        ['data-theme=dark', dark],
+        ['prefers-color-scheme: dark', darkMedia],
+    ]) {
+        const darkNames = colorTokens(darkMap);
+        for (const name of lightNames.filter((item) => !darkMap.has(item))) {
+            push(errors, 1, 'palette', name, `цветовой токен не переопределён в ${label}`);
+        }
+        for (const name of darkNames.filter((item) => !light.has(item))) {
+            push(errors, 1, 'palette', name, `цветовой токен есть только в ${label}`);
+        }
     }
 
+    // Тёмная тема — угольная бумага, не чистый чёрный #000000 (спека `design-language`).
+    const darkBg = parseHexColor(dark.get('color-bg') ?? '');
+    if (!darkBg || (darkBg.r === 0 && darkBg.g === 0 && darkBg.b === 0)) {
+        push(
+            errors,
+            1,
+            'palette',
+            'color-bg',
+            'фон тёмной темы должен быть угольным, а не #000000',
+        );
+    }
+
+    // Запрет декоративных градиентов в токенах.
     for (const [name, value] of light) {
         if (/gradient/i.test(value)) {
             push(errors, 1, 'gradient', name, 'градиент в токенах запрещён');
         }
     }
 
-    for (const name of ['border-width', 'border-width-accent']) {
-        const value = light.get(name);
-        if (value !== '1px') {
-            push(errors, 1, 'border', name, 'граница должна быть сплошной 1px, а не ' + value);
+    // Базовая граница — 1px; акцентная граница — 1px или 2px.
+    if (light.get('border-width') !== '1px') {
+        push(errors, 1, 'border', 'border-width', 'базовая граница должна быть 1px');
+    }
+    const accentBorder = light.get('border-width-accent');
+    if (accentBorder !== '1px' && accentBorder !== '2px') {
+        push(
+            errors,
+            1,
+            'border',
+            'border-width-accent',
+            'акцентная граница должна быть 1px или 2px',
+        );
+    }
+
+    // Тени — плоские: размытие 0.
+    for (const name of ['shadow-sm', 'shadow-md', 'shadow-lg']) {
+        const value = light.get(name) ?? '';
+        const parts = value.split(/\s+/);
+        if (parts.length < 4 || parts[2] !== '0') {
+            push(errors, 1, 'shadow', name, 'тень должна быть плоской (размытие 0), а не ' + value);
         }
     }
 
-    for (const [name, value] of light) {
-        if (!name.startsWith('shadow-')) {
-            continue;
-        }
-        const lengths = [...value.matchAll(/(\d*\.?\d+)(px|rem|em)/g)].map((match) => match[1]);
-        if (lengths.length >= 3 && lengths[2] !== '0') {
-            push(errors, 1, 'shadow', name, 'тень должна быть плоской (без размытия)');
+    // Дизер-тайлы Bayer 4×4 заданы SVG data-URI.
+    for (const level of ['6', '12', '25', '50', '75']) {
+        const token = light.get(`dither-${level}`) ?? '';
+        if (!token.startsWith('url("data:image/svg+xml,')) {
+            push(errors, 1, 'dither', `dither-${level}`, 'тайл Bayer должен быть SVG data-URI');
         }
     }
 
+    // Хром — нейтральная шкала «бумага/чернила»; один сигнальный акцент; семантика danger/ok.
     const accentFamily = new Set([
         'color-accent',
         'color-accent-hover',
         'color-accent-soft',
-        'color-focus',
+        'color-accent-text',
+        'color-warning',
+        'color-warning-soft',
+        'color-selection',
     ]);
-    for (const [name, value] of light) {
-        if (!name.startsWith('color-') || accentFamily.has(name)) {
-            continue;
-        }
-        const color = parseHexColor(value);
-        if (!color) {
-            continue;
-        }
-        if (color.r !== color.g || color.g !== color.b) {
-            push(errors, 1, 'palette', name, 'монохромная база: цвет должен быть серым');
-        }
-    }
+    const semanticFamily = new Set([
+        'color-danger',
+        'color-danger-hover',
+        'color-danger-soft',
+        'color-on-danger',
+        'color-success',
+        'color-success-soft',
+    ]);
 
-    const accentColor = parseHexColor(light.get('color-accent') ?? '');
-    for (const name of ['color-accent-hover', 'color-accent-soft']) {
-        const color = parseHexColor(light.get(name) ?? '');
-        if (!accentColor || !color) {
-            continue;
-        }
-        const delta = Math.abs(hue(accentColor) - hue(color));
-        if (delta > 20) {
-            push(errors, 1, 'palette', name, 'акцент должен оставаться одним цветом');
-        }
-    }
-
-    const contrastPairs = [
-        ['color-text', 'color-bg'],
-        ['color-text', 'color-surface'],
-        ['color-text', 'color-surface-sunken'],
-        ['color-text-muted', 'color-bg'],
-        ['color-text-muted', 'color-surface'],
-        ['color-text-subtle', 'color-bg'],
-        ['color-text-subtle', 'color-surface'],
-        ['color-accent', 'color-surface'],
-        ['color-accent', 'color-surface-sunken'],
-        ['color-on-accent', 'color-accent'],
-        ['color-focus', 'color-bg'],
-        ['color-border-strong', 'color-surface'],
-    ];
-
-    const themes = { light: light, dark: dark };
-    for (const [themeName, tokens] of Object.entries(themes)) {
-        for (const [foreground, background] of contrastPairs) {
-            const front = parseHexColor(tokens.get(foreground) ?? '');
-            const back = parseHexColor(tokens.get(background) ?? '');
-            if (!front || !back) {
+    for (const [themeName, tokens] of [
+        ['светлая', light],
+        ['тёмная', dark],
+    ]) {
+        for (const [name, value] of tokens) {
+            if (!name.startsWith('color-') || accentFamily.has(name) || semanticFamily.has(name)) {
                 continue;
             }
-            const ratio = contrastRatio(front, back);
-            if (ratio < 4.5) {
+            const rgb = parseHexColor(value);
+            if (!rgb) {
                 push(
                     errors,
                     1,
-                    'contrast',
-                    foreground + ' на ' + background,
-                    'контраст ' + ratio.toFixed(2) + ':1 ниже 4.5:1 (' + themeName + ')',
+                    'palette',
+                    name,
+                    `${themeName}: цвет не в формате #rrggbb: ${value}`,
+                );
+                continue;
+            }
+            const spread = Math.max(rgb.r, rgb.g, rgb.b) - Math.min(rgb.r, rgb.g, rgb.b);
+            if (spread > 24) {
+                push(
+                    errors,
+                    1,
+                    'palette',
+                    name,
+                    `${themeName}: цвет хрома ${value} слишком хроматичен (разброс каналов ${spread} > 24)`,
+                );
+            }
+        }
+
+        // Все производные сигнала принадлежат одному акценту (в пределах 30° по тону).
+        const accentColor = parseHexColor(tokens.get('color-accent') ?? '');
+        for (const name of ['color-accent-hover', 'color-accent-soft', 'color-accent-text']) {
+            const color = parseHexColor(tokens.get(name) ?? '');
+            if (!accentColor || !color) {
+                push(errors, 1, 'palette', name, `${themeName}: некорректный цвет акцента`);
+                continue;
+            }
+            const diff = Math.abs(hue(accentColor) - hue(color));
+            const delta = Math.min(diff, 360 - diff);
+            if (delta > 30) {
+                push(
+                    errors,
+                    1,
+                    'palette',
+                    name,
+                    `${themeName}: производный цвет акцента уходит в другой тон (разница ${Math.round(delta)}°)`,
                 );
             }
         }
     }
 
-    return { errors, warnings, themes };
+    // Контраст текста ≥ 4.5:1 и границ контролов ≥ 3.0:1 в обеих темах (WCAG AA).
+    const textPairs = [
+        ['color-text', 'color-bg'],
+        ['color-text', 'color-surface'],
+        ['color-text', 'color-surface-raised'],
+        ['color-text', 'color-surface-sunken'],
+        ['color-text', 'color-accent-soft'],
+        ['color-text', 'color-danger-soft'],
+        ['color-text', 'color-success-soft'],
+        ['color-text-muted', 'color-bg'],
+        ['color-text-muted', 'color-surface'],
+        ['color-text-muted', 'color-surface-raised'],
+        ['color-text-muted', 'color-surface-sunken'],
+        ['color-text-subtle', 'color-bg'],
+        ['color-text-subtle', 'color-surface'],
+        ['color-text-subtle', 'color-surface-raised'],
+        ['color-text-subtle', 'color-surface-sunken'],
+        ['color-accent-text', 'color-bg'],
+        ['color-accent-text', 'color-surface'],
+        ['color-accent-text', 'color-surface-raised'],
+        ['color-accent-text', 'color-accent-soft'],
+        ['color-on-accent', 'color-accent'],
+        ['color-on-accent', 'color-accent-hover'],
+        ['color-danger', 'color-bg'],
+        ['color-danger', 'color-surface'],
+        ['color-danger', 'color-surface-raised'],
+        ['color-danger', 'color-danger-soft'],
+        ['color-on-danger', 'color-danger'],
+        ['color-success', 'color-bg'],
+        ['color-success', 'color-surface'],
+        ['color-success', 'color-surface-raised'],
+        ['color-success', 'color-success-soft'],
+        ['color-inverse-text', 'color-inverse-bg'],
+    ];
+
+    const uiPairs = [
+        ['color-control-border', 'color-bg'],
+        ['color-control-border', 'color-surface'],
+        ['color-control-border', 'color-surface-raised'],
+        ['color-border-strong', 'color-bg'],
+        ['color-border-strong', 'color-surface'],
+        ['color-border-strong', 'color-surface-raised'],
+        ['color-focus', 'color-bg'],
+        ['color-focus', 'color-surface'],
+        ['color-focus', 'color-surface-raised'],
+    ];
+
+    for (const [themeName, tokens] of [
+        ['светлая', light],
+        ['тёмная', dark],
+    ]) {
+        for (const [fgName, bgName] of textPairs) {
+            const fg = parseHexColor(tokens.get(fgName) ?? '');
+            const bg = parseHexColor(tokens.get(bgName) ?? '');
+            if (!fg || !bg) continue;
+            const ratio = contrastRatio(fg, bg);
+            if (ratio < 4.5) {
+                push(
+                    errors,
+                    1,
+                    'contrast',
+                    fgName + '/' + bgName,
+                    `${themeName}: контраст текста ${fgName} на ${bgName} равен ${ratio.toFixed(2)}:1 (нужно ≥ 4.5:1)`,
+                );
+            }
+        }
+        for (const [fgName, bgName] of uiPairs) {
+            const fg = parseHexColor(tokens.get(fgName) ?? '');
+            const bg = parseHexColor(tokens.get(bgName) ?? '');
+            if (!fg || !bg) continue;
+            const ratio = contrastRatio(fg, bg);
+            if (ratio < 3.0) {
+                push(
+                    errors,
+                    1,
+                    'contrast',
+                    fgName + '/' + bgName,
+                    `${themeName}: контраст контрола ${fgName} на ${bgName} равен ${ratio.toFixed(2)}:1 (нужно ≥ 3.0:1)`,
+                );
+            }
+        }
+    }
+
+    return { errors, warnings, themes: { light, dark } };
 }
 
 /**
- * Самопроверка детекторов: подставленный цвет, размер и градиент обязаны находиться,
- * а чистый образец на токенах — нет. Без неё проверка могла бы молчать вечно (D13).
+ * Самопроверка детекторов: подставленные нарушения должны находиться,
+ * а чистый образец — проходить без ложных срабатываний.
  *
- * @returns {Violation[]} замечания к самой проверке
+ * @returns {Violation[]}
  */
 export function selfTestDetectors() {
     const problems = [];
@@ -530,12 +770,19 @@ export function selfTestDetectors() {
     if (findGradientViolations(sample, plantedGradient).length === 0) {
         problems.push(problem('linear-gradient', 'self-test: проверка не нашла градиент'));
     }
+    const plantedBlur =
+        '.card {\n  box-shadow: 0 4px 12px var(--color-shadow);\n  backdrop-filter: blur(8px);\n}\n';
+    if (findBlurViolations(sample, plantedBlur).length < 2) {
+        problems.push(problem('blur', 'self-test: проверка не нашла размытие/стекло'));
+    }
 
-    const clean = '.card {\n  color: var(--color-text);\n  width: var(--size-card);\n}\n';
+    const clean =
+        '.card {\n  color: var(--color-text);\n  width: var(--size-card);\n  box-shadow: var(--shadow-sm);\n}\n';
     const cleanFound =
         findColorViolations(sample, clean).length +
         findSizeViolations(sample, clean).length +
-        findGradientViolations(sample, clean).length;
+        findGradientViolations(sample, clean).length +
+        findBlurViolations(sample, clean).length;
     if (cleanFound > 0) {
         problems.push(
             problem('var(--color-text)', 'self-test: проверка нашла нарушения в чистом образце'),
@@ -545,7 +792,7 @@ export function selfTestDetectors() {
 }
 
 /**
- * Полная проверка исходников: цвета, размеры, градиенты, палитра, растровые файлы.
+ * Полная проверка исходников: цвета, размеры, градиенты, размытие, палитра, растровые файлы.
  *
  * @returns {{ errors: Violation[], warnings: Violation[], palette: object }}
  */
@@ -560,29 +807,21 @@ export function runDesignChecks() {
         const text = readFileSync(file, 'utf8');
 
         const isTokens = rel === TOKENS_REL;
-        const isDesign = rel.startsWith('src/design/');
-        const isSurface = rel.startsWith('src/surfaces/');
 
         if (!isTokens) {
             for (const violation of findColorViolations(rel, text)) {
                 errors.push(violation);
             }
-        }
-
-        // Размеры задаются только токенами: дизайн-система и поверхности — ошибка,
-        // остальные слои (оболочка, ассистент, вход) — пока предупреждение.
-        for (const violation of findSizeViolations(rel, text)) {
-            if (isTokens) {
-                continue;
-            }
-            if (isDesign || isSurface) {
+            for (const violation of findSizeViolations(rel, text)) {
                 errors.push(violation);
-                continue;
             }
-            warnings.push(violation);
         }
 
         for (const violation of findGradientViolations(rel, text)) {
+            errors.push(violation);
+        }
+
+        for (const violation of findBlurViolations(rel, text)) {
             errors.push(violation);
         }
     }
@@ -597,7 +836,10 @@ export function runDesignChecks() {
     return { errors, warnings, palette };
 }
 
-/** Растровые файлы и url() в дизайн-системе запрещены. */
+/**
+ * Растровые изображения в дизайн-системе запрещены; допустимы только локальные
+ * файлы шрифтов в `src/design/fonts.css` и векторные SVG data-URI в `tokens.css`.
+ */
 function findRasterAssets() {
     const violations = [];
 
@@ -621,15 +863,25 @@ function findRasterAssets() {
                 });
             }
             if (entry.name.endsWith('.css')) {
+                const rel = relative(full);
                 const text = readFileSync(full, 'utf8');
                 text.split(/\r?\n/).forEach((line, index) => {
                     for (const match of line.matchAll(URL_PATTERN)) {
+                        const target = match[2];
+                        // Локальные шрифты в fonts.css разрешены.
+                        if (rel === FONTS_REL && /^\.\/fonts\/[^/]+\.(?:woff2|ttf)$/.test(target)) {
+                            continue;
+                        }
+                        // Векторные SVG data-URI (Bayer 4×4, шеврон) в tokens.css разрешены.
+                        if (rel === TOKENS_REL && target.startsWith('data:image/svg+xml,')) {
+                            continue;
+                        }
                         violations.push({
-                            file: relative(full),
+                            file: rel,
                             line: index + 1,
                             kind: 'raster',
                             snippet: match[0],
-                            message: 'ссылка на изображение в дизайн-системе запрещена',
+                            message: 'запрещённая ссылка url() в дизайн-системе: ' + target,
                         });
                     }
                 });
@@ -647,7 +899,7 @@ function main() {
     const lines = [];
 
     if (report.warnings.length > 0) {
-        lines.push('Предупреждения (прямые размеры вне дизайн-системы):');
+        lines.push('Предупреждения:');
         for (const warning of report.warnings) {
             lines.push('  ' + warning.file + ':' + warning.line + ' — ' + warning.message);
         }

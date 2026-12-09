@@ -1,113 +1,233 @@
 /*
- * Дизайн-токены berry: палитра 1-bit (D12).
+ * Дизайн-токены berry: язык Dither/Bitmap (change premium-dither-frontend, D2–D4).
  *
- * Правила палитры:
- *  - монохромная база: поверхность, граница, текст, приглушённый текст;
- *  - ровно один акцент (`--color-accent`) и его производные;
- *  - границы — сплошные толщиной 1px;
- *  - тени — плоские: смещение без размытия;
- *  - градиенты оформления запрещены: растровые примитивы из patterns.css
- *    собираются из жёстких геометрических фигур, а не из плавных переходов;
- *  - тёмная тема — инверсия той же палитры: набор токенов тот же,
- *    значения перевёрнуты по светлоте (255 - значение светлой темы);
- *    исключение — чернила тени: в тёмной теме тень остаётся глухой серой,
- *    иначе плоская тень на чёрном фоне не читается.
+ * Три слоя:
+ *  1. примитивы — шкалы бумаги, чернил, сигнала и семантических чернил;
+ *  2. семантика — роли цвета в интерфейсе (`--color-*`), их читают компоненты;
+ *  3. компонентные — размеры контролов, каркаса и раскладок.
  *
- * Токены — единственный источник цвета и размеров (D13): компоненты и
- * поверхности берут отсюда цвет, отступы, типографику и радиус.
+ * Правила языка:
+ *  - хром интерфейса — шкала «бумага/чернила» и ровно один сигнальный акцент;
+ *  - семантические чернила `danger` и `ok` — только в глифах, diff, алертах и
+ *    разрушающих действиях, всегда вместе с глифом и подписью;
+ *  - полутона и глубина — упорядоченным дизерингом (тайлы Bayer 4×4 ниже),
+ *    размытых теней и декоративных градиентов нет;
+ *  - текст на сигнальной заливке — чернила, белый запрещён (контраст < 4.5:1).
+ *
+ * Тема: `data-theme="light|dark"` на <html>; без атрибута — системная схема.
+ * Токены — единственный источник цвета и размеров: компоненты, поверхности и
+ * экраны не задают их напрямую.
  */
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 
-  /* Монохромная база: серые ступени и чернильный текст. */
-  --color-bg: #f2f2f2;
-  --color-surface: #ffffff;
-  --color-surface-raised: #ffffff;
-  --color-surface-sunken: #f2f2f2;
-  --color-border: #d4d4d4;
-  --color-border-strong: #111111;
-  --color-text: #111111;
-  --color-text-muted: #555555;
-  --color-text-subtle: #656565;
+  /* ---------- 1. Примитивы ---------- */
 
-  /* Единственный акцент палитры. */
-  --color-accent: #1f4bda;
-  --color-accent-hover: #16389f;
-  --color-accent-soft: #e6ecfd;
-  --color-on-accent: #ffffff;
-  --color-focus: #1f4bda;
+  /* Бумага: тёплая светлая шкала. */
+  --paper-0: #ffffff;
+  --paper-50: #fbfaf7;
+  --paper-100: #f4f2ec;
+  --paper-200: #ebe8e0;
+  --paper-300: #dad6cc;
+  --paper-500: #8a867c;
+  /* Чернила: тёплая тёмная шкала. */
+  --ink-900: #111110;
+  --ink-700: #2b2a27;
+  --ink-600: #5b5850;
+  --ink-500: #67645b;
+  /* Уголь: бумага тёмной темы. */
+  --coal-950: #0c0c0b;
+  --coal-900: #141413;
+  --coal-850: #1b1b19;
+  --coal-800: #23221f;
+  --coal-700: #2c2b28;
+  --coal-500: #6e6b64;
+  --chalk-100: #eceae3;
+  --chalk-300: #a19e95;
+  --chalk-400: #8f8c84;
+  /* Сигнал: единственный акцент (оранжевый пульта). */
+  --signal-500: #ff4f00;
+  --signal-600: #e84800;
+  --signal-700: #b83500;
+  --signal-100: #ffe6d9;
+  --signal-dark-500: #ff5a1f;
+  --signal-dark-400: #ff7a45;
+  --signal-dark-900: #3a1a0c;
+  /* Семантические чернила. */
+  --danger-700: #b3261e;
+  --danger-100: #f9e3e1;
+  --danger-dark-400: #ff6b5e;
+  --danger-dark-900: #3a1513;
+  --ok-700: #1f6e37;
+  --ok-100: #e1f0e5;
+  --ok-dark-400: #5bd27f;
+  --ok-dark-900: #11291a;
 
-  /*
-   * Состояния: монохромная шкала. Смысл состояния несёт текст, форма и узор,
-   * а не цвет (требование доступности), поэтому отдельных цветов у состояний нет.
-   */
-  --color-success: #111111;
-  --color-success-soft: #e6e6e6;
-  --color-warning: #555555;
-  --color-warning-soft: #e6e6e6;
-  --color-danger: #111111;
-  --color-danger-hover: #000000;
-  --color-danger-soft: #e6e6e6;
-  --color-on-danger: #ffffff;
+  /* ---------- 2. Семантика (светлая тема) ---------- */
 
-  /* Растровые примитивы: чернила узоров. */
-  --color-pattern-dot: #d4d4d4;
-  --color-pattern-pixel: #111111;
-  --color-pattern-grid: #e6e6e6;
-  /* Плоская тень: смещение без размытия. */
-  --color-shadow: #111111;
+  --color-bg: var(--paper-100);
+  --color-surface: var(--paper-50);
+  --color-surface-raised: var(--paper-0);
+  --color-surface-sunken: var(--paper-200);
+  --color-border: var(--paper-300);
+  --color-border-strong: var(--ink-900);
+  --color-control-border: var(--paper-500);
+  --color-text: var(--ink-900);
+  --color-text-muted: var(--ink-600);
+  --color-text-subtle: var(--ink-500);
+  --color-inverse-bg: var(--ink-900);
+  --color-inverse-text: var(--paper-100);
 
-  /* Типографика. */
-  --font-sans: 'Inter', 'SF Pro Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
-  --font-mono: 'JetBrains Mono', 'SF Mono', 'Menlo', ui-monospace, monospace;
+  --color-accent: var(--signal-500);
+  --color-accent-hover: var(--signal-600);
+  --color-accent-soft: var(--signal-100);
+  --color-accent-text: var(--signal-700);
+  --color-on-accent: var(--ink-900);
+  --color-focus: var(--ink-900);
+
+  --color-success: var(--ok-700);
+  --color-success-soft: var(--ok-100);
+  --color-warning: var(--signal-700);
+  --color-warning-soft: var(--signal-100);
+  --color-danger: var(--danger-700);
+  --color-danger-hover: var(--ink-900);
+  --color-danger-soft: var(--danger-100);
+  --color-on-danger: var(--paper-0);
+
+  /* Чернила узоров и дизера. */
+  --color-pattern-dot: var(--paper-300);
+  --color-pattern-pixel: var(--ink-900);
+  --color-pattern-grid: var(--paper-200);
+  --color-shadow: var(--ink-900);
+  --color-dither: var(--ink-900);
+  --color-selection: var(--signal-100);
+
+  /* ---------- Типографика ---------- */
+
+  --font-sans:
+    'Geist', 'SF Pro Text', 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', sans-serif;
+  --font-mono: 'Geist Mono', 'SF Mono', 'JetBrains Mono', 'Menlo', ui-monospace, monospace;
+  --font-pixel: 'Berry Pixel', 'Geist Mono', ui-monospace, monospace;
+
+  /* Шкала: база 13px, плотное приложение. */
+  --font-size-2xs: 0.6875rem;
   --font-size-xs: 0.75rem;
-  --font-size-sm: 0.875rem;
-  --font-size-md: 1rem;
-  --font-size-lg: 1.125rem;
-  --font-size-xl: 1.375rem;
-  --font-size-2xl: 1.75rem;
+  --font-size-sm: 0.8125rem;
+  --font-size-md: 0.875rem;
+  --font-size-lg: 1rem;
+  --font-size-xl: 1.25rem;
+  --font-size-2xl: 1.5rem;
+  --font-size-3xl: 2rem;
+  /* Пиксельный шрифт: кегли кратны 8px — пиксель глифа попадает в сетку экрана. */
+  --font-size-pixel-sm: 0.5rem;
+  --font-size-pixel: 1rem;
+  --font-size-pixel-lg: 1.5rem;
+  --font-size-pixel-xl: 2rem;
+  --font-size-pixel-2xl: 3rem;
+  --font-size-code-scale: 0.92em;
+  --underline-offset: 0.2em;
   --line-height-tight: 1.2;
+  --line-height-snug: 1.35;
   --line-height-normal: 1.5;
   --font-weight-regular: 400;
   --font-weight-medium: 500;
   --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+  --letter-spacing-tight: -0.011em;
   --letter-spacing-wide: 0.04em;
+  --letter-spacing-pixel: 0.0625em;
 
-  /* Шкала отступов (4px). */
+  /* ---------- Отступы (шаг 4px) ---------- */
+
+  --space-0: 0.125rem;
   --space-1: 0.25rem;
   --space-2: 0.5rem;
   --space-3: 0.75rem;
   --space-4: 1rem;
   --space-5: 1.5rem;
   --space-6: 2rem;
+  --space-7: 2.5rem;
   --space-8: 3rem;
+  --space-10: 4rem;
 
-  /* Геометрия: плоские углы, сплошные границы 1px. */
-  --radius-sm: 2px;
-  --radius-md: 4px;
-  --radius-lg: 4px;
+  /* ---------- Геометрия ---------- */
+
+  --radius-none: 0;
+  --radius-sm: 1px;
+  --radius-md: 2px;
+  --radius-lg: 2px;
   --radius-pill: 999px;
   --border-width: 1px;
-  --border-width-accent: 1px;
+  --border-width-accent: 2px;
   --focus-ring-width: 2px;
   --focus-ring-offset: 2px;
   --visually-hidden-size: 1px;
   --visually-hidden-offset: -1px;
 
-  /* Размеры элементов. */
-  --control-height: 2.5rem;
-  --control-padding-x: 0.875rem;
+  /* ---------- Дизер: тайлы Bayer 4×4 (маски, цвет — фоном элемента) ---------- */
+
+  --dither-6: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4' shape-rendering='crispEdges'%3E%3Crect x='0' y='0' width='1' height='1'/%3E%3C/svg%3E");
+  --dither-12: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4' shape-rendering='crispEdges'%3E%3Crect x='0' y='0' width='1' height='1'/%3E%3Crect x='2' y='2' width='1' height='1'/%3E%3C/svg%3E");
+  --dither-25: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4' shape-rendering='crispEdges'%3E%3Crect x='0' y='0' width='1' height='1'/%3E%3Crect x='2' y='0' width='1' height='1'/%3E%3Crect x='0' y='2' width='1' height='1'/%3E%3Crect x='2' y='2' width='1' height='1'/%3E%3C/svg%3E");
+  --dither-50: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4' shape-rendering='crispEdges'%3E%3Crect x='0' y='0' width='1' height='1'/%3E%3Crect x='2' y='0' width='1' height='1'/%3E%3Crect x='1' y='1' width='1' height='1'/%3E%3Crect x='3' y='1' width='1' height='1'/%3E%3Crect x='0' y='2' width='1' height='1'/%3E%3Crect x='2' y='2' width='1' height='1'/%3E%3Crect x='1' y='3' width='1' height='1'/%3E%3Crect x='3' y='3' width='1' height='1'/%3E%3C/svg%3E");
+  --dither-75: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4' shape-rendering='crispEdges'%3E%3Crect x='0' y='0' width='1' height='1'/%3E%3Crect x='1' y='0' width='1' height='1'/%3E%3Crect x='2' y='0' width='1' height='1'/%3E%3Crect x='3' y='0' width='1' height='1'/%3E%3Crect x='1' y='1' width='1' height='1'/%3E%3Crect x='3' y='1' width='1' height='1'/%3E%3Crect x='0' y='2' width='1' height='1'/%3E%3Crect x='1' y='2' width='1' height='1'/%3E%3Crect x='2' y='2' width='1' height='1'/%3E%3Crect x='3' y='2' width='1' height='1'/%3E%3Crect x='1' y='3' width='1' height='1'/%3E%3Crect x='3' y='3' width='1' height='1'/%3E%3C/svg%3E");
+  /* Тайл 4 пикселя дизера: пиксель 1px (тонкий) и 2px (заметный). */
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges' fill='%235b5850'%3E%3Cpath d='M1 2h2v1H1zM5 2h2v1H5zM2 3h2v1H2zM4 3h2v1H4zM3 4h2v1H3z'/%3E%3C/svg%3E");
+  --dither-tile: 4px;
+  --dither-tile-lg: 8px;
+  /* Смещение дизерной тени. */
+  --dither-shadow-offset: 4px;
+  --dither-shadow-offset-sm: 3px;
+
+  /* ---------- Контролы и каркас ---------- */
+
+  --control-height: 2rem;
+  --control-height-sm: 1.75rem;
+  --control-height-xs: 1.5rem;
+  --control-padding-x: 0.75rem;
+  --control-padding-x-sm: 0.5rem;
+  --row-height: 2rem;
+  --row-height-dense: 1.75rem;
   --size-spinner: 0.75rem;
   --size-spinner-border: 2px;
   --size-status-mark: 0.5rem;
+  --size-glyph: 1rem;
+  --size-glyph-sm: 0.75rem;
+  --size-glyph-lg: 1.5rem;
+  --size-glyph-xl: 3rem;
+  --size-glyph-hero: 4rem;
+  --size-avatar: 1.5rem;
+  --size-kbd: 1.25rem;
+  --size-toast: 22rem;
+  --size-toast-max: calc(100vw - var(--space-6));
+  --size-dialog: 32rem;
+  --size-dialog-wide: 40rem;
+  --size-palette: 38rem;
+  --size-popover: 22rem;
+  --size-popover-wide: 26rem;
+  --size-palette-list: 22rem;
+  --size-progress-cell: 0.375rem;
+  --size-progress-height: 0.375rem;
   --content-max-width: 72rem;
-  --sidebar-width: 16rem;
-  --surface-min-width: 32rem;
+  --content-narrow-width: 44rem;
+  --sidebar-width: 15rem;
+  --sidebar-width-collapsed: 3.5rem;
+  --header-height: 3rem;
+  --surface-min-width: 26rem;
+  --split-min: 20rem;
+  --split-max: 45rem;
+  --split-default: 26.25rem;
+  --split-handle: 0.5rem;
+  --auth-art-min: 28rem;
+  --overlay-offset: 12vh;
+  --dialog-max-height: 76vh;
+  --popover-max-height: 70vh;
+  --split-stack-max: 50vh;
 
   /* Размеры раскладки поверхностей: колонки, поля и прокрутка. */
   --size-board-column-min: 15rem;
-  --size-board-column-max: 19rem;
+  --size-board-column-max: 18.5rem;
   --size-card-grid-min: 9rem;
   --size-grid-min: 14rem;
   --size-grid-min-wide: 18rem;
@@ -115,63 +235,123 @@
   --size-label-column-wide: 12rem;
   --size-field-basis: 12rem;
   --size-field-min: 11rem;
-  --size-badge: 1.5rem;
+  --size-badge: 1.25rem;
   --size-scroll-box: 16rem;
   --size-scroll-box-tall: 20rem;
+  --size-project-cover: 4.5rem;
+  --size-metric-min: 11rem;
+  --size-chart-height: 8rem;
 
-  /* Растровые примитивы: шаг узора и толщина линии. */
-  --pattern-dot-size: 4px;
+  /* Растровые примитивы patterns.css: шаг узора и толщина линии. */
+  --pattern-dot-size: 8px;
   --pattern-dot-radius: 1px;
   --pattern-pixel-size: 4px;
   --pattern-pixel-half: 2px;
-  --pattern-grid-size: 16px;
+  --pattern-grid-size: 24px;
   --pattern-line-width: 1px;
-  --pattern-stripe-width: 2px;
+  --pattern-stripe-width: 1px;
   --pattern-stripe-gap: 4px;
 
-  /* Тени: плоские, без размытия. */
+  /* Тени: только жёсткие смещения без размытия (дизерная тень — dither.css). */
   --shadow-sm: 2px 2px 0 0 var(--color-shadow);
-  --shadow-md: 4px 4px 0 0 var(--color-shadow);
-  --shadow-lg: 8px 8px 0 0 var(--color-shadow);
+  --shadow-md: 3px 3px 0 0 var(--color-shadow);
+  --shadow-lg: 4px 4px 0 0 var(--color-shadow);
 
-  /* Движение. */
+  /* ---------- Motion ---------- */
+
+  --duration-instant: 80ms;
   --duration-fast: 120ms;
-  --duration-normal: 200ms;
+  --duration-normal: 180ms;
+  --duration-slow: 260ms;
+  --duration-march: 600ms;
+  --duration-blink: 1000ms;
+  --duration-toast: 4000ms;
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+
+  /* Слои наложения. */
+  --z-sticky: 10;
+  --z-sidebar: 20;
+  --z-popover: 40;
+  --z-dialog: 50;
+  --z-toast: 60;
 }
 
-/*
- * Тёмная тема — инверсия той же палитры: набор токенов тот же,
- * значения перевёрнуты по светлоте.
- */
+/* ---------- Тёмная тема: угольная бумага, мел, приглушённые слои ---------- */
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --color-bg: var(--coal-950);
+  --color-surface: var(--coal-900);
+  --color-surface-raised: var(--coal-850);
+  --color-surface-sunken: var(--coal-800);
+  --color-border: var(--coal-700);
+  --color-border-strong: var(--chalk-100);
+  --color-control-border: var(--coal-500);
+  --color-text: var(--chalk-100);
+  --color-text-muted: var(--chalk-300);
+  --color-text-subtle: var(--chalk-400);
+  --color-inverse-bg: var(--chalk-100);
+  --color-inverse-text: var(--coal-950);
+  --color-accent: var(--signal-dark-500);
+  --color-accent-hover: var(--signal-dark-400);
+  --color-accent-soft: var(--signal-dark-900);
+  --color-accent-text: var(--signal-dark-400);
+  --color-on-accent: var(--coal-950);
+  --color-focus: var(--chalk-100);
+  --color-success: var(--ok-dark-400);
+  --color-success-soft: var(--ok-dark-900);
+  --color-warning: var(--signal-dark-400);
+  --color-warning-soft: var(--signal-dark-900);
+  --color-danger: var(--danger-dark-400);
+  --color-danger-hover: var(--chalk-100);
+  --color-danger-soft: var(--danger-dark-900);
+  --color-on-danger: var(--coal-950);
+  --color-pattern-dot: var(--coal-700);
+  --color-pattern-pixel: var(--chalk-100);
+  --color-pattern-grid: var(--coal-800);
+  --color-shadow: var(--coal-500);
+  --color-dither: var(--chalk-300);
+  --color-selection: var(--signal-dark-900);
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges' fill='%23a19e95'%3E%3Cpath d='M1 2h2v1H1zM5 2h2v1H5zM2 3h2v1H2zM4 3h2v1H4zM3 4h2v1H3z'/%3E%3C/svg%3E");
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
-    --color-bg: #0d0d0d;
-    --color-surface: #000000;
-    --color-surface-raised: #000000;
-    --color-surface-sunken: #0d0d0d;
-    --color-border: #2b2b2b;
-    --color-border-strong: #eeeeee;
-    --color-text: #eeeeee;
-    --color-text-muted: #aaaaaa;
-    --color-text-subtle: #9a9a9a;
-    --color-accent: #93a9ff;
-    --color-accent-hover: #b0c0ff;
-    --color-accent-soft: #16203c;
-    --color-on-accent: #000000;
-    --color-focus: #93a9ff;
-    --color-success: #eeeeee;
-    --color-success-soft: #191919;
-    --color-warning: #aaaaaa;
-    --color-warning-soft: #191919;
-    --color-danger: #eeeeee;
-    --color-danger-hover: #ffffff;
-    --color-danger-soft: #191919;
-    --color-on-danger: #000000;
-    --color-pattern-dot: #2b2b2b;
-    --color-pattern-pixel: #eeeeee;
-    --color-pattern-grid: #191919;
-    /* Глухая серая тень: читается на чёрном фоне и не выглядит белой подсветкой. */
-    --color-shadow: #4a4a4a;
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    --color-bg: var(--coal-950);
+    --color-surface: var(--coal-900);
+    --color-surface-raised: var(--coal-850);
+    --color-surface-sunken: var(--coal-800);
+    --color-border: var(--coal-700);
+    --color-border-strong: var(--chalk-100);
+    --color-control-border: var(--coal-500);
+    --color-text: var(--chalk-100);
+    --color-text-muted: var(--chalk-300);
+    --color-text-subtle: var(--chalk-400);
+    --color-inverse-bg: var(--chalk-100);
+    --color-inverse-text: var(--coal-950);
+    --color-accent: var(--signal-dark-500);
+    --color-accent-hover: var(--signal-dark-400);
+    --color-accent-soft: var(--signal-dark-900);
+    --color-accent-text: var(--signal-dark-400);
+    --color-on-accent: var(--coal-950);
+    --color-focus: var(--chalk-100);
+    --color-success: var(--ok-dark-400);
+    --color-success-soft: var(--ok-dark-900);
+    --color-warning: var(--signal-dark-400);
+    --color-warning-soft: var(--signal-dark-900);
+    --color-danger: var(--danger-dark-400);
+    --color-danger-hover: var(--chalk-100);
+    --color-danger-soft: var(--danger-dark-900);
+    --color-on-danger: var(--coal-950);
+    --color-pattern-dot: var(--coal-700);
+    --color-pattern-pixel: var(--chalk-100);
+    --color-pattern-grid: var(--coal-800);
+    --color-shadow: var(--coal-500);
+    --color-dither: var(--chalk-300);
+    --color-selection: var(--signal-dark-900);
+    --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges' fill='%23a19e95'%3E%3Cpath d='M1 2h2v1H1zM5 2h2v1H5zM2 3h2v1H2zM4 3h2v1H4zM3 4h2v1H3z'/%3E%3C/svg%3E");
   }
 }

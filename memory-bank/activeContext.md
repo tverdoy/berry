@@ -502,3 +502,71 @@ Phase 4 — office core: все задачи change закрыты, офисны
   ревью и зелёного CI.
 - Ветка планирования фаз 6–8 в origin не слита: её содержимое уже в дереве, отличаются
   только три старых `tasks.md`.
+
+## Прогон проверок 09.12.2026 (macOS, ветка `fix/integration-check-run`)
+
+Зелёное: `ruff`, `ruff format`, `mypy app tests`, `alembic check`,
+`openspec validate --specs --strict` и все четыре change; unit — 1060 passed, 1 skipped;
+integration — 1002 passed, 11 skipped; eval — 23 из 23 в отдельной базе `berry_eval`;
+фронтенд `lint`/`format`/`typecheck`.
+
+Не зелёное:
+
+- `tests/integration/test_backup_secrets.py` — на машине нет `pg_dump` и `pg_restore` в PATH.
+- `make eval` на общей dev-базе падает (11–12 сценариев из 23): блокировки с API и воркером.
+- e2e: 85 passed, 2 skipped, 7 failed.
+  - `frontend/e2e/tools.spec.ts` (2 теста) — сценарий Phase 3 ждёт опасные тулзы от основной
+    сессии проекта, а по контракту Phase 4 (D2, D4) основная сессия исполняется в роли `ceo`
+    без них: вызовы получают `tool_not_found`.
+  - `frontend/e2e/office-notifications.spec.ts` — тест ждёт «Задача недоступна», интерфейс
+    отдаёт «Объект уведомления недоступен» после обобщения сообщения в Phase 7.
+  - `frontend/e2e/office-workflow-run.spec.ts` (2 теста) — нода `fix` остаётся в `running`,
+    попытка `dev` падает с `no_handoff` и `no_route`.
+  - `frontend/e2e/office-workflow.spec.ts` — кнопка подтверждения версии плана отключается
+    от DOM при клике.
+  - `frontend/e2e/model-providers.spec.ts` — таймаут не воспроизвёлся при повторном прогоне.
+
+Исправлен тест `backend/tests/integration/test_tools_wiring.py`: идентификаторы читаются до
+`expire_all()`, ожидание хода вызовов саб-агента приведено к родительскому ходу (коммит
+`d927da6`).
+
+## Редизайн фронтенда `premium-dither-frontend` (09.12.2026, ветка `feat/premium-dither-frontend`)
+
+Реализован OpenSpec change `openspec/changes/premium-dither-frontend/` (все задачи 1.1–8.5 закрыты)
+без изменений backend, API, миграций и прав:
+
+- **Дизайн-язык Dither/Bitmap** (`frontend/src/design/`): трёхслойные токены `tokens.css` (тёплая
+  бумага `#F4F2EC`/чернила `#111110`, уголь `#0C0C0B`/мел `#ECEAE3`, один сигнальный оранжевый
+  акцент, узкие семантические чернила `danger`/`ok`), светлая/тёмная/системная темы (`berry.theme`,
+  ранний скрипт в `index.html`), самохостинг OFL-шрифтов `Geist`, `Geist Mono` и детерминированного
+  пиксельного шрифта `Berry Pixel` (`scripts/build-pixel-font.mjs`), Bayer-тайлы 6–75% и примитивы
+  `dither.css` (`.bd-dither`, `:where(.bd-dither-shadow)` с L-образным `clip-path`, `.bd-skeleton`),
+  50+ битмап-глифов 8×8 (`glyphs.ts`, `Glyph`, `StatusGlyph`), оверлеи без внешних зависимостей
+  (`Dialog`, `Popover`, `ToastProvider`, `Kbd`), контракт поверхностей (`SurfaceHeader`, `Skeleton`,
+  `EmptyState`, `ErrorState`, `Truncate`, `PixelProgress`, `PanelErrorBoundary`, `SplitPane`,
+  `DitherArt`) и витрина `src/design/preview/`.
+- **Каркас и поверхности**: постоянная сворачиваемая боковая панель на `100dvh` (`⌘B`) с русскими
+  подписями и навигацией ко всем поверхностям проекта со счётчиком очередей; палитра команд `⌘K`,
+  хоткеи `g b` / `g q` / `⌘B` / `⌘\` / `?`, изменяемый и сворачиваемый `SplitPane` в `OfficeLayout`;
+  переверстаны вход/приглашения (с Bayer-сферой на canvas), все экраны workspace (проекты с
+  битмап-обложками), консоль ассистента (таймлайн, свёрнутые вызовы тулзов, сигнальные карточки
+  решений человека) и все поверхности проекта (доска, задача, граф воркфлоу, очереди, артефакты с
+  diff, настройки, тулзы, COO и улучшения).
+- **Документация**: добавлено руководство `docs/DESIGN.md`, обновлены `docs/SURFACES.md`,
+  `frontend/e2e/README.md` и скил `.agents/skills/office-frontend/SKILL.md`.
+- **Проверки**:
+  - `openspec validate premium-dither-frontend --strict` — валиден.
+  - `pnpm format`, `pnpm lint`, `pnpm typecheck` (`tsc -b`), `pnpm check` (`design-system-check.mjs`
+    + `surface-logic-check.mjs`), `pnpm build` — зелёные без ошибок и предупреждений.
+  - E2E (`frontend/e2e/`, Playwright Chromium): 87 passed, 2 skipped (`office-coo-scenario.spec.ts`
+    без `BERRY_E2E_COO_SCENARIO=1`), 6 предсуществующих падений вне UI (`office-notifications.spec.ts:273`
+    — текст Phase 7; `office-workflow-run.spec.ts:276,370,466` — движок Phase 5; `tools.spec.ts:230,427`
+    — опасные тулзы в `ceo` Phase 3/4). Новые спеки `design-system.spec.ts` (13 проверок) и
+    `app-shell.spec.ts` зелёные; дополнительно исправлены `office-workflow.spec.ts:547` и таймаут
+    `model-providers.spec.ts:37` (устранены N+1 шторм загрузки моделей и перемонтирование `ChainEditor`,
+    прогон 5.4s).
+  - Проведено 3 раунда визуального ревью всех экранов в светлой и тёмной темах на desktop Chromium
+    (`frontend/e2e/tools/screens.mjs`).
+- **Workflow follow-up**: мердж в `trunk` ждёт подтверждения человека; при архивации `office-surfaces`
+  и `berry-v2-architecture` их дельты `design-system`/`design-system-v2` замещены `design-language`.
+

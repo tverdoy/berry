@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { QUESTION_STATUS_LABELS } from '../api/types';
 import type { QuestionStatus } from '../api/types';
 import { formatDateTime } from '../app/format';
-import { Alert, Badge, Button } from '../design/components';
+import { Alert, Badge, Button, Glyph } from '../design/components';
 import type { BadgeVariant } from '../design/components';
 import type { QuestionView } from './office-views';
 
@@ -58,7 +58,10 @@ export function QuestionCard({
       data-status={question.status}
     >
       <header className="assistant-question__header">
-        <span className="assistant-question__title">Вопрос роли</span>
+        <span className="assistant-question__title">
+          <Glyph name="question" size="sm" />
+          Вопрос роли
+        </span>
         <Badge variant={STATUS_VARIANTS[question.status]}>
           {QUESTION_STATUS_LABELS[question.status]}
         </Badge>

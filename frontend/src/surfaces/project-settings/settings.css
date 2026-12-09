@@ -1,40 +1,303 @@
 /*
- * Поверхность настроек проекта: вкладки разделов и метаданные ролей.
- * Все значения — CSS-переменные из tokens.css.
+ * Поверхность настроек проекта: вкладки разделов, плотный каталог ролей и сводка моделей.
+ * Все значения — CSS-переменные из design/tokens.css.
  */
+
+.ps-page {
+  gap: var(--space-4);
+}
 
 .ps-stack {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
-}
-
-.ps-meta {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  margin: 0;
-}
-
-.ps-meta__row {
-  display: flex;
-  gap: var(--space-3);
-  font-size: var(--font-size-sm);
-}
-
-.ps-meta__row dt {
-  flex: 0 0 var(--size-label-column-wide);
-  color: var(--color-text-muted);
-}
-
-.ps-meta__row dd {
-  margin: 0;
   min-width: 0;
-  word-break: break-word;
+}
+
+/* Заголовки карточек в настройках: пиксельная метка в тон остальным поверхностям. */
+.ps-stack > .bd-card > .bd-card__header .bd-card__title {
+  font-family: var(--font-pixel);
+  font-size: var(--font-size-pixel-sm);
+  font-weight: var(--font-weight-regular);
+  letter-spacing: var(--letter-spacing-pixel);
+  line-height: 1;
+  text-transform: uppercase;
+  -webkit-font-smoothing: none;
+}
+
+.ps-stack > .bd-card > .bd-card__header .bd-card__description {
+  margin-top: var(--space-2);
+}
+
+.ps-tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 .ps-badges {
   display: inline-flex;
+  align-items: center;
   gap: var(--space-1);
   flex-wrap: wrap;
+}
+
+/* ---------- Каталог ролей ---------- */
+
+.ps-roles {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.ps-role {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+}
+
+.ps-role__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.ps-role__title-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.ps-role__identity {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.ps-role__name {
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+}
+
+.ps-role__purpose {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-snug);
+}
+
+.ps-role__mcp {
+  flex: none;
+}
+
+.ps-role__facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(var(--size-grid-min), 1fr));
+  gap: var(--space-3);
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.ps-role__fact {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.ps-role__fact dt {
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  text-transform: uppercase;
+  letter-spacing: var(--letter-spacing-wide);
+}
+
+.ps-role__fact dd {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.ps-chain-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.ps-role__editor {
+  padding-top: var(--space-3);
+  border-top: var(--border-width) dashed var(--color-border);
+}
+
+/* Локальная плотность встроенного редактора цепочек внутри ролей и моделей. */
+.ps-role__editor .mp-section__title,
+.ps-chain-wrap .mp-section__title {
+  color: var(--color-text-muted);
+  font-family: var(--font-pixel);
+  font-size: var(--font-size-pixel-sm);
+  font-weight: var(--font-weight-regular);
+  letter-spacing: var(--letter-spacing-pixel);
+  line-height: 1;
+  text-transform: uppercase;
+  -webkit-font-smoothing: none;
+}
+
+.ps-role__editor .mp-chain__position,
+.ps-chain-wrap .mp-chain__position {
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-inverse-bg);
+  color: var(--color-inverse-text);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+}
+
+.ps-role__readonly {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  padding-top: var(--space-2);
+  border-top: var(--border-width) dashed var(--color-border);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+/* ---------- Сводка моделей и провайдеров ---------- */
+
+.ps-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(var(--size-metric-min), 1fr));
+  gap: var(--space-3);
+}
+
+.ps-inline-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ps-inline-link:hover {
+    color: var(--color-text);
+  }
+}
+
+.ps-workspace-chain {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.ps-chain-steps {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.ps-chain-step {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  font-size: var(--font-size-xs);
+}
+
+.ps-chain-step__index {
+  display: inline-grid;
+  place-items: center;
+  min-width: var(--size-badge);
+  height: var(--size-badge);
+  padding: 0 var(--space-1);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-inverse-bg);
+  color: var(--color-inverse-text);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-semibold);
+}
+
+.ps-effective-line {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.ps-provider-col {
+  width: 1%;
+  max-width: var(--size-grid-min);
+}
+
+.ps-provider-cell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: var(--size-grid-min);
+  padding: var(--space-1) 0;
+}
+
+.ps-provider-sub {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.ps-provider-name {
+  min-width: 0;
+  font-weight: var(--font-weight-medium);
+}
+
+.ps-url {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-2xs);
+}
+
+.ps-key-col,
+.ps-status-col {
+  width: 1%;
+  white-space: nowrap;
+}
+
+.ps-models-col {
+  min-width: 0;
+  padding-top: var(--space-2);
+  padding-bottom: var(--space-2);
+}
+
+.ps-models-col .bd-badge {
+  max-width: var(--size-grid-min);
+}
+
+.ps-mask {
+  padding: 0 var(--space-1);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+  white-space: nowrap;
 }

@@ -1,0 +1,148 @@
+/*
+ * Дизер-примитивы berry (design.md, D4).
+ *
+ * Полутона, глубина, загрузка и выделение — упорядоченным дизерингом Bayer 4×4.
+ * Тайл — маска из токенов (`--dither-6 … --dither-75`), цвет — фоном элемента,
+ * поэтому один тайл работает в обеих темах. Размер тайла — целые пиксели,
+ * без масштабирования: иначе появляется муар.
+ *
+ * Классы:
+ *  - `bd-dither` + `bd-dither--<плотность>` — заливка-полутон (слой ::before);
+ *  - `bd-dither-shadow` — смещённая дизерная тень поднятого элемента (::after);
+ *  - `bd-skeleton` — дизер-скелетон загрузки, шагово сдвигается;
+ *  - `bd-dither-rule` — дизерный разделитель;
+ *  - `bd-dither-fill` — сплошной дизер-блок для полос прогресса и баров.
+ */
+
+:where(.bd-dither) {
+  position: relative;
+  isolation: isolate;
+}
+
+.bd-dither::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: var(--color-dither);
+  -webkit-mask-image: var(--dither-12);
+  mask-image: var(--dither-12);
+  -webkit-mask-size: var(--dither-tile) var(--dither-tile);
+  mask-size: var(--dither-tile) var(--dither-tile);
+  image-rendering: pixelated;
+  opacity: 0.55;
+}
+
+.bd-dither--6::before {
+  -webkit-mask-image: var(--dither-6);
+  mask-image: var(--dither-6);
+}
+
+.bd-dither--25::before {
+  -webkit-mask-image: var(--dither-25);
+  mask-image: var(--dither-25);
+}
+
+.bd-dither--50::before {
+  -webkit-mask-image: var(--dither-50);
+  mask-image: var(--dither-50);
+}
+
+.bd-dither--coarse::before {
+  -webkit-mask-size: var(--dither-tile-lg) var(--dither-tile-lg);
+  mask-size: var(--dither-tile-lg) var(--dither-tile-lg);
+}
+
+/* Сплошной дизер-блок: фон самого элемента. */
+.bd-dither-fill {
+  background-color: currentColor;
+  -webkit-mask-image: var(--dither-50);
+  mask-image: var(--dither-50);
+  -webkit-mask-size: var(--dither-tile) var(--dither-tile);
+  mask-size: var(--dither-tile) var(--dither-tile);
+}
+
+/* Дизерная тень: тень-полутон со смещением вниз-вправо (только снаружи рамки). */
+:where(.bd-dither-shadow) {
+  position: relative;
+  isolation: isolate;
+}
+
+.bd-dither-shadow::after {
+  content: '';
+  position: absolute;
+  top: var(--dither-shadow-offset);
+  left: var(--dither-shadow-offset);
+  right: calc((var(--dither-shadow-offset) + var(--border-width)) * -1);
+  bottom: calc((var(--dither-shadow-offset) + var(--border-width)) * -1);
+  z-index: -1;
+  pointer-events: none;
+  background-color: var(--color-shadow);
+  -webkit-mask-image: var(--dither-50);
+  mask-image: var(--dither-50);
+  -webkit-mask-size: var(--dither-tile) var(--dither-tile);
+  mask-size: var(--dither-tile) var(--dither-tile);
+  clip-path: polygon(
+    calc(100% - var(--dither-shadow-offset)) 0,
+    100% 0,
+    100% 100%,
+    0 100%,
+    0 calc(100% - var(--dither-shadow-offset)),
+    calc(100% - var(--dither-shadow-offset)) calc(100% - var(--dither-shadow-offset))
+  );
+}
+
+/* Скелетон: марширующий дизер. */
+.bd-skeleton {
+  display: block;
+  position: relative;
+  overflow: hidden;
+  background: var(--color-surface-sunken);
+  border-radius: var(--radius-sm);
+}
+
+.bd-skeleton::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-color: var(--color-dither);
+  opacity: 0.35;
+  -webkit-mask-image: var(--dither-25);
+  mask-image: var(--dither-25);
+  -webkit-mask-size: var(--dither-tile) var(--dither-tile);
+  mask-size: var(--dither-tile) var(--dither-tile);
+  animation: bd-dither-march var(--duration-march) steps(4) infinite;
+}
+
+@keyframes bd-dither-march {
+  to {
+    -webkit-mask-position: var(--dither-tile) 0;
+    mask-position: var(--dither-tile) 0;
+  }
+}
+
+/* Разделитель-полутон. */
+.bd-dither-rule {
+  display: block;
+  height: var(--dither-tile);
+  background-color: var(--color-dither);
+  opacity: 0.5;
+  -webkit-mask-image: var(--dither-25);
+  mask-image: var(--dither-25);
+  -webkit-mask-size: var(--dither-tile) var(--dither-tile);
+  mask-size: var(--dither-tile) var(--dither-tile);
+}
+
+/* Мигание сигнального пикселя: шагами, оставаясь заметным в обеих фазах. */
+@keyframes bd-blink {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bd-skeleton::before {
+    animation: none;
+  }
+}

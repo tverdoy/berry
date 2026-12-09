@@ -1,7 +1,8 @@
 import type { Handoff, TaskStep } from '../../api/types';
 import { STEP_STATUS_LABELS } from '../../api/types';
 import { formatDateTime } from '../../app/format';
-import { Badge, Card } from '../../design/components';
+import { Badge, Card, Glyph } from '../../design/components';
+import { statusGlyph, statusTone } from '../../design/status';
 import { STEP_SOURCE_LABELS, STEP_STATUS_VARIANTS, roleLabel } from './labels';
 
 export interface TaskStepsCardProps {
@@ -26,16 +27,25 @@ export function TaskStepsCard({ steps, handoffs }: TaskStepsCardProps) {
     <Card title="Шаги" description="Шаги задачи по порядку и передачи между ролями.">
       {ordered.length === 0 ? (
         <p className="task-empty" data-testid="task-steps-empty">
-          Шагов пока нет.
+          <Glyph name="idle" size="sm" />
+          Шагов пока нет. Первый шаг появится, когда роль возьмёт задачу.
         </p>
       ) : (
         <ol className="task-steps">
           {ordered.map((step) => {
             const handoff = handoffByStep.get(step.id);
             return (
-              <li key={step.id} className="task-step" data-testid="task-step">
+              <li
+                key={step.id}
+                className={`task-step task-step--${statusTone(step.status)}`}
+                data-testid="task-step"
+              >
+                <span className="task-step__node" aria-hidden="true">
+                  <Glyph name={statusGlyph(step.status)} size="sm" />
+                </span>
                 {handoff ? (
                   <p className="task-step__handoff" data-testid="task-handoff">
+                    <Glyph name="arrow" size="sm" />
                     Передача: {roleLabel(handoff.from_role)} → {roleLabel(handoff.to_role)}
                   </p>
                 ) : null}

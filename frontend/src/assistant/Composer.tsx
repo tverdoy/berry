@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 
-import { Button } from '../design/components';
+import { Button, Glyph, Kbd } from '../design/components';
 
 export interface ComposerProps {
   /** Активный ход: поле ввода и отправка заблокированы. */
@@ -71,23 +71,37 @@ export function Composer({ disabled, canCancel, onSend, onCancel }: ComposerProp
       />
       <div className="assistant-composer__actions">
         <span className="assistant-composer__hint">
-          {disabled
-            ? 'Дождитесь окончания хода: поле заблокировано'
-            : 'Enter — отправить, Shift+Enter — перенос строки'}
+          {disabled ? (
+            <>
+              <Glyph name="running" size="sm" />
+              Дождитесь окончания хода: поле заблокировано
+            </>
+          ) : (
+            <>
+              <Kbd keys={['↵']} /> отправить <Kbd keys={['⇧', '↵']} /> перенос строки
+            </>
+          )}
         </span>
         {canCancel ? (
-          <Button variant="secondary" data-testid="composer-cancel" onClick={() => void onCancel()}>
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="composer-cancel"
+            onClick={() => void onCancel()}
+          >
             Отменить ход
           </Button>
         ) : null}
         <Button
           type="submit"
           variant="primary"
+          size="sm"
           data-testid="composer-send"
           loading={sending}
           disabled={blocked || value.trim().length === 0}
         >
           Отправить
+          <Glyph name="arrow" size="sm" />
         </Button>
       </div>
     </form>

@@ -103,7 +103,9 @@ test('поверхность задачи: статус, шаги, коммен�
     );
 
     // Отмена задачи участником с правом записи.
+    // Разрушающее действие подтверждается диалогом (спека `design-language`).
     await surface(page).getByTestId('task-cancel').click();
+    await page.getByTestId('task-cancel-confirm').click();
     await expect(surface(page).getByTestId('task-status')).toContainText('отменена');
   } finally {
     await api.dispose();

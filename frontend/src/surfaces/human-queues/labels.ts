@@ -1,3 +1,6 @@
+import type { ApprovalKind } from '../../api/types';
+import type { SurfaceStreamStatus } from '../stream-client';
+
 /**
  * Названия видов подтверждения в очереди человека.
  *
@@ -14,6 +17,14 @@ export const APPROVAL_KIND_LABELS: Record<string, string> = {
 export function approvalKindLabel(kind: string): string {
   return APPROVAL_KIND_LABELS[kind] ?? kind;
 }
+
+/** Варианты фильтра по виду подтверждения. */
+export const APPROVAL_KIND_FILTERS: readonly { value: ApprovalKind | 'all'; label: string }[] = [
+  { value: 'all', label: 'Все виды' },
+  { value: 'tool_call', label: 'Вызов тулза' },
+  { value: 'task_acceptance', label: 'Приёмка задачи' },
+  { value: 'plan_change', label: 'Изменение плана' },
+];
 
 /** Названия статусов подтверждения в очереди. */
 export const APPROVAL_STATUS_LABELS: Record<string, string> = {
@@ -34,4 +45,13 @@ export const APPROVAL_STATUS_TONES: Record<
   denied: 'danger',
   expired: 'warning',
   cancelled: 'neutral',
+};
+
+/** Человекочитаемый статус потока событий очереди. */
+export const STREAM_STATUS_LABELS: Record<SurfaceStreamStatus, string> = {
+  idle: 'поток не запущен',
+  connecting: 'подключение',
+  live: 'поток активен',
+  recovering: 'переподключение',
+  stopped: 'поток остановлен',
 };

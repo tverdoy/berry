@@ -2,7 +2,7 @@ import { useState } from 'react';
 
 import { APPROVAL_STATUS_LABELS } from '../api/types';
 import { formatDateTime } from '../app/format';
-import { Alert, Badge, Button } from '../design/components';
+import { Alert, Badge, Button, Glyph } from '../design/components';
 import type { BadgeVariant } from '../design/components';
 import type { ApprovalView } from './views';
 
@@ -55,7 +55,10 @@ export function ApprovalCard({
       data-tool-name={approval.tool_name}
     >
       <header className="assistant-approval__header">
-        <span className="assistant-approval__title">Требуется подтверждение</span>
+        <span className="assistant-approval__title">
+          <Glyph name="approval" size="sm" />
+          Требуется подтверждение
+        </span>
         <span className="assistant-approval__badges">
           <span className="assistant-approval__tool bd-mono">{approval.tool_name}</span>
           <Badge variant={STATUS_VARIANTS[approval.status]}>

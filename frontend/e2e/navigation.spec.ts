@@ -18,16 +18,16 @@ test('навигация по каркасу приложения и защит�
   await page.getByLabel('Workspace').selectOption(workspaceId);
   await expect(page).toHaveURL(new RegExp(`/workspaces/${workspaceId}/projects$`));
 
-  await page.getByRole('link', { name: 'Members' }).click();
+  await page.getByRole('link', { name: 'Участники' }).click();
   await expect(page).toHaveURL(new RegExp(`/workspaces/${workspaceId}/members$`));
 
-  await page.getByRole('link', { name: 'Invites' }).click();
+  await page.getByRole('link', { name: 'Приглашения' }).click();
   await expect(page).toHaveURL(new RegExp(`/workspaces/${workspaceId}/invites$`));
 
-  await page.getByRole('link', { name: 'Sessions' }).click();
+  await page.getByRole('link', { name: 'Сессии' }).click();
   await expect(page).toHaveURL(new RegExp(`/workspaces/${workspaceId}/sessions$`));
 
-  await page.getByRole('link', { name: 'Tokens' }).click();
+  await page.getByRole('link', { name: 'Токены' }).click();
   await expect(page).toHaveURL(/\/tokens$/);
   await expect(page.getByRole('heading', { name: 'Personal access tokens' })).toBeVisible();
 

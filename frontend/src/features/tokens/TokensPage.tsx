@@ -4,7 +4,7 @@ import type { FormEvent } from 'react';
 import { apiFieldError, errorMessage } from '../../api/client';
 import type { IssuedAccessToken } from '../../api/types';
 import { TOKEN_SCOPES } from '../../api/types';
-import { formatDateTime } from '../../app/format';
+import { formatDateTime, plural } from '../../app/format';
 import { useResource } from '../../app/use-resource';
 import {
   Alert,
@@ -13,9 +13,16 @@ import {
   Card,
   CheckboxField,
   CopyButton,
+  EmptyState,
+  ErrorState,
+  Glyph,
+  SectionHeading,
   SelectField,
+  Skeleton,
+  SurfaceHeader,
   Table,
   TextField,
+  Truncate,
 } from '../../design/components';
 import { fetchTokens, issueToken, revokeToken } from './api';
 
@@ -87,18 +94,41 @@ export function TokensPage() {
   };
 
   const tokens = resource.data ?? [];
+  const activeCount = tokens.filter((item) => !item.revoked_at).length;
+  const firstLoad = resource.loading && resource.data === null && !resource.error;
 
   return (
     <div className="page">
-      <header className="page__header">
-        <div className="page__title-row">
-          <h1>Personal access tokens</h1>
-        </div>
-        <p className="page__subtitle">
-          Токены выдаются лично и действуют в пределах выбранных областей прав. Значение токена
-          показывается один раз.
-        </p>
-      </header>
+      <SurfaceHeader
+        eyebrow={
+          <>
+            <Glyph name="token" size="sm" />
+            <span>Аккаунт</span>
+          </>
+        }
+        title="Personal access tokens"
+        meta={
+          resource.data ? (
+            <>
+              <span className="bd-num">{plural(tokens.length, 'токен', 'токена', 'токенов')}</span>
+              <span className="bd-num">{activeCount} активных</span>
+              <span>Значение токена показывается один раз.</span>
+            </>
+          ) : (
+            'Токены выдаются лично и действуют в пределах выбранных областей прав.'
+          )
+        }
+        actions={
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={resource.loading && resource.data !== null}
+            onClick={() => void resource.reload()}
+          >
+            Обновить
+          </Button>
+        }
+      />
 
       {actionError ? (
         <Alert variant="error" title="Действие не выполнено" role="alert">
@@ -106,7 +136,13 @@ export function TokensPage() {
         </Alert>
       ) : null}
 
-      <Card title="Выпустить токен">
+      <Card className="ws-form-card">
+        <div className="ws-form-card__head">
+          <h2 className="ws-form-card__title">Выпустить токен</h2>
+          <span className="ws-form-card__hint">
+            Укажите название, срок действия и минимально нужные области прав.
+          </span>
+        </div>
         <form className="bd-stack" onSubmit={(event) => void handleIssue(event)} noValidate>
           <div className="inline-form">
             <TextField
@@ -126,16 +162,22 @@ export function TokensPage() {
             />
           </div>
           <fieldset className="bd-stack bd-stack--tight bd-fieldset">
-            <legend className="bd-field__label">Области прав</legend>
+            <div className="ws-scope-header">
+              <legend className="bd-field__label">Области прав</legend>
+              <span className="ws-scope-count">
+                выбрано: {scopes.length} из {TOKEN_SCOPES.length}
+              </span>
+            </div>
             <div className="scope-list">
               {TOKEN_SCOPES.map((scope) => (
-                <CheckboxField
-                  key={scope}
-                  id={`token-scope-${scope}`}
-                  label={scope}
-                  checked={scopes.includes(scope)}
-                  onChange={(checked) => toggleScope(scope, checked)}
-                />
+                <div key={scope} className="ws-scope-item">
+                  <CheckboxField
+                    id={`token-scope-${scope}`}
+                    label={scope}
+                    checked={scopes.includes(scope)}
+                    onChange={(checked) => toggleScope(scope, checked)}
+                  />
+                </div>
               ))}
             </div>
           </fieldset>
@@ -169,60 +211,94 @@ export function TokensPage() {
       ) : null}
 
       {resource.error ? (
-        <Alert variant="error" title="Не удалось загрузить токены" role="alert">
+        <ErrorState title="Не удалось загрузить токены" onRetry={() => void resource.reload()}>
           {resource.error}
-        </Alert>
+        </ErrorState>
       ) : null}
 
-      <Table
-        headers={[
-          'Название',
-          'Области прав',
-          'Создан',
-          'Истекает',
-          'Отозван',
-          'Использован',
-          'Действия',
-        ]}
-        empty="Токенов пока нет"
-      >
-        {tokens.map((token) => (
-          <tr key={token.id} data-testid="token-row">
-            <td>{token.name}</td>
-            <td>
-              <div className="bd-row bd-row--tight">
-                {token.scopes.map((scope) => (
-                  <Badge key={scope}>{scope}</Badge>
-                ))}
-              </div>
-            </td>
-            <td className="bd-mono">{formatDateTime(token.created_at)}</td>
-            <td className="bd-mono">
-              {token.expires_at ? formatDateTime(token.expires_at) : 'бессрочный'}
-            </td>
-            <td className="bd-mono">{token.revoked_at ? formatDateTime(token.revoked_at) : '—'}</td>
-            <td className="bd-mono">
-              {token.last_used_at ? formatDateTime(token.last_used_at) : '—'}
-            </td>
-            <td>
-              <div className="bd-table__actions">
-                {token.revoked_at ? (
-                  <span className="page__subtitle">отозван</span>
-                ) : (
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    loading={busyId === token.id}
-                    onClick={() => void handleRevoke(token.id)}
-                  >
-                    Отозвать
-                  </Button>
-                )}
-              </div>
-            </td>
-          </tr>
-        ))}
-      </Table>
+      {firstLoad ? <Skeleton variant="rows" count={4} label="Загрузка токенов…" /> : null}
+
+      {!resource.loading && !resource.error && tokens.length === 0 ? (
+        <EmptyState
+          glyph="token"
+          title="Токенов пока нет"
+          description="Выпустите личный токен выше для доступа через API и автоматизации."
+        />
+      ) : null}
+
+      {tokens.length > 0 ? (
+        <section className="bd-section ws-table-end">
+          <SectionHeading title="Выпущенные токены" count={tokens.length} />
+          <Table
+            headers={[
+              'Название',
+              'Статус',
+              'Области прав',
+              'Создан',
+              'Истекает',
+              'Использован',
+              'Действия',
+            ]}
+          >
+            {tokens.map((token) => (
+              <tr key={token.id} data-testid="token-row">
+                <td>
+                  <Truncate>{token.name}</Truncate>
+                </td>
+                <td>
+                  {token.revoked_at ? (
+                    <Badge
+                      variant="danger"
+                      glyph="close"
+                      title={`Отозван: ${formatDateTime(token.revoked_at)}`}
+                    >
+                      отозван
+                    </Badge>
+                  ) : (
+                    <Badge variant="success" glyph="done">
+                      активен
+                    </Badge>
+                  )}
+                </td>
+                <td>
+                  <div className="ws-table-scopes">
+                    {token.scopes.map((scope) => (
+                      <Badge key={scope} className="bd-mono">
+                        {scope}
+                      </Badge>
+                    ))}
+                  </div>
+                </td>
+                <td className="bd-mono bd-num ws-table-nowrap">
+                  {formatDateTime(token.created_at)}
+                </td>
+                <td className="bd-mono bd-num ws-table-nowrap">
+                  {token.expires_at ? formatDateTime(token.expires_at) : 'бессрочный'}
+                </td>
+                <td className="bd-mono bd-num ws-table-nowrap">
+                  {token.last_used_at ? formatDateTime(token.last_used_at) : '—'}
+                </td>
+                <td>
+                  <div className="bd-table__actions ws-table-actions-end">
+                    {token.revoked_at ? (
+                      <span className="ws-readonly-note">отозван</span>
+                    ) : (
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        loading={busyId === token.id}
+                        onClick={() => void handleRevoke(token.id)}
+                      >
+                        Отозвать
+                      </Button>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </Table>
+        </section>
+      ) : null}
     </div>
   );
 }
