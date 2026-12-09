@@ -1,0 +1,45 @@
+# Tasks
+
+## 1. Безопасная синхронизация харнесов и жизненные хуки (D8)
+
+- [x] 1.1 Обновить `scripts/sync_harnesses.py`: включить принудительный `project_only=True` в режимах `--hook-agy` и `--hook-minimax`, расширить список read-only агентов на `office-reviewer` и `office-security`, сделать быстрый no-op при отсутствии изменений и добавить unit-тесты в `backend/tests/unit/test_ai_sync_harnesses.py`; проверить запуском `cd backend && uv run pytest tests/unit/test_ai_sync_harnesses.py`
+- [x] 1.2 Реализовать `scripts/ai/guard_command.py` (`PreToolUse`-гард для Antigravity `protojson` и MiniMax Code): блокировка прямого `git push` в `trunk`/`main` и `--force` в общие ветки, блокировка чтения `.env` (с разрешением `.env.example`), блокировка `DROP DATABASE berry` и запрос подтверждения `ask` на `git reset --hard` / `git clean -fd`; покрыть тестами в `backend/tests/unit/test_ai_guard_command.py` и проверить `cd backend && uv run pytest tests/unit/test_ai_guard_command.py`
+- [x] 1.3 Реализовать `scripts/ai/session_brief.py` (`SessionStart`-инжектор живой сводки `<= 350` токенов: ветка, worktree, активные `memory-bank/streams/*.md`, статус `openspec/changes/*`, сигналы превышения бюджетов памяти) и покрыть тестами `protojson`-вывода в `backend/tests/unit/test_ai_session_brief.py`; проверить `cd backend && uv run pytest tests/unit/test_ai_session_brief.py`
+- [x] 1.4 Обновить `.agents/hooks.json` и `.minimax/hooks.json` для подключения `session_brief.py`, `guard_command.py` и `sync_harnesses.py --project-only`; проверить валидность JSON и ручной прогон хуков с тестовыми payload через `stdin` (код возврата `0`, валидный JSON на `stdout`)
+
+## 2. Реструктуризация рабочей памяти Memory-Bank v2 и реестр ADR (D1, D2, D3, D4)
+
+- [x] 2.1 Перенести полную историческую хронику завершённых фаз 1–8 из текущих `memory-bank/activeContext.md` и `memory-bank/progress.md` в холодный архив `docs/history/PHASES_1_8_LOG.md` и удалить устаревший `memory-bank/progress.md`; проверить наличие архива и отсутствие потерь исторических секций фаз 1–8
+- [x] 2.2 Создать каталог `docs/adr/` с шаблоном `0000-template.md` и базовыми действующими ADR проекта (`0001-postgres-ssot-and-transactional-event-log.md`, `0002-policy-layer-rbac-and-secret-redaction.md`, `0003-container-sandbox-and-git-bundle-boundary.md`, `0004-split-screen-surfaces-and-workspace-sse.md`, `0005-four-tier-ai-context-and-memory-bank.md`); проверить целостность ссылок и индекса в `memory-bank/systemPatterns.md`
+- [x] 2.3 Извлечь боевые инженерные грабли из старого раздела «Расхождения с артефактами» в структурированный реестр `memory-bank/lessons.md` (`<= 220` строк / `<= 15` КБ) с доменными тегами (`[sqlalchemy]`, `[sandbox]`, `[sse]`, `[migrations]`, `[playwright]`, `[docker]`) и форматом `Симптом / Причина / Правило`; проверить соответствие формату и лимиту размера
+- [x] 2.4 Создать каталог шардированных потоков `memory-bank/streams/` с шаблоном `_TEMPLATE.md` и актуальными карточками незавершённых потоков (`berry-v2-architecture.md`, `premium-dither-frontend.md`, `ai-engineering-harness.md`), а также перезаписать компактные `memory-bank/activeContext.md` (`<= 120` строк / `<= 8` КБ), `projectbrief.md`, `systemPatterns.md` и `techContext.md` (`<= 90` строк / `<= 5` КБ каждый); проверить размеры файлов и обновить `MEMORY_FILES` в `backend/scripts/check_docs.py` с прогоном `cd backend && uv run python scripts/check_docs.py --only files,memory_bank`
+- [x] 2.5 Реализовать скрипт отчёта о заполнении контекстных бюджетов `scripts/ai/memory_status.py` (таблица строк, байтов, оценки токенов и процента лимита по всем `AGENTS.md` и `memory-bank/**`) и задокументировать модель памяти в разделе `docs/AI_HARNESS.md`; проверить запуском `python3 scripts/ai/memory_status.py`
+
+## 3. Каскадная иерархия правил AGENTS.md (D5)
+
+- [x] 3.1 Переписать корневой `AGENTS.md` (`<= 150` строк / `<= 10` КБ) как актуальный диспетчерский пульт репозитория: реальная карта всех пакетов `backend/` и `frontend/`, таблица маршрутизации SSoT (`openspec/specs`, `docs/adr`, `docs/`, `memory-bank/`), команды `make`, инварианты Git (`trunk`), безопасности и делегирования ролям; проверить отсутствие упоминаний несуществующих путей и устаревшего статуса Phase 1
+- [x] 3.2 Создать скоупированные файлы правил `backend/AGENTS.md` (`<= 90` строк: тонкие роуты, policy-слой, транзакционные события, 3-фазные короткие транзакции воркера, expand/contract миграции), `frontend/AGENTS.md` (`<= 90` строк: split-screen, изоляция `src/surfaces/*`, единый SSE + React Query, дизайн-токены `src/design/`, запрет секретов в `localStorage`, Vitest/Playwright/a11y) и `openspec/AGENTS.md` (`<= 90` строк: языковой контракт, сценарии, связь с `docs/adr/` и чистка `memory-bank/streams/<slug>.md` при архивации); проверить бюджетирование через `python3 scripts/ai/memory_status.py`
+
+## 4. Штат проектных субагентов и каталог модульных скилов (D6, D7)
+
+- [x] 4.1 Обновить существующих субагентов `.agents/agents/{office-backend,office-frontend,office-reviewer}.md` (убрать захардкоженный путь `/Users/formula/berry`, заменить `main` на `trunk`, актуализировать ссылки на `docs/adr/`, `openspec/specs/` и `memory-bank/streams/`) и добавить новых субагентов `.agents/agents/{office-architect,office-security,office-qa,office-doc-gardener}.md` со строгим read-only набором инструментов у `office-security` и `office-reviewer`; проверить синхронизацию командой `python3 scripts/sync_harnesses.py --project-only` и убедиться, что `--check` возвращает `0`
+- [x] 4.2 Актуализировать 5 существующих скилов `.agents/skills/{office-architecture,office-backend,office-event-log,office-frontend,office-identity-access}/SKILL.md` под архитектуру `v2`, новую модель памяти и лимит `<= 100` строк с выносом справочных таблиц в `references/`; проверить валидность frontmatter и ссылок на файлы `references/`
+- [x] 4.3 Создать 5 новых процедурных скилов `.agents/skills/{office-sandbox-tools,office-agent-workflow,office-db-migrations,office-verification,office-memory-hygiene}/SKILL.md` (с подкаталогами `references/` там, где нужны чеклисты и матрицы) и описать матрицу ролей и скилов в `docs/AI_HARNESS.md`; проверить обнаружение всех 10 `office-*` скилов и синхронность симлинка `.minimax/skills`
+
+## 5. Механические сенсоры: валидатор харнеса и архитектурный AST-линтер (D9)
+
+- [x] 5.1 Реализовать `scripts/ai/check_harness.py` (проверка лимитов строк/байтов `AGENTS.md` и `memory-bank/**`, существования локальных путей и ссылок в инструкциях, отсутствия `/Users/` и ветки `main`, валидности frontmatter скилов/агентов, JSON хуков и `sync_harnesses.py --project-only --check`) и покрыть unit-тестами в `backend/tests/unit/test_ai_check_harness.py`; проверить `python3 scripts/ai/check_harness.py` и `cd backend && uv run pytest tests/unit/test_ai_check_harness.py`
+- [x] 5.2 Реализовать `scripts/ai/check_arch.py` (правила `ARCH-BE-001..003` на Python `ast` для границ слоёв `backend/app/*`, запрета прямых проверок ролей в `api/routes/*.py`, `datetime.utcnow` и `print`, а также `ARCH-FE-001..002` для запрета кросс-импортов между `frontend/src/surfaces/<name>/*` и хранения секретов/токенов в `localStorage`, плюс документированный список переходных исключений с привязкой к задачам `v2`) и покрыть unit-тестами в `backend/tests/unit/test_ai_check_arch.py`; проверить `python3 scripts/ai/check_arch.py` и `cd backend && uv run pytest tests/unit/test_ai_check_arch.py`
+
+## 6. Автоматизация изолированных параллельных git worktree и БД (D10)
+
+- [x] 6.1 Реализовать `scripts/ai/worktree.py` (`new <slug>`, `list`, `rm <slug>` с генерацией изолированного `.worktrees/<slug>/.env`, созданием и миграцией персональных баз `berry_wt_<snake_slug>` и `berry_eval_wt_<snake_slug>`, поддержкой `--no-db` и `--port-offset`, инициализацией `memory-bank/streams/<slug>.md` и чистой уборкой), добавить `.worktrees/` в `.gitignore`, описать рабочий цикл параллельных агентов в `docs/AI_HARNESS.md` и покрыть unit-тестами в `backend/tests/unit/test_ai_worktree.py`; проверить `cd backend && uv run pytest tests/unit/test_ai_worktree.py` и dry-run/no-db цикл создания и удаления тестового worktree
+
+## 7. Сквозная интеграция в Makefile и CI
+
+- [x] 7.1 Добавить в `Makefile` цели `check-ai` (`check_harness.py` + `check_arch.py` + `check_docs.py`), `ai-status` (`memory_status.py`), `worktree-new`, `worktree-list`, `worktree-rm` и `sync-harnesses-global` (переведя `sync-harnesses` на `--project-only`), а также добавить быстрый шаг `make check-ai` в задание линтинга `.github/workflows/ci.yml`; проверить прогон `make check-ai`, `make ai-status`, `cd backend && uv run ruff check ../scripts backend/scripts` и `openspec validate ai-engineering-harness --strict`
+
+## Workflow follow-up
+
+- После реализации задач 1.1–7.1, ревью человека и слияния ветки в `trunk` удалить рабочий файл потока `memory-bank/streams/ai-engineering-harness.md` и заархивировать change командой `openspec archive ai-engineering-harness`.
+- Проверить сведённые главные спеки командой `openspec validate --specs --strict`.

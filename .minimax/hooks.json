@@ -1,0 +1,48 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "Sync Antigravity & MiniMax harnesses",
+            "command": "python3 scripts/sync_harnesses.py --hook-minimax --project-only",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "name": "Berry session brief",
+            "command": "python3 scripts/ai/session_brief.py --hook-minimax",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "bash|run_command|read|write|edit",
+        "hooks": [
+          {
+            "type": "command",
+            "name": "Berry command & secret guard",
+            "command": "python3 scripts/ai/guard_command.py --hook-minimax",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "write|edit|agent_create|agent_update",
+        "hooks": [
+          {
+            "type": "command",
+            "name": "Sync Antigravity & MiniMax harnesses",
+            "command": "python3 scripts/sync_harnesses.py --hook-minimax --project-only",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

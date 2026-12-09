@@ -1,0 +1,46 @@
+{
+  "sync-harnesses": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ../scripts/sync_harnesses.py --hook-agy --project-only",
+        "timeout": 5
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ../scripts/sync_harnesses.py --hook-agy --project-only",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "session-brief": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ../scripts/ai/session_brief.py --hook-agy",
+        "timeout": 5
+      }
+    ]
+  },
+  "safety-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|read_file|view_file|write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ../scripts/ai/guard_command.py --hook-agy",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,81 +1,49 @@
 # AGENTS.md
 
-berry — командный сервер-оркестратор ИИ-агентов: доска задач, роли, dynamic workflow, human-in-the-loop, COO. Идёт реализация Phase 1: каркас backend и frontend уже есть, требования ядра зафиксированы в OpenSpec.
+`berry` — коммерческий self-hosted сервер-оркестратор командной ИИ-разработки: доска задач, настраиваемые профили агентов и DAG-плейбуки, контейнерная песочница, durable human-in-the-loop, split-screen кокпит поверхностей и контур Engineering Ops (COO).
 
-## Текущее состояние
+## Карта репозитория
 
-- Каркас Phase 1 в работе: `backend/` (FastAPI, `app/core`, `app/api`, `app/observability`, `app/worker`, миграции Alembic, `tests/`), `frontend/` (Vite, React, `src/app`, `src/design`), `deploy/` (Docker Compose).
-- Ещё нет: `app/events`, `app/identity`, `app/domain`, `docs/DEVELOPMENT.md`, `docs/OPERATIONS.md`, `docs/EVENT_LOG.md`, `docs/ACCESS.md`.
-- Change Phase 0-1 архивирован: `openspec/changes/archive/2026-12-05-office-foundation/`; требования — в `openspec/specs/`. План фаз: `docs/ROADMAP.md`. Архитектура: `docs/ARCHITECTURE.md`. Рабочая память: `memory-bank/`.
+- `backend/` — Python 3.12 / FastAPI сервер (`backend/AGENTS.md`): `backend/app/` (`core`, `api`, `events`, `identity`, `observability`, `worker`, `agent`, `tools`, `office`, `workflow`, `coo`), `backend/app/tools/sandbox/`, `backend/migrations/`, `backend/tests/`, `backend/evals/`, `backend/scripts/`.
+- `frontend/` — React 19 / TypeScript / Vite кокпит (`frontend/AGENTS.md`): `frontend/src/` (`app`, `assistant`, `surfaces`, `design`, `features`, `api`), `frontend/e2e/`.
+- `openspec/` — нормативные спецификации (`openspec/specs/`) и активные изменения (`openspec/changes/`, правила — `openspec/AGENTS.md`).
+- `memory-bank/` — оперативная память агентов: горячая сводка `memory-bank/activeContext.md`, изолированные заметки параллельных веток `memory-bank/streams/`, реестр граблей `memory-bank/lessons.md`, обзорные карточки проекта.
+- `docs/` — справочники подсистем, `docs/AI_HARNESS.md` и реестр архитектурных решений `docs/adr/`.
+- `.agents/` — проектные субагенты (`.agents/agents/`), модульные скилы (`.agents/skills/`) и жизненные хуки (`.agents/hooks.json`).
+- `scripts/` — синхронизация харнесов `scripts/sync_harnesses.py` и инструменты ИИ-контура `scripts/ai/`.
+- `deploy/` — конфигурации Docker Compose, Prometheus и `deploy/.env.example`.
 
-## Команды
+## Маршрутизация источников истины (SSoT)
 
-Backend (из `backend/`):
+| Вопрос | Единственный источник истины |
+| :--- | :--- |
+| Что система обязана делать (контракт) | `openspec/specs/` и дельта-спеки активного change в `openspec/changes/` |
+| Почему выбрана архитектура (инварианты) | `docs/adr/` и `docs/ARCHITECTURE.md` |
+| Над чем сейчас работают ветки и что блокирует | `memory-bank/activeContext.md` + файл вашего потока в `memory-bank/streams/` |
+| Известные нетривиальные баги и ловушки | `memory-bank/lessons.md` |
+| Пошаговый плейбук реализации в конкретном слое | Профильный скил `.agents/skills/` (`office-*`) |
 
-- Зависимости: `uv sync`
-- Миграции: `uv run alembic upgrade head`
-- API: `uv run uvicorn app.main:app --reload`
-- Воркер: `uv run python -m app.worker`
-- Тесты: `uv run pytest`
-- Линт и типы: `uv run ruff check`, `uv run mypy app`
+## Основные команды (из корня репозитория)
 
-Frontend (из `frontend/`):
+- Справка по целям: `make help`
+- Быстрый гейт ИИ-контура, границ слоёв и документации (`< 3` с, без БД): `make check-ai`
+- Дашборд бюджетов контекста: `make ai-status`
+- Линтеры, форматтеры и типы (backend + frontend): `make lint` / автоформат: `make format`
+- Тесты backend: `make test-unit` (без Postgres), `make test-integration`, `make eval` (база `berry_eval`)
+- Фронтенд и e2e: `cd frontend && pnpm build`, `make e2e`
+- Параллельный изолированный поток (`git worktree` + свои БД): `make worktree-new TASK=<slug>`, `make worktree-list`, `make worktree-rm TASK=<slug>`
+- OpenSpec: `openspec list --json`, `openspec status --change <change> --json`, `openspec validate --specs --strict`
 
-- Зависимости: `pnpm install`
-- Dev: `pnpm dev`
-- Сборка: `pnpm build`
-- Типы: `pnpm typecheck`
-- Линт и формат: `pnpm lint`, `pnpm format`
-- E2E: `pnpm test:e2e`
+## Порядок работы агента
 
-OpenSpec (из корня):
+1. Прочитай `memory-bank/activeContext.md`, карточку своего потока в `memory-bank/streams/` и релевантную спеку в `openspec/specs/` (или дельту активного change).
+2. Активируй профильный скил `office-*` под домен задачи; для проектирования спек делегируй `office-architect`, для аудита безопасности — `office-security`, для независимой приёмки — `office-reviewer`.
+3. Поведенческие требования меняются только через OpenSpec change; сквозные решения фиксируются в `docs/adr/`.
+4. Веди оперативные заметки ветки только в `memory-bank/streams/` (не раздувай `memory-bank/activeContext.md`), а новые нетривиальные грабли заноси в `memory-bank/lessons.md`.
+5. Перед коммитом и открытием PR убедись, что проходят профильные тесты, `make lint` и `make check-ai`.
 
-- Состояние проекта: `openspec list --json`
-- Статус change: `openspec status --change <change> --json`
-- Валидация: `openspec validate --specs --strict` (спеки), `openspec validate <change> --strict` (change)
-- Инструкции по реализации: `openspec instructions apply --change <change> --json`
+## Язык, Git и безопасность
 
-## Структура репозитория
-
-- `backend/` — FastAPI-приложение: `app/core` (конфиг, контекст, логирование, редакция секретов, БД), `app/api`, `app/observability`, `app/worker`, `migrations`, `tests`
-- `frontend/` — React-приложение: `src/app`, `src/design` (дизайн-токены)
-- `deploy/` — Docker Compose и пример переменных окружения
-- `.agents/skills/` — проектные скилы: openspec-набор и `office-*`
-- `docs/` — долговременная документация: roadmap и архитектура
-- `memory-bank/` — рабочая память проекта для агентов
-- `openspec/` — требования (`specs/`) и изменения (`changes/`)
-
-## Порядок работы
-
-1. Перед изменением прочитай `memory-bank/activeContext.md`, затем релевантный spec.
-2. Требования меняются только через OpenSpec change; детали реализации — в `design.md` и `tasks.md` этого change.
-3. Артефакты OpenSpec и документация пишутся на русском; структурные заголовки и SHALL/MUST — на английском.
-4. Код и идентификаторы — на английском, комментарии и docstring — на русском.
-5. Проектные скилы `office-*` в `.agents/skills/` описывают правила работы по слоям.
-
-## Соглашения по коду
-
-- Backend: Python 3.12, FastAPI, SQLAlchemy 2.0 (async), Alembic; ruff (line-length 100) и mypy в strict-режиме; structlog, OpenTelemetry, Prometheus.
-- Frontend: React, TypeScript в strict-режиме, Vite; eslint и prettier.
-- Права проверяются только через policy-слой, не в обработчиках.
-- Любое доменное изменение публикуется событием в той же транзакции.
-- Секреты не попадают в логи, промпты, трейсы и события.
-
-## Тесты
-
-- Backend: `backend/tests/unit` и `backend/tests/integration` (pytest, asyncio_mode=auto).
-- Frontend: e2e на Playwright (`pnpm test:e2e`).
-- Каждое новое поведение закрывается тестом; изменение без зелёных проверок не принимается.
-
-## Git и PR
-
-- Работа идёт в feature-ветке от `trunk`; прямой пуш в `trunk` запрещён.
-- Conventional commits: `feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`.
-- Агенты проекта могут сами коммитить, пушить в свою ветку и открывать PR.
-- Мердж в `trunk` — только после подтверждения человека.
-
-## Безопасность
-
-- Секреты не коммитятся: `.env` в `.gitignore`, пример — `deploy/.env.example`.
-- Код агента исполняется только в песочнице (контейнер плюс git worktree).
-- Опасные операции требуют approval и попадают в audit.
+- **Язык:** документация, OpenSpec, комментарии и docstring — на русском; структурные заголовки OpenSpec и `SHALL`/`MUST` — на английском; код и идентификаторы — на английском.
+- **Git и PR:** защищённая ветка интеграции — `trunk`. Работа ведётся только в feature-ветке от `trunk` (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`). Прямой пуш в `trunk` запрещён хуком `PreToolUse`; мердж в `trunk` — только человеком.
+- **Секреты и изоляция:** `.env` никогда не читается в контекст модели и не коммитится (ориентир — `deploy/.env.example`); секреты не попадают в логи, промпты, трейсы, ответы API и события; код агентов продукта исполняется только внутри контейнерной песочницы.
