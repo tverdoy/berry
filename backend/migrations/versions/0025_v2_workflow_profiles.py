@@ -911,9 +911,7 @@ def downgrade() -> None:
     op.drop_column("agent_sessions", "assistant_mode")
 
     op.drop_constraint("workflow_versions_status", "workflow_versions", type_="check")
-    op.execute(
-        sa.text("UPDATE workflow_versions SET status = 'rejected' WHERE status = 'expired'")
-    )
+    op.execute(sa.text("UPDATE workflow_versions SET status = 'rejected' WHERE status = 'expired'"))
     op.create_check_constraint(
         "workflow_versions_status",
         "workflow_versions",

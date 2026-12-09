@@ -32,8 +32,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
  *  - `compose` — воркер останавливается и запускается как сервис `deploy/compose.yaml`.
  */
 const WORKER_MODE =
-  process.env.BERRY_E2E_WORKER_MODE ??
-  (process.env.CI === 'true' ? 'external' : 'process');
+  process.env.BERRY_E2E_WORKER_MODE ?? (process.env.CI === 'true' ? 'external' : 'process');
 
 /** Ожидание истечения lease попытки после остановки воркера: lease плюс запас. */
 const LEASE_WAIT_MS = Number(process.env.BERRY_E2E_LEASE_WAIT_MS ?? 75_000);

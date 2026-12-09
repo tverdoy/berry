@@ -26,7 +26,7 @@ from app.worker.queue import enqueue
 from app.workflow import attempts, budgets, engine
 from app.workflow.contracts import ERROR_BUDGET_EXHAUSTED
 from app.workflow.events import BUDGET_CHANGED, BUDGET_EXHAUSTED
-from app.workflow.models import NodeAttempt, WorkflowRun
+from app.workflow.models import ExecutionRun, NodeExecution
 from prometheus_client import REGISTRY, generate_latest
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -69,7 +69,7 @@ def _secret_plan() -> dict[str, Any]:
     )
 
 
-async def _advance_job(db_session: AsyncSession, *, run: WorkflowRun) -> Job:
+async def _advance_job(db_session: AsyncSession, *, run: ExecutionRun) -> Job:
     return await enqueue(
         db_session,
         type=engine.WORKFLOW_ADVANCE_JOB,
@@ -77,7 +77,7 @@ async def _advance_job(db_session: AsyncSession, *, run: WorkflowRun) -> Job:
     )
 
 
-async def _node_job(db_session: AsyncSession, *, attempt: NodeAttempt) -> Job:
+async def _node_job(db_session: AsyncSession, *, attempt: NodeExecution) -> Job:
     return await enqueue(
         db_session,
         type=engine.WORKFLOW_NODE_JOB,
@@ -92,7 +92,7 @@ async def _prepared_attempt(
     workspace_id: uuid.UUID,
     project_id: uuid.UUID,
     definition: dict[str, Any] | None = None,
-) -> tuple[WorkflowRun, NodeAttempt]:
+) -> tuple[ExecutionRun, NodeExecution]:
     """Прогон с планом и первой попыткой: шаг и ход созданы движком (D8, D10)."""
 
     task = await create_task(db_session, workspace_id=workspace_id, project_id=project_id)
@@ -126,7 +126,7 @@ def _patch_execute_turn(monkeypatch: Any) -> None:
 
 
 async def _run_node_attempt(
-    db_session: AsyncSession, *, attempt: NodeAttempt
+    db_session: AsyncSession, *, attempt: NodeExecution
 ) -> tuple[str, list[dict[str, Any]]]:
     """Исполняет попытку ноды внутри родительского спана и возвращает его trace и спаны."""
 
