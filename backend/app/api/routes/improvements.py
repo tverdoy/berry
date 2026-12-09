@@ -64,15 +64,17 @@ class FindingBrief(BaseModel):
 
 
 class ImprovementSummary(BaseModel):
-    """Строка списка предложений: без доказательств и находок."""
+    """Строка списка предложений: с категорией и статусом замкнутого эффекта (v2, D12)."""
 
     id: uuid.UUID
     workspace_id: uuid.UUID
     project_id: uuid.UUID
     title: str
     summary: str
+    category: str | None = None
     status: str
     severity: str
+    impact_status: str | None = None
     findings_count: int
     task_id: uuid.UUID | None
     result_task_id: uuid.UUID | None
@@ -81,7 +83,7 @@ class ImprovementSummary(BaseModel):
 
 
 class ImprovementCard(BaseModel):
-    """Карточка предложения: тексты, доказательства из чисел и находки (D7, D15)."""
+    """Карточка предложения: тексты, `proposed_change`, доказательства и эффект (v2, D12)."""
 
     id: uuid.UUID
     workspace_id: uuid.UUID
@@ -89,6 +91,14 @@ class ImprovementCard(BaseModel):
     title: str
     summary: str
     problem: str
+    category: str | None = None
+    proposed_change: str | None = None
+    dedup_key: str | None = None
+    cooldown_until: datetime | None = None
+    metric_snapshot_before: dict[str, Any] | None = None
+    metric_snapshot_after: dict[str, Any] | None = None
+    impact_status: str | None = None
+    impact_checked_at: datetime | None = None
     status: str
     severity: str
     finding_ids: list[str]
@@ -118,8 +128,10 @@ def _summary(improvement: Improvement) -> ImprovementSummary:
         project_id=improvement.project_id,
         title=improvement.title,
         summary=improvement.summary,
+        category=improvement.category,
         status=improvement.status,
         severity=improvement.severity,
+        impact_status=improvement.impact_status,
         findings_count=len(improvement.finding_ids or ()),
         task_id=improvement.task_id,
         result_task_id=improvement.result_task_id,
@@ -156,6 +168,18 @@ def _card(improvement: Improvement, findings: list[CooFinding]) -> ImprovementCa
         title=improvement.title,
         summary=improvement.summary,
         problem=improvement.problem,
+        category=improvement.category,
+        proposed_change=improvement.proposed_change,
+        dedup_key=improvement.dedup_key,
+        cooldown_until=improvement.cooldown_until,
+        metric_snapshot_before=dict(improvement.metric_snapshot_before)
+        if improvement.metric_snapshot_before is not None
+        else None,
+        metric_snapshot_after=dict(improvement.metric_snapshot_after)
+        if improvement.metric_snapshot_after is not None
+        else None,
+        impact_status=improvement.impact_status,
+        impact_checked_at=improvement.impact_checked_at,
         status=improvement.status,
         severity=improvement.severity,
         finding_ids=list(improvement.finding_ids or ()),

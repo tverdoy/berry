@@ -1,9 +1,18 @@
-"""Спецификация и провайдер тулзов слоя COO для `app.bootstrap` (v2, D7)."""
+"""Спецификации и провайдер тулзов Engineering Ops / COO для `app.bootstrap` (v2, D7, D12)."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 
+from app.coo.contracts import IMP_CATEGORIES
+from app.coo.tools.diagnostics import (
+    DIAGNOSTIC_TOOL_SPECS,
+    CooListImprovementsTool,
+    CooListIncidentSamplesTool,
+    CooQueryMetricsTool,
+    CooReadProfileConfigTool,
+    CooReadWorkflowPlanTool,
+)
 from app.tools.contracts import (
     TOOL_KIND_BUILTIN,
     TOOL_MODE_ALLOWED,
@@ -14,7 +23,7 @@ from app.tools.contracts import (
 
 IMP_CREATE_SPEC = ToolSpec(
     name="imp_create",
-    description="Создать предложение улучшения по находкам анализа.",
+    description="Создать доказательное предложение улучшения по находкам текущего анализа.",
     parameters={
         "type": "object",
         "properties": {
@@ -35,6 +44,29 @@ IMP_CREATE_SPEC = ToolSpec(
                 "items": {"type": "string"},
                 "description": "Идентификаторы находок анализа; доказательства собирает система.",
             },
+            "analysis_id": {
+                "type": "string",
+                "description": "Идентификатор текущего анализа, которому принадлежат находки.",
+            },
+            "category": {
+                "type": "string",
+                "enum": list(IMP_CATEGORIES),
+                "description": (
+                    "Категория улучшения (prompt, playbook, model, environment, policy, process)."
+                ),
+            },
+            "proposed_change": {
+                "type": "string",
+                "description": (
+                    "Конкретное предлагаемое изменение промпта, плейбука, модели или среды."
+                ),
+            },
+            "dedup_key": {
+                "type": "string",
+                "description": (
+                    "Стабильный ключ дедупликации для предотвращения повтора отклонённых идей."
+                ),
+            },
         },
         "required": ["title", "summary", "problem", "finding_ids"],
         "additionalProperties": False,
@@ -53,10 +85,15 @@ class CooToolProvider:
     name = "coo"
 
     def specs(self) -> Sequence[ToolSpec]:
-        return (IMP_CREATE_SPEC,)
+        return (IMP_CREATE_SPEC, *DIAGNOSTIC_TOOL_SPECS)
 
     def register_tools(self, builder: ToolRegistryBuilder, ctx: TurnBootstrapContext) -> None:
         from app.coo.tools.imp_create import ImpCreateTool
 
         _ = ctx
         builder.register(ImpCreateTool())
+        builder.register(CooQueryMetricsTool())
+        builder.register(CooListIncidentSamplesTool())
+        builder.register(CooListImprovementsTool())
+        builder.register(CooReadProfileConfigTool())
+        builder.register(CooReadWorkflowPlanTool())

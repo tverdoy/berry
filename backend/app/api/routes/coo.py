@@ -1,13 +1,4 @@
-"""Маршруты COO: метрики проекта, находки правил детекции и запуск анализа (D15).
-
-Обработчики тонкие: workspace проекта находится по самому проекту, право проверяет
-policy-слой (`authorize`) до чтения, ответ собирается из чисел проекции и сохранённых
-находок. Текстов задач, вопросов и ответов в ответе нет: метрики и находки состоят из
-чисел, кодов, видов и идентификаторов.
-
-Запуск анализа — единственный изменяющий маршрут слоя: право `coo.run`, CSRF и
-идемпотентность по паре «проект и окно» (D11, D15).
-"""
+"""Маршруты Engineering Ops (COO): метрики с 1-го дня, здоровье доски, находки и анализ (D12)."""
 
 from __future__ import annotations
 
@@ -30,7 +21,8 @@ from app.coo.contracts import (
     TRIGGER_MANUAL,
 )
 from app.coo.findings import list_findings
-from app.coo.metrics import closed_window, metrics_freshness, read_series
+from app.coo.health import HealthAlert, check_board_health
+from app.coo.metrics import metrics_freshness, read_series, rolling_window
 from app.core.config import get_settings
 from app.core.db import get_db_session
 from app.core.errors import NotFoundError, ValidationError
@@ -39,12 +31,11 @@ from app.identity.policy import Action, ActorContext, authorize
 
 router = APIRouter(route_class=TransactionalRoute, tags=["coo"])
 
-# Верхняя граница окна чтения: годовой горизонт метрик не нужен в одном ответе.
 MAX_WINDOW_DAYS = 90
 
 
 class MetricSeriesResponse(BaseModel):
-    """Агрегат метрики по разрезу: число наблюдений, сумма, среднее и перцентили."""
+    """Агрегат метрики по разрезу: точные count, sum, mean, p50 и p90."""
 
     metric_key: str
     dimension: str
@@ -57,7 +48,7 @@ class MetricSeriesResponse(BaseModel):
 
 
 class CooMetricsResponse(BaseModel):
-    """Метрики проекта за окно: ряды и пометка свежести проекции (D4)."""
+    """Метрики проекта за окно: ряды и точная свежесть проекции по проекту."""
 
     project_id: uuid.UUID
     window_start: datetime
@@ -68,20 +59,58 @@ class CooMetricsResponse(BaseModel):
     series: list[MetricSeriesResponse]
 
 
+class HealthAlertResponse(BaseModel):
+    """Живой сигнал детерминированного монитора здоровья доски без LLM."""
+
+    kind: str
+    severity: str
+    subject_type: str
+    subject_id: str
+    task_id: uuid.UUID | None
+    run_id: uuid.UUID | None
+    idle_seconds: float
+    threshold_seconds: float
+    status: str
+    last_event_at: datetime | None
+
+
+class BoardHealthResponse(BaseModel):
+    """Состояние здоровья доски проекта на текущий момент без запуска LLM."""
+
+    project_id: uuid.UUID
+    checked_at: datetime
+    total_alerts: int
+    stalled_tasks: list[HealthAlertResponse]
+    stalled_runs: list[HealthAlertResponse]
+    stalled_imp_triage: list[HealthAlertResponse]
+    expired_human_waits: list[HealthAlertResponse]
+    expired_leases: list[HealthAlertResponse]
+
+
 async def _workspace_of_project(session: AsyncSession, *, project_id: uuid.UUID) -> uuid.UUID:
-    """Workspace проекта: идентификатор нужен policy-слою для проверки прав.
-
-    Проверку прав делает policy-слой: обработчик только находит workspace проекта.
-    """
-
     project = await session.get(Project, project_id)
     if project is None:
         raise NotFoundError("Проект не найден")
     return project.workspace_id
 
 
+def _alert_response(alert: HealthAlert) -> HealthAlertResponse:
+    return HealthAlertResponse(
+        kind=alert.kind,
+        severity=alert.severity,
+        subject_type=alert.subject_type,
+        subject_id=alert.subject_id,
+        task_id=alert.task_id,
+        run_id=alert.run_id,
+        idle_seconds=alert.idle_seconds,
+        threshold_seconds=alert.threshold_seconds,
+        status=alert.status,
+        last_event_at=alert.last_event_at,
+    )
+
+
 class CooFindingResponse(BaseModel):
-    """Находка правила детекции: объект, метрика, числа и признак предварительности (D6)."""
+    """Находка правила детекции: объект, метрика, измерение, числа и предварительность."""
 
     id: uuid.UUID
     kind: str
@@ -92,6 +121,7 @@ class CooFindingResponse(BaseModel):
     task_id: uuid.UUID | None
     run_id: uuid.UUID | None
     metric_key: str | None
+    dimension: str | None = None
     observed_value: float | None
     baseline_value: float | None
     threshold: float | None
@@ -101,7 +131,7 @@ class CooFindingResponse(BaseModel):
 
 
 class CooFindingsResponse(BaseModel):
-    """Находки проекта с фильтрами по виду, серьёзности и статусу (D15)."""
+    """Находки проекта с фильтрами по виду, серьёзности и статусу."""
 
     project_id: uuid.UUID
     findings: list[CooFindingResponse]
@@ -113,15 +143,14 @@ async def project_coo_metrics(
     days: int | None = Query(default=None, ge=1, le=MAX_WINDOW_DAYS),
     metric_key: str | None = Query(default=None, max_length=64),
     dimension: str | None = Query(default=None, max_length=128),
+    role_key: str | None = Query(default=None, max_length=64),
+    node_key: str | None = Query(default=None, max_length=128),
+    model_id: str | None = Query(default=None, max_length=128),
+    error_code: str | None = Query(default=None, max_length=64),
     actor: ActorContext = Depends(get_actor),
     session: AsyncSession = Depends(get_db_session),
 ) -> CooMetricsResponse:
-    """Метрики проекта за окно закрытых суток.
-
-    Окно по умолчанию — `BERRY_COO_BASELINE_DAYS` суток; текущие сутки в ответ не входят.
-    Проекция может отставать от журнала: ответ помечается `consistency: eventual` и
-    содержит `lag_events` и `base_seq`.
-    """
+    """Точные метрики проекта с 1-го дня (`p50`/`p90` по `coo_observations`, D12)."""
 
     workspace_id = await _workspace_of_project(session, project_id=project_id)
     await authorize(
@@ -129,8 +158,8 @@ async def project_coo_metrics(
     )
     if metric_key is not None and metric_key not in METRIC_KEYS:
         raise ValidationError(f"metric_key должна быть одной из: {', '.join(METRIC_KEYS)}")
-    window_days = days if days is not None else get_settings().coo_baseline_days
-    window_start, window_end = closed_window(days=window_days)
+    window_days = days if days is not None else get_settings().coo_window_days
+    window_start, window_end = rolling_window(days=window_days)
     series = await read_series(
         session,
         workspace_id=workspace_id,
@@ -139,8 +168,12 @@ async def project_coo_metrics(
         window_end=window_end,
         metric_key=metric_key,
         dimension=dimension,
+        role_key=role_key,
+        node_key=node_key,
+        model_id=model_id,
+        error_code=error_code,
     )
-    freshness = await metrics_freshness(session)
+    freshness = await metrics_freshness(session, project_id=project_id, workspace_id=workspace_id)
     return CooMetricsResponse(
         project_id=project_id,
         window_start=window_start,
@@ -164,6 +197,31 @@ async def project_coo_metrics(
     )
 
 
+@router.get("/projects/{project_id}/coo/health", response_model=BoardHealthResponse)
+async def project_coo_health(
+    project_id: uuid.UUID,
+    actor: ActorContext = Depends(get_actor),
+    session: AsyncSession = Depends(get_db_session),
+) -> BoardHealthResponse:
+    """Детерминированный монитор здоровья доски без LLM и без мутации БД (v2, D12)."""
+
+    workspace_id = await _workspace_of_project(session, project_id=project_id)
+    await authorize(
+        session, actor, Action.COO_READ, workspace_id=workspace_id, project_id=project_id
+    )
+    report = await check_board_health(session, workspace_id=workspace_id, project_id=project_id)
+    return BoardHealthResponse(
+        project_id=report.project_id,
+        checked_at=report.checked_at,
+        total_alerts=report.total_alerts,
+        stalled_tasks=[_alert_response(item) for item in report.stalled_tasks],
+        stalled_runs=[_alert_response(item) for item in report.stalled_runs],
+        stalled_imp_triage=[_alert_response(item) for item in report.stalled_imp_triage],
+        expired_human_waits=[_alert_response(item) for item in report.expired_human_waits],
+        expired_leases=[_alert_response(item) for item in report.expired_leases],
+    )
+
+
 @router.get("/projects/{project_id}/coo/findings", response_model=CooFindingsResponse)
 async def project_coo_findings(
     project_id: uuid.UUID,
@@ -175,12 +233,6 @@ async def project_coo_findings(
     actor: ActorContext = Depends(get_actor),
     session: AsyncSession = Depends(get_db_session),
 ) -> CooFindingsResponse:
-    """Находки правил детекции проекта.
-
-    Право — `coo.read`; проект чужого workspace не раскрывается: ответ 404. Находка хранит
-    наблюдаемое значение, базовое значение и порог: текстов задач и вопросов в ней нет.
-    """
-
     workspace_id = await _workspace_of_project(session, project_id=project_id)
     await authorize(
         session, actor, Action.COO_READ, workspace_id=workspace_id, project_id=project_id
@@ -214,6 +266,7 @@ async def project_coo_findings(
                 task_id=item.task_id,
                 run_id=item.run_id,
                 metric_key=item.metric_key,
+                dimension=item.dimension,
                 observed_value=item.observed_value,
                 baseline_value=item.baseline_value,
                 threshold=item.threshold,
@@ -227,7 +280,7 @@ async def project_coo_findings(
 
 
 class CooAnalysisResponse(BaseModel):
-    """Итог запуска анализа COO: анализ, число находок и созданный ход (D11, D15)."""
+    """Итог запуска анализа Engineering Ops."""
 
     project_id: uuid.UUID
     analysis_id: uuid.UUID
@@ -237,10 +290,10 @@ class CooAnalysisResponse(BaseModel):
     findings_count: int
     consistency: str | None
     base_seq: int | None
-    # Признак нового анализа: False — анализ этого окна уже был.
     created: bool
     session_id: uuid.UUID | None
     turn_id: uuid.UUID | None
+    blocked_by_lag: bool = False
 
 
 @router.post("/projects/{project_id}/coo/analysis", response_model=CooAnalysisResponse)
@@ -250,11 +303,7 @@ async def run_project_coo_analysis(
     actor: ActorContext = Depends(get_actor),
     session: AsyncSession = Depends(get_db_session),
 ) -> CooAnalysisResponse:
-    """Ручной запуск анализа COO: право `coo.run` (D11, D15).
-
-    Повторный запуск для того же окна возвращает существующий анализ: второй анализ,
-    второй набор находок и второй ход не создаются (D11).
-    """
+    """Ручной запуск анализа проекта: строго `coo.run` (`owner`/`admin`, D12)."""
 
     workspace_id = await _workspace_of_project(session, project_id=project_id)
     await authorize(
@@ -279,4 +328,5 @@ async def run_project_coo_analysis(
         created=outcome.created,
         session_id=outcome.session_id,
         turn_id=outcome.turn_id,
+        blocked_by_lag=outcome.blocked_by_lag,
     )

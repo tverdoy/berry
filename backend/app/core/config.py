@@ -174,19 +174,29 @@ class Settings(BaseSettings):
     workflow_breaker_threshold: int = Field(default=3, ge=1)
     workflow_plan_approval_timeout_seconds: int = Field(default=3600, ge=1)
 
-    # Phase 7: слой COO — интервал анализа, базовое окно, пороги правил и триаж (D5, D6, D8, D11).
+    # Phase 7 / v2 D12: Engineering Ops (COO) — анализ, окна, пороги и замкнутый цикл IMP.
     coo_analysis_interval_seconds: int = Field(default=900, ge=60)
-    coo_baseline_days: int = Field(default=14, ge=1)
+    coo_window_days: int = Field(default=7, ge=1)
+    coo_baseline_days: int = Field(default=28, ge=1)
     coo_max_lag_events: int = Field(default=100, ge=1)
     coo_min_samples: int = Field(default=10, ge=1)
     coo_stuck_task_seconds: int = Field(default=86400, ge=1)
     coo_stuck_run_seconds: int = Field(default=7200, ge=1)
+    coo_cycle_time_factor: float = Field(default=1.5, gt=1.0)
     coo_human_wait_factor: float = Field(default=2.0, gt=0)
     coo_rework_delta: float = Field(default=0.15, gt=0)
     coo_cost_factor: float = Field(default=3.0, gt=0)
+    coo_min_cost_floor_usd: float = Field(default=0.5, ge=0.0)
     coo_failure_share: float = Field(default=0.4, gt=0, le=1)
+    coo_abs_min_samples: int = Field(default=4, ge=1)
+    coo_abs_failure_min_count: int = Field(default=3, ge=1)
+    coo_abs_rework_share: float = Field(default=0.5, gt=0, le=1)
+    coo_abs_task_cost_usd: float = Field(default=5.0, gt=0)
+    coo_abs_human_wait_seconds: int = Field(default=14400, ge=60)
     coo_max_findings_per_imp: int = Field(default=10, ge=1)
     coo_imp_triage_timeout_seconds: int = Field(default=259200, ge=1)
+    coo_imp_rejection_cooldown_days: int = Field(default=14, ge=1)
+    coo_impact_window_days: int = Field(default=7, ge=1)
 
     # Phase 6: поверхности — предел содержимого артефакта и размер очереди человека (D7).
     # Содержимое артефакта обрезается до предела, а очередь отдаёт не больше записей,

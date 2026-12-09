@@ -1,9 +1,8 @@
-"""Таблицы слоя COO: корзины метрик, анализы, находки и предложения улучшения.
+"""Таблицы слоя COO / Engineering Ops: наблюдения, корзины, анализы, находки и IMP (v2, D12).
 
-Корзины метрик — read-модель журнала (D3); анализы, находки и IMP — состояние.
-Тексты названия, сводки, описания проблемы и комментария решения хранятся здесь и не попадают
-в события, метрики и спаны (D7). Ссылки на задачи, прогоны и сессии намеренно soft: слой офиса
-не импортирует слой COO, а внешние ключи между слоями не сверяются Alembic.
+`coo_observations` — компактная таблица фактов проекции журнала (без текстов задач и секретов)
+для точных перцентилей `p50`/`p90` с 1-го дня. `coo_metric_buckets` сохраняется в схеме
+по контракту expand/contract. Анализы, находки и IMP — состояние.
 """
 
 from __future__ import annotations
@@ -36,9 +35,12 @@ from app.coo.contracts import (
     FINDING_KINDS,
     FINDING_OPEN,
     FINDING_STATUSES,
+    IMP_CATEGORIES,
     IMP_OPEN_STATUSES,
     IMP_PROPOSED,
     IMP_STATUSES,
+    IMPACT_STATUSES,
+    OBSERVATION_KINDS,
     SEVERITIES,
     SUBJECT_TYPES,
     TRIGGERS,
@@ -53,8 +55,48 @@ def _in_clause(column: str, values: tuple[str, ...]) -> str:
     return f"{column} IN ({literals})"
 
 
+class CooObservation(Base):
+    """Компактный факт телеметрии из журнала событий (`metrics` + `audit`) для точных p50/p90."""
+
+    __tablename__ = "coo_observations"
+    __table_args__ = (
+        CheckConstraint(_in_clause("kind", OBSERVATION_KINDS), name="coo_observations_kind"),
+        UniqueConstraint("event_seq", "kind", name="uq_coo_observations_event_kind"),
+        Index("ix_coo_observations_project_time", "project_id", "occurred_at"),
+        Index("ix_coo_observations_project_kind_time", "project_id", "kind", "occurred_at"),
+        Index("ix_coo_observations_task", "task_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    event_seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    event_txid: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default="0"
+    )
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    task_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    role_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    node_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    node_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    model_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    outcome: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    wait_kind: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    active_duration_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    wall_duration_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    cost_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
 class CooMetricBucket(Base):
-    """Суточная корзина метрики по разрезу: число наблюдений, сумма и гистограмма (D3)."""
+    """Устаревающая суточная корзина метрики (сохраняется по expand/contract)."""
 
     __tablename__ = "coo_metric_buckets"
     __table_args__ = (
@@ -76,14 +118,11 @@ class CooMetricBucket(Base):
     project_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
     )
-    # Начало суток UTC: окно метрики — полностью завершённые сутки.
     bucket_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     metric_key: Mapped[str] = mapped_column(String(64), nullable=False)
-    # Разрез метрики: тип ноды, роль, вид ожидания, код отказа или пустая строка.
     dimension: Mapped[str] = mapped_column(String(128), nullable=False, default="")
     count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     sum_value: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
-    # Гистограмма длительностей с фиксированными границами: {"bounds": [...], "counts": [...]}.
     histogram: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -91,13 +130,12 @@ class CooMetricBucket(Base):
 
 
 class CooAnalysis(Base):
-    """Анализ проекта за окно: один на пару «проект и окно» (D11)."""
+    """Анализ проекта за окно: асинхронный цикл с привязкой к сессии/ходу (v2, D12)."""
 
     __tablename__ = "coo_analyses"
     __table_args__ = (
         CheckConstraint(_in_clause("status", ANALYSIS_STATUSES), name="coo_analyses_status"),
         CheckConstraint(_in_clause("trigger", TRIGGERS), name="coo_analyses_trigger"),
-        # Значение появляется после завершения анализа, поэтому столбец пустой до тех пор.
         CheckConstraint(
             f"consistency IS NULL OR {_in_clause('consistency', CONSISTENCIES)}",
             name="coo_analyses_consistency",
@@ -106,6 +144,7 @@ class CooAnalysis(Base):
             "project_id", "window_start", "window_end", name="uq_coo_analyses_project_window"
         ),
         Index("ix_coo_analyses_project_started", "project_id", "started_at"),
+        Index("ix_coo_analyses_turn_id", "turn_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -122,6 +161,9 @@ class CooAnalysis(Base):
     consistency: Mapped[str | None] = mapped_column(String(16), nullable=True)
     base_seq: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     trigger: Mapped[str] = mapped_column(String(16), nullable=False)
+    session_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    turn_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -129,7 +171,7 @@ class CooAnalysis(Base):
 
 
 class CooFinding(Base):
-    """Находка правила: объект, метрика, наблюдаемое и базовое значение, порог (D6)."""
+    """Находка правила: частичная уникальность только среди `open` с измерением (v2, D12)."""
 
     __tablename__ = "coo_findings"
     __table_args__ = (
@@ -139,17 +181,20 @@ class CooFinding(Base):
         CheckConstraint(
             _in_clause("subject_type", SUBJECT_TYPES), name="coo_findings_subject_type"
         ),
-        # Повторное срабатывание того же правила на том же объекте не создаёт вторую находку;
-        # NULLS NOT DISTINCT нужен, чтобы находка без метрики тоже не дублировалась.
+        # Уникальность ограничивается только открытыми находками (`WHERE status = 'open'`)
+        # и включает `dimension` (`error_code`/`role_key`), поэтому после закрытия находки
+        # повторное возникновение аномалии создаст новую запись вместо вечного подавления.
         Index(
-            "uq_coo_findings_rule_subject",
+            "uq_coo_findings_open",
             "project_id",
             "kind",
             "subject_type",
             "subject_id",
             "metric_key",
+            "dimension",
             unique=True,
             postgresql_nulls_not_distinct=True,
+            postgresql_where=text("status = 'open'"),
         ),
         Index("ix_coo_findings_project_status", "project_id", "status"),
         Index("ix_coo_findings_analysis_id", "analysis_id"),
@@ -173,10 +218,10 @@ class CooFinding(Base):
     task_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     metric_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    dimension: Mapped[str | None] = mapped_column(String(128), nullable=True)
     observed_value: Mapped[float | None] = mapped_column(Float, nullable=True)
     baseline_value: Mapped[float | None] = mapped_column(Float, nullable=True)
     threshold: Mapped[float | None] = mapped_column(Float, nullable=True)
-    # Только идентификаторы, числа, пороги, окно, base_seq и consistency (D7).
     evidence: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     tentative: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     detected_at: Mapped[datetime] = mapped_column(
@@ -185,13 +230,20 @@ class CooFinding(Base):
 
 
 class Improvement(Base):
-    """Предложение улучшения: тексты в состоянии, доказательства из чисел системы (D7, D13)."""
+    """Предложение улучшения (IMP): доказательства, cooldown и проверка эффекта (v2, D12)."""
 
     __tablename__ = "improvements"
     __table_args__ = (
         CheckConstraint(_in_clause("status", IMP_STATUSES), name="improvements_status"),
         CheckConstraint(_in_clause("severity", SEVERITIES), name="improvements_severity"),
-        # Пока предложение открыто, второе на ту же тему проекта не создаётся.
+        CheckConstraint(
+            f"category IS NULL OR {_in_clause('category', IMP_CATEGORIES)}",
+            name="improvements_category",
+        ),
+        CheckConstraint(
+            f"impact_status IS NULL OR {_in_clause('impact_status', IMPACT_STATUSES)}",
+            name="improvements_impact_status",
+        ),
         Index(
             "uq_improvements_open_topic",
             "project_id",
@@ -200,7 +252,9 @@ class Improvement(Base):
             postgresql_where=text(_in_clause("status", IMP_OPEN_STATUSES)),
         ),
         Index("ix_improvements_project_status", "project_id", "status"),
+        Index("ix_improvements_project_dedup", "project_id", "dedup_key"),
         Index("ix_improvements_task_id", "task_id"),
+        Index("ix_improvements_result_task_id", "result_task_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -213,12 +267,20 @@ class Improvement(Base):
     title: Mapped[str] = mapped_column(String(500), nullable=False)
     summary: Mapped[str] = mapped_column(Text, nullable=False)
     problem: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    proposed_change: Mapped[str | None] = mapped_column(Text, nullable=True)
+    dedup_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    cooldown_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    metric_snapshot_before: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    metric_snapshot_after: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    impact_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    impact_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     status: Mapped[str] = mapped_column(String(16), nullable=False, default=IMP_PROPOSED)
     severity: Mapped[str] = mapped_column(String(16), nullable=False)
     finding_ids: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
-    # Только идентификаторы, числа, пороги, окно, base_seq и consistency (D7).
     evidence: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
-    # Soft-ссылки на задачи: слой офиса не импортирует слой COO.
     task_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     result_task_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     created_by_session_id: Mapped[uuid.UUID | None] = mapped_column(
