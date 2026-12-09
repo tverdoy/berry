@@ -1,6 +1,6 @@
 /*
- * Поверхность графа воркфлоу: чертёжный холст, ноды с пиксельными засечками,
- * дизерные тени и счётчики прогона (design.md, D4–D5).
+ * Поверхность графа воркфлоу: холст `@xyflow/react` + Dagre, концентрические
+ * скруглённые ноды, стеклянные контролы и изумрудная подсветка переходов.
  *
  * Все значения — CSS-переменные из tokens.css.
  */
@@ -62,197 +62,6 @@
   gap: var(--space-3);
 }
 
-.wf-graph__stage {
-  overflow-x: auto;
-  padding: var(--space-3);
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-md);
-  background-color: var(--color-bg);
-}
-
-.wf-graph__canvas {
-  display: block;
-  max-width: 100%;
-  height: auto;
-  margin: 0 auto;
-}
-
-/* Паттерны SVG: чернила текущей темы. */
-.wf-graph__pat-shadow {
-  fill: var(--color-shadow);
-  opacity: 0.45;
-}
-
-.wf-graph__pat-running {
-  fill: var(--color-text);
-  opacity: 0.4;
-}
-
-.wf-graph__pat-waiting {
-  fill: var(--color-accent);
-}
-
-/* ---------- Рёбра ---------- */
-
-.wf-graph__edge {
-  fill: none;
-  stroke: var(--color-control-border);
-  stroke-width: var(--border-width);
-}
-
-.wf-graph__edge--bypass {
-  stroke-dasharray: 4 3;
-}
-
-.wf-graph__edge--taken {
-  stroke: var(--color-accent);
-  stroke-width: var(--border-width-accent);
-}
-
-.wf-graph__arrow {
-  fill: var(--color-control-border);
-}
-
-.wf-graph__arrow--taken {
-  fill: var(--color-accent);
-}
-
-.wf-graph__edge-pill {
-  fill: var(--color-surface-raised);
-  stroke: var(--color-border);
-  stroke-width: var(--border-width);
-}
-
-.wf-graph__edge-pill--taken {
-  stroke: var(--color-accent);
-}
-
-.wf-graph__edge-label {
-  fill: var(--color-text-muted);
-  font-family: var(--font-mono);
-  font-size: var(--font-size-2xs);
-}
-
-.wf-graph__edge-label--taken {
-  fill: var(--color-accent-text);
-  font-weight: var(--font-weight-semibold);
-}
-
-/* ---------- Ноды ---------- */
-
-.wf-graph__node {
-  cursor: pointer;
-}
-
-.wf-graph__node:focus-visible .wf-graph__node-box {
-  stroke: var(--color-focus);
-  stroke-width: var(--focus-ring-width);
-}
-
-.wf-graph__node-box {
-  fill: var(--color-surface-raised);
-  stroke: var(--color-border-strong);
-  stroke-width: var(--border-width);
-}
-
-.wf-graph__notch {
-  fill: var(--color-border-strong);
-}
-
-.wf-graph__node-glyph {
-  fill: var(--color-text);
-}
-
-.wf-graph__node--succeeded .wf-graph__node-glyph {
-  fill: var(--color-success);
-}
-
-.wf-graph__node--failed .wf-graph__node-box {
-  stroke: var(--color-danger);
-}
-
-.wf-graph__node--failed .wf-graph__notch,
-.wf-graph__node--failed .wf-graph__node-glyph {
-  fill: var(--color-danger);
-}
-
-.wf-graph__node--waiting_human .wf-graph__node-box {
-  fill: var(--color-accent-soft);
-  stroke: var(--color-accent);
-  stroke-width: var(--border-width-accent);
-}
-
-.wf-graph__node--waiting_human .wf-graph__notch,
-.wf-graph__node--waiting_human .wf-graph__node-glyph {
-  fill: var(--color-accent-text);
-}
-
-.wf-graph__node--current .wf-graph__node-box {
-  stroke: var(--color-accent);
-  stroke-width: var(--border-width-accent);
-}
-
-.wf-graph__node--current .wf-graph__notch {
-  fill: var(--color-accent);
-}
-
-.wf-graph__node--selected .wf-graph__node-box {
-  stroke-width: var(--border-width-accent);
-}
-
-.wf-graph__node--cancelled .wf-graph__node-box {
-  stroke-dasharray: 4 3;
-  stroke: var(--color-control-border);
-}
-
-.wf-graph__node--cancelled .wf-graph__notch,
-.wf-graph__node--cancelled .wf-graph__node-glyph {
-  fill: var(--color-text-muted);
-}
-
-/* Активная полоса шагово смещается (останавливается при reduced-motion). */
-.wf-graph__node-band--running {
-  animation: wf-band-pulse var(--duration-blink) steps(2, end) infinite;
-}
-
-@keyframes wf-band-pulse {
-  50% {
-    opacity: 0.45;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .wf-graph__node-band--running {
-    animation: none;
-  }
-}
-
-.wf-graph__node-title {
-  fill: var(--color-text);
-  font-family: var(--font-sans);
-  font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-semibold);
-}
-
-.wf-graph__node-status {
-  fill: var(--color-text-muted);
-  font-family: var(--font-mono);
-  font-size: var(--font-size-2xs);
-}
-
-.wf-graph__node-current {
-  fill: var(--color-accent-text);
-  font-family: var(--font-mono);
-  font-size: var(--font-size-2xs);
-  font-weight: var(--font-weight-semibold);
-}
-
-.wf-graph__node-error {
-  fill: var(--color-danger);
-  font-family: var(--font-mono);
-  font-size: var(--font-size-2xs);
-}
-
 /* ---------- Инспектор попытки и артефакты ---------- */
 
 .wf-graph__stats {
@@ -281,7 +90,8 @@
   display: flex;
   flex-direction: column;
   border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
 }
 
 .wf-graph__artifact-row {
@@ -304,4 +114,137 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* ---------- Холст @xyflow/react + Dagre ---------- */
+
+.wf-graph__flow-stage {
+  width: 100%;
+  height: var(--size-flow-stage);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  overflow: hidden;
+}
+
+.wf-graph__flow-stage .react-flow__controls {
+  border: var(--border-width) solid var(--glass-border-strong);
+  border-radius: var(--radius-md);
+  background-color: var(--glass-bg);
+  -webkit-backdrop-filter: var(--glass-blur-sm);
+  backdrop-filter: var(--glass-blur-sm);
+  box-shadow: var(--shadow-glass-sm);
+  overflow: hidden;
+}
+
+.wf-graph__flow-stage .react-flow__controls-button {
+  border-bottom: var(--border-width) solid var(--color-border);
+  background: transparent;
+  color: var(--color-text);
+  fill: currentColor;
+}
+
+.wf-graph__flow-stage .react-flow__controls-button:hover {
+  background: var(--color-surface-sunken);
+}
+
+.wf-graph__flow-stage .react-flow__edge-textbg {
+  fill: var(--color-surface-raised);
+  stroke: var(--color-border);
+  stroke-width: var(--border-width);
+}
+
+.wf-graph__flow-stage .react-flow__edge-text {
+  fill: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+}
+
+.wf-flow-node {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  width: var(--size-flow-node);
+  padding: var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  box-shadow: var(--shadow-sm);
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
+}
+
+.wf-flow-node--running,
+.wf-flow-node--current {
+  border-color: var(--color-accent);
+  box-shadow: var(--shadow-focus);
+}
+
+.wf-flow-node--succeeded {
+  border-color: var(--color-success);
+}
+
+.wf-flow-node--failed {
+  border-color: var(--color-danger);
+}
+
+.wf-flow-node--selected {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.wf-flow-node__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.wf-flow-node__title {
+  overflow: hidden;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wf-flow-node__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-2xs);
+}
+
+.wf-flow-node__current {
+  color: var(--color-accent-text);
+  font-weight: var(--font-weight-semibold);
+}
+
+.wf-flow-node__error {
+  overflow: hidden;
+  color: var(--color-danger);
+  font-size: var(--font-size-2xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wf-flow-node__handle {
+  width: var(--space-2);
+  height: var(--space-2);
+  border: var(--border-width) solid var(--color-surface-raised);
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+}
+
+.wf-flow-edge--rework path {
+  stroke-dasharray: var(--space-1) var(--space-1);
+}
+
+.wf-flow-edge--taken path {
+  stroke: var(--color-accent);
+  stroke-width: var(--border-width-accent);
 }

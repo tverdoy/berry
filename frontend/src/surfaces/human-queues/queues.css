@@ -25,9 +25,8 @@
   gap: var(--space-3);
   flex-wrap: wrap;
   padding: var(--space-2) var(--space-3);
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
+  border: var(--border-width) solid var(--glass-border);
+  border-radius: var(--radius-lg);
 }
 
 .hq-controls__scope {
@@ -45,10 +44,11 @@
   display: inline-flex;
   align-self: flex-start;
   flex-wrap: wrap;
-  border: var(--border-width) solid var(--color-control-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  overflow: hidden;
+  gap: var(--space-0);
+  padding: var(--space-0);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-sunken);
 }
 
 .hq-segment {
@@ -58,7 +58,7 @@
   height: var(--control-height-sm);
   padding: 0 var(--space-3);
   border: 0;
-  border-right: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-pill);
   background: transparent;
   color: var(--color-text-muted);
   font-size: var(--font-size-xs);
@@ -66,29 +66,26 @@
   white-space: nowrap;
   transition:
     background-color var(--duration-fast) var(--ease-standard),
-    color var(--duration-fast) var(--ease-standard);
-}
-
-.hq-segment:last-child {
-  border-right: 0;
+    color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .hq-segment:hover:not(.hq-segment--active) {
-    background: var(--color-surface-sunken);
+    background: var(--color-surface-raised);
     color: var(--color-text);
   }
 }
 
 .hq-segment--active {
-  background: var(--color-inverse-bg);
-  color: var(--color-inverse-text);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  box-shadow: var(--shadow-primary);
 }
 
 .hq-segment__count {
   font-family: var(--font-mono);
   font-size: var(--font-size-2xs);
-  opacity: 0.8;
 }
 
 /* ---------- Вкладки со счётчиками ---------- */
@@ -106,7 +103,7 @@
   height: var(--size-badge);
   padding: 0 var(--space-1);
   border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   background: var(--color-surface);
   color: var(--color-text-muted);
   font-family: var(--font-mono);
@@ -116,19 +113,18 @@
 }
 
 .hq-tab-count--waiting {
-  border-color: var(--color-border-strong);
+  border-color: var(--color-accent);
   background: var(--color-accent);
   color: var(--color-on-accent);
+  box-shadow: var(--shadow-primary);
 }
 
-/* ---------- Список и сигнальные карточки ожидания ---------- */
+/* ---------- Список и стеклянные карточки ожидания ---------- */
 
 .hq-list {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
-  padding-right: var(--dither-shadow-offset);
-  padding-bottom: var(--dither-shadow-offset);
 }
 
 .hq-item {
@@ -136,11 +132,9 @@
   flex-direction: column;
   gap: var(--space-3);
   min-width: 0;
-  padding: var(--space-4);
-  background: var(--color-surface-raised);
-  border: var(--border-width) solid var(--color-control-border);
-  border-top: var(--space-1) solid var(--color-accent);
-  border-radius: var(--radius-md);
+  padding: var(--space-5);
+  border: var(--border-width) solid var(--glass-border-accent);
+  border-radius: var(--radius-xl);
 }
 
 .hq-item__head {
@@ -183,21 +177,24 @@
   align-items: center;
   gap: var(--space-1);
   height: var(--control-height-xs);
-  padding: 0 var(--space-2);
+  padding: 0 var(--space-3);
   border: var(--border-width) solid var(--color-control-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-raised);
   color: var(--color-text);
   font-size: var(--font-size-xs);
   font-weight: var(--font-weight-medium);
   text-decoration: none;
   white-space: nowrap;
-  transition: border-color var(--duration-fast) var(--ease-standard);
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .hq-item__link:hover {
-    border-color: var(--color-border-strong);
+    border-color: var(--color-accent);
+    box-shadow: var(--shadow-xs);
     color: var(--color-text);
   }
 }
@@ -224,8 +221,8 @@
   gap: var(--space-1);
   padding: var(--space-0) var(--space-2);
   border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-raised);
   color: var(--color-text-muted);
   font-size: var(--font-size-xs);
 }
@@ -257,8 +254,8 @@
   padding: var(--space-2) var(--space-3);
   overflow: auto;
   border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-sunken);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
   color: var(--color-text);
   font-size: var(--font-size-xs);
   line-height: var(--line-height-snug);
@@ -302,7 +299,7 @@
   gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
   border: var(--border-width) dashed var(--color-border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   color: var(--color-text-muted);
   font-size: var(--font-size-xs);
 }

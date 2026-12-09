@@ -52,7 +52,7 @@ export function QuestionCard({
 
   return (
     <section
-      className="assistant-question"
+      className={`assistant-question${isPending ? ' bd-glass-accent' : ''}`}
       data-testid="question-card"
       data-question-id={question.id}
       data-status={question.status}

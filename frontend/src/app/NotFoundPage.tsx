@@ -3,13 +3,13 @@ import { Link, useLocation } from 'react-router-dom';
 import { Button, Glyph } from '../design/components';
 import './not-found.css';
 
-/** Страница неизвестного маршрута в языке Dither/Bitmap. */
+/** Страница неизвестного маршрута в языке «Liquid Glass + Dither DNA». */
 export function NotFoundPage() {
   const { pathname } = useLocation();
 
   return (
     <main className="nf-screen bd-dither bd-dither--6">
-      <section className="nf-panel bd-dither-shadow" aria-labelledby="not-found-title">
+      <section className="nf-panel bd-glass" aria-labelledby="not-found-title">
         <header className="nf-bar">
           <span className="nf-bar__brand">
             <Glyph name="berry" size="sm" />

@@ -49,7 +49,7 @@ export function PlanVersionCard({
 
   return (
     <section
-      className="assistant-plan-version"
+      className={`assistant-plan-version${isPending ? ' bd-glass-accent' : ''}`}
       data-testid="plan-version-card"
       data-approval-id={approval.id}
       data-status={approval.status}

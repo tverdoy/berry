@@ -170,7 +170,7 @@ export function AssistantPage({ onCollapse }: { onCollapse?: () => void } = {}) 
 
   return (
     <div className="assistant-page">
-      <header className="assistant-head assistant-head--compact">
+      <header className="assistant-head assistant-head--compact bd-glass-subtle">
         <div className="assistant-head__row">
           <span className="assistant-head__mark" aria-hidden="true">
             <Glyph name="agent" size="sm" />
@@ -281,7 +281,7 @@ export function AssistantPage({ onCollapse }: { onCollapse?: () => void } = {}) 
 
       {totalWaitings > 0 ? (
         <div
-          className="assistant-waitings"
+          className="assistant-waitings bd-glass-accent"
           role="region"
           aria-label="Проектные ожидания"
           data-testid="assistant-waitings-banner"

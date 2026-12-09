@@ -12,6 +12,7 @@ export interface ConfirmDialogProps {
   variant?: 'danger' | 'primary';
   busy?: boolean;
   testId?: string;
+  confirmTestId?: string;
 }
 
 /**
@@ -31,6 +32,7 @@ export function ConfirmDialog({
   variant = 'danger',
   busy = false,
   testId = 'confirm-dialog',
+  confirmTestId,
 }: ConfirmDialogProps) {
   return (
     <Dialog
@@ -52,7 +54,7 @@ export function ConfirmDialog({
             variant={variant}
             loading={busy}
             onClick={() => void onConfirm()}
-            data-testid={`${testId}-confirm`}
+            data-testid={confirmTestId ?? `${testId}-confirm`}
           >
             {confirmLabel}
           </Button>

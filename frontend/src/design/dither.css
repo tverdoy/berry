@@ -1,17 +1,15 @@
 /*
- * Дизер-примитивы berry (design.md, D4).
+ * Дизер-примитивы berry (change liquid-glass-emerald-design, D5).
  *
- * Полутона, глубина, загрузка и выделение — упорядоченным дизерингом Bayer 4×4.
- * Тайл — маска из токенов (`--dither-6 … --dither-75`), цвет — фоном элемента,
- * поэтому один тайл работает в обеих темах. Размер тайла — целые пиксели,
- * без масштабирования: иначе появляется муар.
+ * Упорядоченный дизеринг Bayer 4×4 сохраняет фирменную ДНК berry в скелетонах,
+ * холстах, обложках проектов, полосах прогресса и метриках, адаптируясь к
+ * концентрически скруглённой геометрии (`border-radius: inherit`).
  *
  * Классы:
- *  - `bd-dither` + `bd-dither--<плотность>` — заливка-полутон (слой ::before);
- *  - `bd-dither-shadow` — смещённая дизерная тень поднятого элемента (::after);
- *  - `bd-skeleton` — дизер-скелетон загрузки, шагово сдвигается;
- *  - `bd-dither-rule` — дизерный разделитель;
- *  - `bd-dither-fill` — сплошной дизер-блок для полос прогресса и баров.
+ *  - `bd-dither` + `bd-dither--<плотность>` — деликатная заливка-полутон (слой ::before);
+ *  - `bd-skeleton` — скруглённый марширующий дизер-скелетон загрузки;
+ *  - `bd-dither-rule` — деликатный скруглённый дизерный разделитель;
+ *  - `bd-dither-fill` — дизер-заливка для полос прогресса и дизер-баров.
  */
 
 :where(.bd-dither) {
@@ -24,6 +22,7 @@
   position: absolute;
   inset: 0;
   z-index: -1;
+  border-radius: inherit;
   pointer-events: none;
   background-color: var(--color-dither);
   -webkit-mask-image: var(--dither-12);
@@ -31,7 +30,7 @@
   -webkit-mask-size: var(--dither-tile) var(--dither-tile);
   mask-size: var(--dither-tile) var(--dither-tile);
   image-rendering: pixelated;
-  opacity: 0.55;
+  opacity: 0.42;
 }
 
 .bd-dither--6::before {
@@ -63,37 +62,12 @@
   mask-size: var(--dither-tile) var(--dither-tile);
 }
 
-/* Дизерная тень: тень-полутон со смещением вниз-вправо (только снаружи рамки). */
-:where(.bd-dither-shadow) {
-  position: relative;
-  isolation: isolate;
+/* Совместимость поднятого слоя: мягкая оптическая тень вместо угловатой тени. */
+.bd-dither-shadow {
+  box-shadow: var(--shadow-md);
 }
 
-.bd-dither-shadow::after {
-  content: '';
-  position: absolute;
-  top: var(--dither-shadow-offset);
-  left: var(--dither-shadow-offset);
-  right: calc((var(--dither-shadow-offset) + var(--border-width)) * -1);
-  bottom: calc((var(--dither-shadow-offset) + var(--border-width)) * -1);
-  z-index: -1;
-  pointer-events: none;
-  background-color: var(--color-shadow);
-  -webkit-mask-image: var(--dither-50);
-  mask-image: var(--dither-50);
-  -webkit-mask-size: var(--dither-tile) var(--dither-tile);
-  mask-size: var(--dither-tile) var(--dither-tile);
-  clip-path: polygon(
-    calc(100% - var(--dither-shadow-offset)) 0,
-    100% 0,
-    100% 100%,
-    0 100%,
-    0 calc(100% - var(--dither-shadow-offset)),
-    calc(100% - var(--dither-shadow-offset)) calc(100% - var(--dither-shadow-offset))
-  );
-}
-
-/* Скелетон: марширующий дизер. */
+/* Скелетон: скруглённый марширующий дизер. */
 .bd-skeleton {
   display: block;
   position: relative;
@@ -106,8 +80,9 @@
   content: '';
   position: absolute;
   inset: 0;
+  border-radius: inherit;
   background-color: var(--color-dither);
-  opacity: 0.35;
+  opacity: 0.3;
   -webkit-mask-image: var(--dither-25);
   mask-image: var(--dither-25);
   -webkit-mask-size: var(--dither-tile) var(--dither-tile);
@@ -126,8 +101,9 @@
 .bd-dither-rule {
   display: block;
   height: var(--dither-tile);
+  border-radius: var(--radius-pill);
   background-color: var(--color-dither);
-  opacity: 0.5;
+  opacity: 0.4;
   -webkit-mask-image: var(--dither-25);
   mask-image: var(--dither-25);
   -webkit-mask-size: var(--dither-tile) var(--dither-tile);
@@ -137,7 +113,7 @@
 /* Мигание сигнального пикселя: шагами, оставаясь заметным в обеих фазах. */
 @keyframes bd-blink {
   50% {
-    opacity: 0.25;
+    opacity: 0.28;
   }
 }
 

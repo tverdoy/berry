@@ -48,7 +48,7 @@ export function ApprovalCard({
 
   return (
     <section
-      className="assistant-approval"
+      className={`assistant-approval${isPending ? ' bd-glass-accent' : ''}`}
       data-testid="approval-card"
       data-approval-id={approval.id}
       data-status={approval.status}

@@ -76,7 +76,7 @@ function ToastView({ item, onDismiss }: { item: ToastItem; onDismiss: (id: numbe
   const tone = item.tone ?? 'neutral';
   return (
     <li
-      className={`bd-toast bd-toast--${tone} bd-dither-shadow`}
+      className={`bd-toast bd-toast--${tone} bd-glass`}
       data-testid="toast"
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}

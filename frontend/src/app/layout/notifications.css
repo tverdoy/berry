@@ -35,13 +35,15 @@
   min-width: var(--size-badge);
   height: var(--size-badge);
   padding: 0 var(--space-1);
-  border: var(--border-width) solid var(--color-border-strong);
+  border: var(--border-width) solid var(--color-accent);
+  border-radius: var(--radius-pill);
   background: var(--color-accent);
   color: var(--color-on-accent);
   font-family: var(--font-mono);
   font-size: var(--font-size-2xs);
   font-weight: var(--font-weight-semibold);
   font-variant-numeric: tabular-nums;
+  box-shadow: var(--shadow-primary);
 }
 
 .notifications__panel {
@@ -53,9 +55,9 @@
   flex-direction: column;
   width: var(--size-popover-wide);
   max-height: var(--popover-max-height);
-  border: var(--border-width) solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--glass-border-strong);
+  border-radius: var(--radius-xl);
+  overflow: hidden;
   animation: bd-rise var(--duration-fast) var(--ease-out);
 }
 
@@ -132,10 +134,11 @@
   width: var(--size-status-mark);
   height: var(--size-status-mark);
   border: var(--border-width) solid var(--color-text-muted);
+  border-radius: var(--radius-pill);
 }
 
 .notifications__item-button[data-read='false'] .notifications__item-dot {
-  border-color: var(--color-border-strong);
+  border-color: var(--color-accent);
   background: var(--color-accent);
 }
 

@@ -91,7 +91,7 @@ export function Dialog({
     return null;
   }
 
-  const classes = ['bd-dialog', `bd-dialog--${size}`, 'bd-dither-shadow', className ?? '']
+  const classes = ['bd-dialog', `bd-dialog--${size}`, 'bd-glass', className ?? '']
     .filter(Boolean)
     .join(' ');
 

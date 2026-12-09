@@ -46,9 +46,9 @@ export function DitherArt({ className }: DitherArtProps) {
       return undefined;
     }
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-    let ink: Rgb = [17, 17, 16];
-    let paper: Rgb = [244, 242, 236];
-    let signal: Rgb = [255, 79, 0];
+    let ink: Rgb = [14, 16, 18];
+    let paper: Rgb = [235, 237, 239];
+    let signal: Rgb = [16, 185, 129];
     let width = 0;
     let height = 0;
     let image: ImageData | null = null;

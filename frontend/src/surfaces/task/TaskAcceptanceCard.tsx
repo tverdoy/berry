@@ -66,7 +66,7 @@ export function TaskAcceptanceCard({ approvals, canDecide, onDecide }: TaskAccep
             return (
               <li
                 key={approval.id}
-                className="task-acceptance"
+                className={pending ? 'task-acceptance bd-glass-accent' : 'task-acceptance'}
                 data-testid="acceptance-card"
                 data-status={approval.status}
               >

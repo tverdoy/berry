@@ -19,9 +19,10 @@ import {
 import type { Rgb, Violation } from './design-system-check.mjs';
 
 /**
- * Сценарии дизайн-языка berry (Dither / Bitmap): палитра бумаги и чернил,
- * один сигнальный акцент, дизер-примитивы, битмап-глифы статусов, шрифты без CDN,
- * токены как единственный источник, оверлеи, граница ошибок и доступность WCAG AA.
+ * Сценарии дизайн-языка berry («Liquid Glass + Dither DNA»): нейтральная
+ * чёрно-белая палитра, изумрудный primary, концентрические скругления,
+ * 3-уровневое «Жидкое стекло», дизер-примитивы, битмап-глифы статусов,
+ * шрифты без CDN, оверлеи, граница ошибок и доступность WCAG AA.
  */
 
 const PREVIEW_PATH = '/src/design/preview/index.html';
@@ -113,15 +114,30 @@ const TEXT_SAMPLES = `(() => {
     };
   };
   const backgroundOf = (element) => {
+    const layers = [];
     let node = element;
+    let base = { r: 244, g: 245, b: 246 };
     while (node) {
       const color = parseColor(getComputedStyle(node).backgroundColor);
       if (color && color.a > 0) {
-        return { r: color.r, g: color.g, b: color.b };
+        if (color.a >= 0.999) {
+          base = { r: color.r, g: color.g, b: color.b };
+          break;
+        }
+        layers.push(color);
       }
       node = node.parentElement;
     }
-    return { r: 244, g: 242, b: 236 };
+    let result = base;
+    for (let i = layers.length - 1; i >= 0; i -= 1) {
+      const layer = layers[i];
+      result = {
+        r: Math.round(layer.r * layer.a + result.r * (1 - layer.a)),
+        g: Math.round(layer.g * layer.a + result.g * (1 - layer.a)),
+        b: Math.round(layer.b * layer.a + result.b * (1 - layer.a)),
+      };
+    }
+    return result;
   };
   const result = [];
   for (const element of Array.from(document.querySelectorAll('body *'))) {
@@ -179,14 +195,14 @@ function collectRasterFiles(dir: string): string[] {
   return found;
 }
 
-test.describe('Дизайн-язык Dither/Bitmap: исходники', () => {
-  test('в компонентах, каркасе и поверхностях нет прямых цветов, размеров, градиентов и размытия', async () => {
+test.describe('Дизайн-язык Liquid Glass + Dither DNA: исходники', () => {
+  test('в компонентах, каркасе и поверхностях нет прямых цветов, размеров, градиентов и нетокенизированного размытия', async () => {
     const report = runDesignChecks();
 
     expect(describe(report.errors), describe(report.errors)).toBe('');
   });
 
-  test('проверка ловит подставленный цвет, размер и размытую тень', async () => {
+  test('проверка ловит подставленный цвет, размер и нетокенизированное размытие, но допускает токены стекла', async () => {
     const file = 'src/design/components/Card.tsx';
 
     const withColor = findColorViolations(file, '.bd-card {\n  color: #ff0000;\n}');
@@ -216,13 +232,13 @@ test.describe('Дизайн-язык Dither/Bitmap: исходники', () => {
     expect(withBlur.length).toBe(2);
 
     const onTokens =
-      '.bd-card {\n  color: var(--color-text);\n  padding: var(--space-4);\n  box-shadow: var(--shadow-sm);\n}';
+      '.bd-card {\n  color: var(--color-text);\n  padding: var(--space-4);\n  box-shadow: var(--shadow-glass-md);\n  backdrop-filter: var(--glass-blur-md);\n}';
     expect(findColorViolations(file, onTokens)).toEqual([]);
     expect(findSizeViolations(file, onTokens)).toEqual([]);
     expect(findBlurViolations('src/design/components/Card.css', onTokens)).toEqual([]);
   });
 
-  test('палитра: бумага/чернила, один акцент, угольная тёмная тема, контраст AA', async () => {
+  test('палитра: нейтральный чёрно-белый хром, изумрудный primary, скругления, стекло и контраст AA', async () => {
     const palette = checkPalette(TOKENS_TEXT);
 
     expect(describe(palette.errors), describe(palette.errors)).toBe('');
@@ -246,7 +262,7 @@ test.describe('Дизайн-язык Dither/Bitmap: исходники', () => {
   });
 });
 
-test.describe('Дизайн-язык Dither/Bitmap: отрисованная страница', () => {
+test.describe('Дизайн-язык Liquid Glass + Dither DNA: отрисованная страница', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto(PREVIEW_PATH);
     await expect(page.getByTestId('design-system-preview')).toBeVisible();
@@ -266,7 +282,7 @@ test.describe('Дизайн-язык Dither/Bitmap: отрисованная с�
     expect(externalRequests).toEqual([]);
   });
 
-  test('дизер и растровые примитивы применены: пустое состояние, линейка, скелетон, дизерная тень', async ({
+  test('жидкое стекло, концентрические скругления и дизер-примитивы применены', async ({
     page,
   }) => {
     const emptyBackground = await page.evaluate<string>(
@@ -281,13 +297,42 @@ test.describe('Дизайн-язык Dither/Bitmap: отрисованная с�
     );
     expect(ruleBackground).not.toBe('none');
 
-    const ditherMask = await page.evaluate<string>(
-      "(() => { const element = document.querySelector('.bd-dither-shadow');" +
-        " if (!element) return 'none';" +
-        " const st = getComputedStyle(element, '::after');" +
-        " return st.maskImage || st.webkitMaskImage || 'none'; })()",
+    const glassMetrics = await page.evaluate<Array<{ backdrop: string; alpha: number }>>(
+      '(() => {' +
+        " const selectors = ['[data-testid=\"preview-glass-panel\"]', '.bd-preview__glass-card.bd-glass-accent', '.bd-preview__tile--raised.bd-glass'];" +
+        ' return selectors.map((sel) => {' +
+        '   const el = document.querySelector(sel);' +
+        "   if (!el) return { backdrop: 'none', alpha: 1 };" +
+        '   const st = getComputedStyle(el);' +
+        '   const m = /rgba\\(\\s*\\d+\\s*,\\s*\\d+\\s*,\\s*\\d+\\s*,\\s*([\\d.]+)\\s*\\)/.exec(st.backgroundColor);' +
+        "   return { backdrop: st.backdropFilter || st.webkitBackdropFilter || 'none', alpha: m ? Number.parseFloat(m[1]) : 1 };" +
+        ' });' +
+        '})()',
     );
-    expect(ditherMask).not.toBe('none');
+    for (const metric of glassMetrics) {
+      expect(metric.backdrop).toContain('blur(');
+      expect(metric.alpha).toBeLessThan(1);
+    }
+
+    const cardRadius = await page.evaluate<number>(
+      "(() => { const el = document.querySelector('.bd-card');" +
+        ' return el ? Number.parseFloat(getComputedStyle(el).borderTopLeftRadius) : 0; })()',
+    );
+    expect(cardRadius).toBeGreaterThanOrEqual(14);
+
+    const buttonRadius = await page.evaluate<number>(
+      "(() => { const el = document.querySelector('.bd-button--primary:not(.bd-button--sm)');" +
+        ' return el ? Number.parseFloat(getComputedStyle(el).borderTopLeftRadius) : 0; })()',
+    );
+    expect(buttonRadius).toBeGreaterThanOrEqual(10);
+    expect(cardRadius).toBeGreaterThan(buttonRadius);
+
+    const smButtonRadius = await page.evaluate<number>(
+      "(() => { const el = document.querySelector('.bd-button--sm');" +
+        ' return el ? Number.parseFloat(getComputedStyle(el).borderTopLeftRadius) : 0; })()',
+    );
+    expect(smButtonRadius).toBeGreaterThanOrEqual(8);
+    expect(buttonRadius).toBeGreaterThan(smButtonRadius);
 
     await expect(page.getByTestId('preview-skeleton')).toBeVisible();
   });
@@ -380,6 +425,28 @@ test.describe('Дизайн-язык Dither/Bitmap: отрисованная с�
         " return sk ? getComputedStyle(sk, '::before').animationName : 'none'; })()",
     );
     expect(skeletonAnim).toBe('none');
+  });
+
+  test('prefers-reduced-transparency переводит стекло на непрозрачные матовые слои', async ({
+    page,
+    context,
+  }) => {
+    const cdp = await context.newCDPSession(page);
+    await cdp.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }],
+    });
+    const reduced = await page.evaluate<{ backdrop: string; bg: string; bgImage: string }>(
+      '(() => {' +
+        ' const el = document.querySelector(\'[data-testid="preview-glass-panel"]\');' +
+        " if (!el) return { backdrop: 'missing', bg: '', bgImage: '' };" +
+        ' const st = getComputedStyle(el);' +
+        " return { backdrop: st.backdropFilter || st.webkitBackdropFilter || 'none', bg: st.backgroundColor, bgImage: st.backgroundImage };" +
+        '})()',
+    );
+    expect(reduced.backdrop).toBe('none');
+    expect(reduced.bgImage).toBe('none');
+    expect(reduced.bg.startsWith('rgb(')).toBe(true);
+    await cdp.send('Emulation.setEmulatedMedia', { features: [] });
   });
 
   test('контраст текста на странице не ниже 4.5:1 в светлой и тёмной темах', async ({ page }) => {

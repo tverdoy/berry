@@ -278,7 +278,7 @@ export function CooSurface() {
       ) : null}
 
       {canRead ? (
-        <div className="coo-window-bar">
+        <div className="coo-window-bar bd-glass-subtle">
           <div className="coo-window-bar__control">
             <label className="coo-window-bar__label" htmlFor="coo-window">
               Окно

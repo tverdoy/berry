@@ -314,7 +314,7 @@ export function QueuesSurface() {
         }
       />
 
-      <div className="hq-controls">
+      <div className="hq-controls bd-glass-subtle">
         <CheckboxField
           id="queue-only-project"
           label="Только текущий проект"

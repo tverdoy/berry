@@ -71,7 +71,7 @@ export function TaskPlanVersionCard({ approvals, canDecide, onDecide }: TaskPlan
           return (
             <li
               key={approval.id}
-              className="task-plan-version"
+              className={pending ? 'task-plan-version bd-glass-accent' : 'task-plan-version'}
               data-testid="task-plan-version-card"
               data-status={approval.status}
             >

@@ -1,22 +1,23 @@
 /*
- * Дизайн-токены berry: язык Dither/Bitmap (change premium-dither-frontend, D2–D4).
+ * Дизайн-токены berry: язык «Liquid Glass + Dither DNA» (change liquid-glass-emerald-design).
  *
  * Три слоя:
- *  1. примитивы — шкалы бумаги, чернил, сигнала и семантических чернил;
- *  2. семантика — роли цвета в интерфейсе (`--color-*`), их читают компоненты;
- *  3. компонентные — размеры контролов, каркаса и раскладок.
+ *  1. примитивы — нейтральная чёрно-белая шкала (без жёлтого сдвига), чистый изумрудный
+ *     primary (Emerald), спокойный шалфейный success и семантический danger;
+ *  2. семантика — роли цвета (`--color-*`), 3 уровня «Жидкого стекла» (`--glass-*`)
+ *     и оптических теней (`--shadow-*`) для светлой и тёмной тем;
+ *  3. компонентные — концентрические скругления (`--radius-*`), размеры контролов и раскладок.
  *
  * Правила языка:
- *  - хром интерфейса — шкала «бумага/чернила» и ровно один сигнальный акцент;
- *  - семантические чернила `danger` и `ok` — только в глифах, diff, алертах и
- *    разрушающих действиях, всегда вместе с глифом и подписью;
- *  - полутона и глубина — упорядоченным дизерингом (тайлы Bayer 4×4 ниже),
- *    размытых теней и декоративных градиентов нет;
- *  - текст на сигнальной заливке — чернила, белый запрещён (контраст < 4.5:1).
+ *  - хром — чистый монохром чёрный/белый + единый изумрудный primary-акцент (без жёлтого);
+ *  - primary и состояния ожидания человека (`waiting_human`) разделяют изумрудный сигнал,
+ *    завершённые статусы (`done`/`ok`) отделены спокойным шалфейным оттенком + глифом;
+ *  - навигация, оверлеи и HITL-карточки используют слоистое «Жидкое стекло»; плотные
+ *    зоны чтения (код, diff, таблицы, текст сообщений) остаются высококонтрастными;
+ *  - 8×8 битмап-глифы, Berry Pixel в акцентах и Bayer 4×4 дизер сохраняют ДНК berry.
  *
  * Тема: `data-theme="light|dark"` на <html>; без атрибута — системная схема.
- * Токены — единственный источник цвета и размеров: компоненты, поверхности и
- * экраны не задают их напрямую.
+ * Токены — единственный источник цвета, размеров, радиусов, стекла и теней.
  */
 
 :root {
@@ -24,88 +25,132 @@
 
   /* ---------- 1. Примитивы ---------- */
 
-  /* Бумага: тёплая светлая шкала. */
-  --paper-0: #ffffff;
-  --paper-50: #fbfaf7;
-  --paper-100: #f4f2ec;
-  --paper-200: #ebe8e0;
-  --paper-300: #dad6cc;
-  --paper-500: #8a867c;
-  /* Чернила: тёплая тёмная шкала. */
-  --ink-900: #111110;
-  --ink-700: #2b2a27;
-  --ink-600: #5b5850;
-  --ink-500: #67645b;
-  /* Уголь: бумага тёмной темы. */
-  --coal-950: #0c0c0b;
-  --coal-900: #141413;
-  --coal-850: #1b1b19;
-  --coal-800: #23221f;
-  --coal-700: #2c2b28;
-  --coal-500: #6e6b64;
-  --chalk-100: #eceae3;
-  --chalk-300: #a19e95;
-  --chalk-400: #8f8c84;
-  /* Сигнал: единственный акцент (оранжевый пульта). */
-  --signal-500: #ff4f00;
-  --signal-600: #e84800;
-  --signal-700: #b83500;
-  --signal-100: #ffe6d9;
-  --signal-dark-500: #ff5a1f;
-  --signal-dark-400: #ff7a45;
-  --signal-dark-900: #3a1a0c;
-  /* Семантические чернила. */
-  --danger-700: #b3261e;
-  --danger-100: #f9e3e1;
-  --danger-dark-400: #ff6b5e;
-  --danger-dark-900: #3a1513;
-  --ok-700: #1f6e37;
-  --ok-100: #e1f0e5;
-  --ok-dark-400: #5bd27f;
-  --ok-dark-900: #11291a;
+  /* Светлый нейтральный монохром (без тёплой желтизны). */
+  --neutral-0: #ffffff;
+  --neutral-50: #fafbfb;
+  --neutral-100: #f4f5f6;
+  --neutral-200: #ebedef;
+  --neutral-300: #dfe2e5;
+  --neutral-500: #7c8087;
+  /* Нейтральные чернила. */
+  --ink-950: #0e1012;
+  --ink-700: #2b2e34;
+  --ink-600: #52565e;
+  --ink-500: #616670;
+  /* Нейтральный обсидиан (тёмная тема без чистого #000000). */
+  --obsidian-950: #0a0b0c;
+  --obsidian-900: #111315;
+  --obsidian-850: #181a1d;
+  --obsidian-800: #202327;
+  --obsidian-700: #2a2e34;
+  --obsidian-500: #6e737c;
+  --snow-100: #f3f4f6;
+  --snow-300: #a0a5ae;
+  --snow-400: #878d97;
+  /* Изумруд (Emerald): единственный primary-акцент и сигнал ожидания человека. */
+  --emerald-600: #087f54;
+  --emerald-700: #066a45;
+  --emerald-800: #066844;
+  --emerald-100: #e4f7ef;
+  --emerald-dark-500: #10b981;
+  --emerald-dark-400: #34d399;
+  --emerald-dark-900: #0b291f;
+  --emerald-dark-950: #04140e;
+  /* Семантические чернила: спокойный шалфей (done/ok) и красный (danger). */
+  --sage-700: #3a6b56;
+  --sage-100: #edf5f1;
+  --sage-dark-400: #6eb89a;
+  --sage-dark-900: #10241d;
+  --danger-700: #c62828;
+  --danger-100: #fdebec;
+  --danger-dark-400: #ff6b6b;
+  --danger-dark-900: #331416;
 
   /* ---------- 2. Семантика (светлая тема) ---------- */
 
-  --color-bg: var(--paper-100);
-  --color-surface: var(--paper-50);
-  --color-surface-raised: var(--paper-0);
-  --color-surface-sunken: var(--paper-200);
-  --color-border: var(--paper-300);
-  --color-border-strong: var(--ink-900);
-  --color-control-border: var(--paper-500);
-  --color-text: var(--ink-900);
+  --color-bg: var(--neutral-100);
+  --color-surface: var(--neutral-50);
+  --color-surface-raised: var(--neutral-0);
+  --color-surface-sunken: var(--neutral-200);
+  --color-border: var(--neutral-300);
+  --color-border-strong: var(--ink-950);
+  --color-control-border: var(--neutral-500);
+  --color-text: var(--ink-950);
   --color-text-muted: var(--ink-600);
   --color-text-subtle: var(--ink-500);
-  --color-inverse-bg: var(--ink-900);
-  --color-inverse-text: var(--paper-100);
+  --color-inverse-bg: var(--ink-950);
+  --color-inverse-text: var(--neutral-100);
 
-  --color-accent: var(--signal-500);
-  --color-accent-hover: var(--signal-600);
-  --color-accent-soft: var(--signal-100);
-  --color-accent-text: var(--signal-700);
-  --color-on-accent: var(--ink-900);
-  --color-focus: var(--ink-900);
+  --color-accent: var(--emerald-600);
+  --color-accent-hover: var(--emerald-700);
+  --color-accent-soft: var(--emerald-100);
+  --color-accent-text: var(--emerald-800);
+  --color-on-accent: var(--neutral-0);
+  --color-focus: var(--emerald-600);
 
-  --color-success: var(--ok-700);
-  --color-success-soft: var(--ok-100);
-  --color-warning: var(--signal-700);
-  --color-warning-soft: var(--signal-100);
+  --color-success: var(--sage-700);
+  --color-success-soft: var(--sage-100);
+  --color-warning: var(--emerald-800);
+  --color-warning-soft: var(--emerald-100);
   --color-danger: var(--danger-700);
-  --color-danger-hover: var(--ink-900);
+  --color-danger-hover: var(--ink-950);
   --color-danger-soft: var(--danger-100);
-  --color-on-danger: var(--paper-0);
-  --color-diff-add: var(--ok-700);
-  --color-diff-add-bg: var(--ok-100);
+  --color-on-danger: var(--neutral-0);
+  --color-diff-add: var(--sage-700);
+  --color-diff-add-bg: var(--sage-100);
   --color-diff-remove: var(--danger-700);
   --color-diff-remove-bg: var(--danger-100);
 
   /* Чернила узоров и дизера. */
-  --color-pattern-dot: var(--paper-300);
-  --color-pattern-pixel: var(--ink-900);
-  --color-pattern-grid: var(--paper-200);
-  --color-shadow: var(--ink-900);
-  --color-dither: var(--ink-900);
-  --color-selection: var(--signal-100);
+  --color-pattern-dot: var(--neutral-300);
+  --color-pattern-pixel: var(--ink-950);
+  --color-pattern-grid: var(--neutral-200);
+  --color-shadow: var(--ink-950);
+  --color-dither: var(--ink-700);
+  --color-selection: var(--emerald-100);
+
+  /* ---------- Материалы «Жидкое стекло» (светлая тема) ---------- */
+
+  --glass-bg-subtle: rgba(255, 255, 255, 0.72);
+  --glass-bg: rgba(255, 255, 255, 0.8);
+  --glass-bg-accent: rgba(228, 247, 239, 0.84);
+  --glass-scrim: rgba(14, 16, 18, 0.28);
+  --glass-border: rgba(14, 16, 18, 0.11);
+  --glass-border-strong: rgba(14, 16, 18, 0.18);
+  --glass-border-accent: rgba(8, 127, 84, 0.34);
+  --glass-specular: rgba(255, 255, 255, 0.92);
+  --glass-specular-soft: rgba(255, 255, 255, 0.65);
+  --glass-blur-sm: blur(14px) saturate(150%);
+  --glass-blur-md: blur(22px) saturate(185%);
+  --glass-blur-scrim: blur(6px);
+  --glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.52) 0%, rgba(255, 255, 255, 0) 42%);
+  --glass-sheen-accent: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.56) 0%,
+    rgba(16, 185, 129, 0.04) 48%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  --canvas-ambient:
+    radial-gradient(ellipse 68% 48% at 14% 0%, rgba(16, 185, 129, 0.085), transparent 62%),
+    radial-gradient(ellipse 56% 42% at 88% 100%, rgba(14, 16, 18, 0.045), transparent 60%);
+
+  /* Оптические тени (светлая тема). */
+  --shadow-xs: 0 1px 2px rgba(14, 16, 18, 0.05);
+  --shadow-sm: 0 2px 6px -1px rgba(14, 16, 18, 0.07), 0 1px 2px rgba(14, 16, 18, 0.04);
+  --shadow-md: 0 8px 20px -4px rgba(14, 16, 18, 0.1), 0 2px 6px -1px rgba(14, 16, 18, 0.05);
+  --shadow-lg: 0 18px 40px -10px rgba(14, 16, 18, 0.16), 0 4px 12px -2px rgba(14, 16, 18, 0.06);
+  --shadow-glass-sm:
+    inset 0 1px 0 var(--glass-specular-soft), 0 4px 16px -4px rgba(14, 16, 18, 0.08);
+  --shadow-glass-md:
+    inset 0 1px 0 var(--glass-specular), inset 0 -1px 0 rgba(14, 16, 18, 0.04),
+    0 16px 38px -10px rgba(14, 16, 18, 0.16), 0 2px 8px -1px rgba(14, 16, 18, 0.06);
+  --shadow-glass-accent:
+    inset 0 1px 0 var(--glass-specular), 0 12px 30px -8px rgba(8, 127, 84, 0.18),
+    0 2px 8px -2px rgba(14, 16, 18, 0.06);
+  --shadow-primary: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 2px 8px -2px rgba(8, 127, 84, 0.36);
+  --shadow-primary-hover:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 6px 16px -4px rgba(8, 127, 84, 0.44);
+  --shadow-focus: 0 0 0 3px rgba(8, 127, 84, 0.18);
 
   /* ---------- Типографика ---------- */
 
@@ -155,12 +200,14 @@
   --space-8: 3rem;
   --space-10: 4rem;
 
-  /* ---------- Геометрия ---------- */
+  /* ---------- Концентрическая геометрия скруглений ---------- */
 
   --radius-none: 0;
-  --radius-sm: 1px;
-  --radius-md: 2px;
-  --radius-lg: 2px;
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 22px;
   --radius-pill: 999px;
   --border-width: 1px;
   --border-width-accent: 2px;
@@ -177,22 +224,21 @@
   --dither-50: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4' shape-rendering='crispEdges'%3E%3Crect x='0' y='0' width='1' height='1'/%3E%3Crect x='2' y='0' width='1' height='1'/%3E%3Crect x='1' y='1' width='1' height='1'/%3E%3Crect x='3' y='1' width='1' height='1'/%3E%3Crect x='0' y='2' width='1' height='1'/%3E%3Crect x='2' y='2' width='1' height='1'/%3E%3Crect x='1' y='3' width='1' height='1'/%3E%3Crect x='3' y='3' width='1' height='1'/%3E%3C/svg%3E");
   --dither-75: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4' shape-rendering='crispEdges'%3E%3Crect x='0' y='0' width='1' height='1'/%3E%3Crect x='1' y='0' width='1' height='1'/%3E%3Crect x='2' y='0' width='1' height='1'/%3E%3Crect x='3' y='0' width='1' height='1'/%3E%3Crect x='1' y='1' width='1' height='1'/%3E%3Crect x='3' y='1' width='1' height='1'/%3E%3Crect x='0' y='2' width='1' height='1'/%3E%3Crect x='1' y='2' width='1' height='1'/%3E%3Crect x='2' y='2' width='1' height='1'/%3E%3Crect x='3' y='2' width='1' height='1'/%3E%3Crect x='1' y='3' width='1' height='1'/%3E%3Crect x='3' y='3' width='1' height='1'/%3E%3C/svg%3E");
   /* Тайл 4 пикселя дизера: пиксель 1px (тонкий) и 2px (заметный). */
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges' fill='%235b5850'%3E%3Cpath d='M1 2h2v1H1zM5 2h2v1H5zM2 3h2v1H2zM4 3h2v1H4zM3 4h2v1H3z'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges' fill='%2352565e'%3E%3Cpath d='M1 2h2v1H1zM5 2h2v1H5zM2 3h2v1H2zM4 3h2v1H4zM3 4h2v1H3z'/%3E%3C/svg%3E");
   --dither-tile: 4px;
   --dither-tile-lg: 8px;
-  /* Смещение дизерной тени. */
   --dither-shadow-offset: 4px;
   --dither-shadow-offset-sm: 3px;
 
   /* ---------- Контролы и каркас ---------- */
 
-  --control-height: 2rem;
-  --control-height-sm: 1.75rem;
+  --control-height: 2.125rem;
+  --control-height-sm: 1.875rem;
   --control-height-xs: 1.5rem;
-  --control-padding-x: 0.75rem;
-  --control-padding-x-sm: 0.5rem;
-  --row-height: 2rem;
-  --row-height-dense: 1.75rem;
+  --control-padding-x: 0.875rem;
+  --control-padding-x-sm: 0.625rem;
+  --row-height: 2.125rem;
+  --row-height-dense: 1.875rem;
   --size-spinner: 0.75rem;
   --size-spinner-border: 2px;
   --size-status-mark: 0.5rem;
@@ -201,7 +247,7 @@
   --size-glyph-lg: 1.5rem;
   --size-glyph-xl: 3rem;
   --size-glyph-hero: 4rem;
-  --size-avatar: 1.5rem;
+  --size-avatar: 1.625rem;
   --size-kbd: 1.25rem;
   --size-toast: 22rem;
   --size-toast-max: calc(100vw - var(--space-6));
@@ -215,8 +261,8 @@
   --size-progress-height: 0.375rem;
   --content-max-width: 72rem;
   --content-narrow-width: 44rem;
-  --sidebar-width: 15rem;
-  --sidebar-width-collapsed: 3.5rem;
+  --sidebar-width: 15.25rem;
+  --sidebar-width-collapsed: 3.75rem;
   --header-height: 3rem;
   --surface-min-width: 26rem;
   --split-min: 20rem;
@@ -230,8 +276,8 @@
   --split-stack-max: 50vh;
 
   /* Размеры раскладки поверхностей: колонки, поля и прокрутка. */
-  --size-board-column-min: 15rem;
-  --size-board-column-max: 18.5rem;
+  --size-board-column-min: 15.5rem;
+  --size-board-column-max: 19rem;
   --size-card-grid-min: 9rem;
   --size-grid-min: 14rem;
   --size-grid-min-wide: 18rem;
@@ -239,12 +285,14 @@
   --size-label-column-wide: 12rem;
   --size-field-basis: 12rem;
   --size-field-min: 11rem;
-  --size-badge: 1.25rem;
+  --size-badge: 1.375rem;
   --size-scroll-box: 16rem;
   --size-scroll-box-tall: 20rem;
-  --size-project-cover: 4.5rem;
+  --size-project-cover: 4.75rem;
   --size-metric-min: 11rem;
   --size-chart-height: 8rem;
+  --size-flow-stage: 26rem;
+  --size-flow-node: 13.5rem;
 
   /* Растровые примитивы patterns.css: шаг узора и толщина линии. */
   --pattern-dot-size: 8px;
@@ -256,22 +304,17 @@
   --pattern-stripe-width: 1px;
   --pattern-stripe-gap: 4px;
 
-  /* Тени: только жёсткие смещения без размытия (дизерная тень — dither.css). */
-  --shadow-sm: 2px 2px 0 0 var(--color-shadow);
-  --shadow-md: 3px 3px 0 0 var(--color-shadow);
-  --shadow-lg: 4px 4px 0 0 var(--color-shadow);
-
   /* ---------- Motion ---------- */
 
-  --duration-instant: 80ms;
-  --duration-fast: 120ms;
-  --duration-normal: 180ms;
-  --duration-slow: 260ms;
+  --duration-instant: 90ms;
+  --duration-fast: 140ms;
+  --duration-normal: 200ms;
+  --duration-slow: 280ms;
   --duration-march: 600ms;
   --duration-blink: 1000ms;
   --duration-toast: 4000ms;
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
-  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-in: cubic-bezier(0.4, 0, 1, 1);
 
   /* Слои наложения. */
@@ -282,88 +325,169 @@
   --z-toast: 60;
 }
 
-/* ---------- Тёмная тема: угольная бумага, мел, приглушённые слои ---------- */
+/* ---------- Тёмная тема: нейтральный обсидиан, светящийся изумруд и тёмное стекло ---------- */
 
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --color-bg: var(--coal-950);
-  --color-surface: var(--coal-900);
-  --color-surface-raised: var(--coal-850);
-  --color-surface-sunken: var(--coal-800);
-  --color-border: var(--coal-700);
-  --color-border-strong: var(--chalk-100);
-  --color-control-border: var(--coal-500);
-  --color-text: var(--chalk-100);
-  --color-text-muted: var(--chalk-300);
-  --color-text-subtle: var(--chalk-400);
-  --color-inverse-bg: var(--chalk-100);
-  --color-inverse-text: var(--coal-950);
-  --color-accent: var(--signal-dark-500);
-  --color-accent-hover: var(--signal-dark-400);
-  --color-accent-soft: var(--signal-dark-900);
-  --color-accent-text: var(--signal-dark-400);
-  --color-on-accent: var(--coal-950);
-  --color-focus: var(--chalk-100);
-  --color-success: var(--ok-dark-400);
-  --color-success-soft: var(--ok-dark-900);
-  --color-warning: var(--signal-dark-400);
-  --color-warning-soft: var(--signal-dark-900);
+  --color-bg: var(--obsidian-950);
+  --color-surface: var(--obsidian-900);
+  --color-surface-raised: var(--obsidian-850);
+  --color-surface-sunken: var(--obsidian-800);
+  --color-border: var(--obsidian-700);
+  --color-border-strong: var(--snow-100);
+  --color-control-border: var(--obsidian-500);
+  --color-text: var(--snow-100);
+  --color-text-muted: var(--snow-300);
+  --color-text-subtle: var(--snow-400);
+  --color-inverse-bg: var(--snow-100);
+  --color-inverse-text: var(--obsidian-950);
+  --color-accent: var(--emerald-dark-500);
+  --color-accent-hover: var(--emerald-dark-400);
+  --color-accent-soft: var(--emerald-dark-900);
+  --color-accent-text: var(--emerald-dark-400);
+  --color-on-accent: var(--emerald-dark-950);
+  --color-focus: var(--emerald-dark-400);
+  --color-success: var(--sage-dark-400);
+  --color-success-soft: var(--sage-dark-900);
+  --color-warning: var(--emerald-dark-400);
+  --color-warning-soft: var(--emerald-dark-900);
   --color-danger: var(--danger-dark-400);
-  --color-danger-hover: var(--chalk-100);
+  --color-danger-hover: var(--snow-100);
   --color-danger-soft: var(--danger-dark-900);
-  --color-on-danger: var(--coal-950);
-  --color-diff-add: var(--ok-dark-400);
-  --color-diff-add-bg: var(--ok-dark-900);
+  --color-on-danger: var(--obsidian-950);
+  --color-diff-add: var(--sage-dark-400);
+  --color-diff-add-bg: var(--sage-dark-900);
   --color-diff-remove: var(--danger-dark-400);
   --color-diff-remove-bg: var(--danger-dark-900);
-  --color-pattern-dot: var(--coal-700);
-  --color-pattern-pixel: var(--chalk-100);
-  --color-pattern-grid: var(--coal-800);
-  --color-shadow: var(--coal-500);
-  --color-dither: var(--chalk-300);
-  --color-selection: var(--signal-dark-900);
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges' fill='%23a19e95'%3E%3Cpath d='M1 2h2v1H1zM5 2h2v1H5zM2 3h2v1H2zM4 3h2v1H4zM3 4h2v1H3z'/%3E%3C/svg%3E");
+  --color-pattern-dot: var(--obsidian-700);
+  --color-pattern-pixel: var(--snow-100);
+  --color-pattern-grid: var(--obsidian-800);
+  --color-shadow: var(--obsidian-500);
+  --color-dither: var(--snow-300);
+  --color-selection: var(--emerald-dark-900);
+
+  --glass-bg-subtle: rgba(17, 19, 21, 0.74);
+  --glass-bg: rgba(24, 26, 29, 0.8);
+  --glass-bg-accent: rgba(11, 41, 31, 0.82);
+  --glass-scrim: rgba(4, 6, 8, 0.58);
+  --glass-border: rgba(255, 255, 255, 0.12);
+  --glass-border-strong: rgba(255, 255, 255, 0.2);
+  --glass-border-accent: rgba(52, 211, 153, 0.36);
+  --glass-specular: rgba(255, 255, 255, 0.2);
+  --glass-specular-soft: rgba(255, 255, 255, 0.1);
+  --glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0) 44%);
+  --glass-sheen-accent: linear-gradient(
+    180deg,
+    rgba(52, 211, 153, 0.14) 0%,
+    rgba(16, 185, 129, 0.03) 48%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  --canvas-ambient:
+    radial-gradient(ellipse 68% 48% at 16% 0%, rgba(16, 185, 129, 0.12), transparent 62%),
+    radial-gradient(ellipse 58% 44% at 86% 100%, rgba(255, 255, 255, 0.04), transparent 62%);
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-sm: 0 3px 10px -2px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --shadow-md: 0 10px 26px -6px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --shadow-lg: 0 22px 48px -12px rgba(0, 0, 0, 0.68), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --shadow-glass-sm: inset 0 1px 0 var(--glass-specular-soft), 0 8px 24px -6px rgba(0, 0, 0, 0.48);
+  --shadow-glass-md:
+    inset 0 1px 0 var(--glass-specular), inset 0 -1px 0 rgba(0, 0, 0, 0.35),
+    0 22px 48px -12px rgba(0, 0, 0, 0.66), 0 2px 10px rgba(0, 0, 0, 0.32);
+  --shadow-glass-accent:
+    inset 0 1px 0 var(--glass-specular), 0 16px 36px -10px rgba(16, 185, 129, 0.22),
+    0 4px 12px rgba(0, 0, 0, 0.42);
+  --shadow-primary:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 2px 12px -2px rgba(16, 185, 129, 0.42);
+  --shadow-primary-hover:
+    inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 6px 20px -4px rgba(16, 185, 129, 0.52);
+  --shadow-focus: 0 0 0 3px rgba(52, 211, 153, 0.22);
+
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges' fill='%23a0a5ae'%3E%3Cpath d='M1 2h2v1H1zM5 2h2v1H5zM2 3h2v1H2zM4 3h2v1H4zM3 4h2v1H3z'/%3E%3C/svg%3E");
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
     color-scheme: dark;
-    --color-bg: var(--coal-950);
-    --color-surface: var(--coal-900);
-    --color-surface-raised: var(--coal-850);
-    --color-surface-sunken: var(--coal-800);
-    --color-border: var(--coal-700);
-    --color-border-strong: var(--chalk-100);
-    --color-control-border: var(--coal-500);
-    --color-text: var(--chalk-100);
-    --color-text-muted: var(--chalk-300);
-    --color-text-subtle: var(--chalk-400);
-    --color-inverse-bg: var(--chalk-100);
-    --color-inverse-text: var(--coal-950);
-    --color-accent: var(--signal-dark-500);
-    --color-accent-hover: var(--signal-dark-400);
-    --color-accent-soft: var(--signal-dark-900);
-    --color-accent-text: var(--signal-dark-400);
-    --color-on-accent: var(--coal-950);
-    --color-focus: var(--chalk-100);
-    --color-success: var(--ok-dark-400);
-    --color-success-soft: var(--ok-dark-900);
-    --color-warning: var(--signal-dark-400);
-    --color-warning-soft: var(--signal-dark-900);
+    --color-bg: var(--obsidian-950);
+    --color-surface: var(--obsidian-900);
+    --color-surface-raised: var(--obsidian-850);
+    --color-surface-sunken: var(--obsidian-800);
+    --color-border: var(--obsidian-700);
+    --color-border-strong: var(--snow-100);
+    --color-control-border: var(--obsidian-500);
+    --color-text: var(--snow-100);
+    --color-text-muted: var(--snow-300);
+    --color-text-subtle: var(--snow-400);
+    --color-inverse-bg: var(--snow-100);
+    --color-inverse-text: var(--obsidian-950);
+    --color-accent: var(--emerald-dark-500);
+    --color-accent-hover: var(--emerald-dark-400);
+    --color-accent-soft: var(--emerald-dark-900);
+    --color-accent-text: var(--emerald-dark-400);
+    --color-on-accent: var(--emerald-dark-950);
+    --color-focus: var(--emerald-dark-400);
+    --color-success: var(--sage-dark-400);
+    --color-success-soft: var(--sage-dark-900);
+    --color-warning: var(--emerald-dark-400);
+    --color-warning-soft: var(--emerald-dark-900);
     --color-danger: var(--danger-dark-400);
-    --color-danger-hover: var(--chalk-100);
+    --color-danger-hover: var(--snow-100);
     --color-danger-soft: var(--danger-dark-900);
-    --color-on-danger: var(--coal-950);
-    --color-diff-add: var(--ok-dark-400);
-    --color-diff-add-bg: var(--ok-dark-900);
+    --color-on-danger: var(--obsidian-950);
+    --color-diff-add: var(--sage-dark-400);
+    --color-diff-add-bg: var(--sage-dark-900);
     --color-diff-remove: var(--danger-dark-400);
     --color-diff-remove-bg: var(--danger-dark-900);
-    --color-pattern-dot: var(--coal-700);
-    --color-pattern-pixel: var(--chalk-100);
-    --color-pattern-grid: var(--coal-800);
-    --color-shadow: var(--coal-500);
-    --color-dither: var(--chalk-300);
-    --color-selection: var(--signal-dark-900);
-    --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges' fill='%23a19e95'%3E%3Cpath d='M1 2h2v1H1zM5 2h2v1H5zM2 3h2v1H2zM4 3h2v1H4zM3 4h2v1H3z'/%3E%3C/svg%3E");
+    --color-pattern-dot: var(--obsidian-700);
+    --color-pattern-pixel: var(--snow-100);
+    --color-pattern-grid: var(--obsidian-800);
+    --color-shadow: var(--obsidian-500);
+    --color-dither: var(--snow-300);
+    --color-selection: var(--emerald-dark-900);
+
+    --glass-bg-subtle: rgba(17, 19, 21, 0.74);
+    --glass-bg: rgba(24, 26, 29, 0.8);
+    --glass-bg-accent: rgba(11, 41, 31, 0.82);
+    --glass-scrim: rgba(4, 6, 8, 0.58);
+    --glass-border: rgba(255, 255, 255, 0.12);
+    --glass-border-strong: rgba(255, 255, 255, 0.2);
+    --glass-border-accent: rgba(52, 211, 153, 0.36);
+    --glass-specular: rgba(255, 255, 255, 0.2);
+    --glass-specular-soft: rgba(255, 255, 255, 0.1);
+    --glass-sheen: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.08) 0%,
+      rgba(255, 255, 255, 0) 44%
+    );
+    --glass-sheen-accent: linear-gradient(
+      180deg,
+      rgba(52, 211, 153, 0.14) 0%,
+      rgba(16, 185, 129, 0.03) 48%,
+      rgba(255, 255, 255, 0) 100%
+    );
+    --canvas-ambient:
+      radial-gradient(ellipse 68% 48% at 16% 0%, rgba(16, 185, 129, 0.12), transparent 62%),
+      radial-gradient(ellipse 58% 44% at 86% 100%, rgba(255, 255, 255, 0.04), transparent 62%);
+
+    --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
+    --shadow-sm: 0 3px 10px -2px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    --shadow-md: 0 10px 26px -6px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    --shadow-lg: 0 22px 48px -12px rgba(0, 0, 0, 0.68), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    --shadow-glass-sm:
+      inset 0 1px 0 var(--glass-specular-soft), 0 8px 24px -6px rgba(0, 0, 0, 0.48);
+    --shadow-glass-md:
+      inset 0 1px 0 var(--glass-specular), inset 0 -1px 0 rgba(0, 0, 0, 0.35),
+      0 22px 48px -12px rgba(0, 0, 0, 0.66), 0 2px 10px rgba(0, 0, 0, 0.32);
+    --shadow-glass-accent:
+      inset 0 1px 0 var(--glass-specular), 0 16px 36px -10px rgba(16, 185, 129, 0.22),
+      0 4px 12px rgba(0, 0, 0, 0.42);
+    --shadow-primary:
+      inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 2px 12px -2px rgba(16, 185, 129, 0.42);
+    --shadow-primary-hover:
+      inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 6px 20px -4px rgba(16, 185, 129, 0.52);
+    --shadow-focus: 0 0 0 3px rgba(52, 211, 153, 0.22);
+
+    --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges' fill='%23a0a5ae'%3E%3Cpath d='M1 2h2v1H1zM5 2h2v1H5zM2 3h2v1H2zM4 3h2v1H4zM3 4h2v1H3z'/%3E%3C/svg%3E");
   }
 }

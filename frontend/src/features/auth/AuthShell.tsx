@@ -41,7 +41,7 @@ export function AuthShell({ eyebrow, title, subtitle, children, footer }: AuthSh
 
       <aside className="auth-art" aria-hidden="true">
         <DitherArt />
-        <div className="auth-art__caption">
+        <div className="auth-art__caption bd-glass">
           <p className="auth-art__title">Агенты работают. Решения — за вами.</p>
           <ul className="auth-art__log">
             <li>

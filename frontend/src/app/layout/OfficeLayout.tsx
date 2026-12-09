@@ -79,7 +79,7 @@ export function OfficeLayout() {
             {collapsed ? (
               <button
                 type="button"
-                className="office-layout__expand"
+                className="office-layout__expand bd-glass"
                 onClick={toggle}
                 aria-label="Показать ассистента"
                 data-testid="assistant-expand"

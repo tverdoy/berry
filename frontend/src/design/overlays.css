@@ -1,6 +1,6 @@
 /*
- * Оверлеи berry: диалог, поповер, тосты и подсказки.
- * Глубина — дизерная тень (dither.css) и чернильная рамка, без размытия.
+ * Оверлеи berry: диалог, поповер, тосты и подсказки в материале «Жидкое стекло».
+ * Все параметры размытия, прозрачности, скруглений и теней — из tokens.css и glass.css.
  */
 
 /* ---------- Подложка и диалог ---------- */
@@ -16,18 +16,23 @@
   isolation: isolate;
 }
 
-/* Подложка: дизер 50% бумагой поверх приложения — затемнение без прозрачной вуали. */
+/* Подложка: мягкое затемнение с деликатным размытием фона. */
 .bd-overlay::before {
   content: '';
   position: absolute;
   inset: 0;
   z-index: -1;
-  background-color: var(--color-bg);
-  -webkit-mask-image: var(--dither-50);
-  mask-image: var(--dither-50);
-  -webkit-mask-size: var(--dither-tile) var(--dither-tile);
-  mask-size: var(--dither-tile) var(--dither-tile);
+  background-color: var(--glass-scrim);
+  -webkit-backdrop-filter: var(--glass-blur-scrim);
+  backdrop-filter: var(--glass-blur-scrim);
   animation: bd-fade-in var(--duration-fast) var(--ease-out);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .bd-overlay::before {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 
 .bd-dialog {
@@ -37,10 +42,9 @@
   width: 100%;
   max-width: var(--size-dialog);
   max-height: var(--dialog-max-height);
-  padding: var(--space-4);
-  border: var(--border-width) solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-raised);
+  padding: var(--space-5);
+  border: var(--border-width) solid var(--glass-border-strong);
+  border-radius: var(--radius-xl);
   animation: bd-rise var(--duration-normal) var(--ease-out);
 }
 
@@ -72,15 +76,20 @@
   height: var(--control-height-xs);
   padding: 0;
   border: var(--border-width) solid transparent;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-text-muted);
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .bd-dialog__close:hover,
   .bd-toast__close:hover {
     border-color: var(--color-border);
+    background: var(--color-surface-sunken);
     color: var(--color-text);
   }
 }
@@ -114,9 +123,9 @@
   position: absolute;
   z-index: var(--z-popover);
   min-width: var(--size-popover);
-  border: var(--border-width) solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--glass-border-strong);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
   animation: bd-rise var(--duration-fast) var(--ease-out);
 }
 
@@ -147,11 +156,12 @@
 .bd-menu {
   display: flex;
   flex-direction: column;
-  padding: var(--space-1);
+  gap: var(--space-0);
+  padding: var(--space-2);
 }
 
 .bd-menu__label {
-  padding: var(--space-2) var(--space-2) var(--space-1);
+  padding: var(--space-1) var(--space-2) var(--space-1);
   color: var(--color-text-muted);
   font-family: var(--font-pixel);
   font-size: var(--font-size-pixel-sm);
@@ -174,6 +184,9 @@
   font-size: var(--font-size-sm);
   text-align: left;
   text-decoration: none;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
 }
 
 .bd-menu__item[aria-checked='true'] {
@@ -185,7 +198,8 @@
   width: var(--size-status-mark);
   height: var(--size-status-mark);
   margin-left: auto;
-  background: var(--color-text);
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -223,10 +237,9 @@
   display: flex;
   align-items: flex-start;
   gap: var(--space-2);
-  padding: var(--space-3);
-  border: var(--border-width) solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-raised);
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--glass-border-strong);
+  border-radius: var(--radius-lg);
   pointer-events: auto;
   animation: bd-rise var(--duration-normal) var(--ease-out);
 }
@@ -280,13 +293,14 @@
     left: calc(100% + var(--space-2));
     z-index: var(--z-popover);
     padding: var(--space-1) var(--space-2);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-sm);
     background: var(--color-inverse-bg);
     color: var(--color-inverse-text);
     font-size: var(--font-size-xs);
     font-weight: var(--font-weight-medium);
     white-space: nowrap;
     pointer-events: none;
+    box-shadow: var(--shadow-md);
     transform: translateY(-50%);
   }
 }
