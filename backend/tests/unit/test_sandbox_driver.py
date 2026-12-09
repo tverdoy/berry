@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import uuid
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -31,6 +32,19 @@ from app.tools.sandbox.driver import (
 )
 from app.tools.sandbox.manager import SandboxManagerImpl, SandboxState
 from sqlalchemy.ext.asyncio import AsyncSession
+
+# Путь к `docker` на Windows содержит расширение, а маппинг `/worker` ↔ `/host`
+# рассчитан на POSIX-пути.
+requires_posix_paths = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX-пути и имя исполняемого файла docker на Windows отличаются",
+)
+
+# Канал проверяется на настоящем процессе `cat`, которого в Windows нет.
+requires_posix_process = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="процесс cat недоступен на Windows",
+)
 
 CONTAINER_PREFIX = "berry-sandbox-"
 
@@ -143,6 +157,7 @@ def _workspace_entries(workspace_path: str) -> list[str]:
     return sorted(entry.name for entry in Path(workspace_path).iterdir())
 
 
+@requires_posix_paths
 async def test_start_contains_isolation_flags_and_labels(tmp_path: Path) -> None:
     """Команда запуска содержит флаги изоляции, лимиты, метки и точки монтирования."""
 
@@ -691,6 +706,7 @@ async def test_secret_like_output_is_masked(tmp_path: Path) -> None:
     assert result.stdout == "[REDACTED]"
 
 
+@requires_posix_paths
 async def test_host_path_maps_worker_root_to_host_root() -> None:
     """Путь песочницы в воркере отображается в путь на хосте."""
 
@@ -886,6 +902,7 @@ async def test_manager_spec_carries_mcp_uid(tmp_path: Path) -> None:
     assert driver.started[0].mcp_uid == 65534
 
 
+@requires_posix_process
 async def test_open_channel_spawns_process_and_forwards_lines() -> None:
     """Канал менеджера запускает процесс и передаёт строки через его потоки."""
 
@@ -906,6 +923,7 @@ async def test_open_channel_spawns_process_and_forwards_lines() -> None:
     assert line == "привет"
 
 
+@requires_posix_process
 async def test_open_channel_closes_process_on_aclose() -> None:
     """Закрытие канала останавливает процесс песочницы."""
 

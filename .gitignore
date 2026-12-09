@@ -47,3 +47,4 @@ frontend/dist/
 .minimax/*
 !.minimax/hooks.json
 .worktrees/
+.delegate/

@@ -24,6 +24,13 @@ from app.tools.contracts import ToolsError
 
 log = get_logger(__name__)
 
+# Флаги открытия: на POSIX берутся из `os` без изменений, на платформах без них
+# (Windows) остаются нулевыми, чтобы модуль импортировался и проверялся типами
+# на любой ОС. Семантика защиты путей на POSIX не меняется.
+O_DIRECTORY: int = getattr(os, "O_DIRECTORY", 0)
+O_NOFOLLOW: int = getattr(os, "O_NOFOLLOW", 0)
+O_NONBLOCK: int = getattr(os, "O_NONBLOCK", 0)
+
 # Лимиты размера файла: чтение и запись (D5).
 MAX_READ_BYTES = 200 * 1024
 MAX_WRITE_BYTES = 1024 * 1024
@@ -109,7 +116,7 @@ def _open_directory(dir_fd: int, name: str, *, create: bool) -> int:
     даёт отказ, а не выход за пределы рабочей копии.
     """
 
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    flags = os.O_RDONLY | O_DIRECTORY | O_NOFOLLOW
     _reject_symlink(dir_fd, name)
     try:
         return os.open(name, flags, dir_fd=dir_fd)
@@ -204,12 +211,12 @@ def _open_in_workspace(
     if not parts:
         # Цель — сам корень рабочей копии: открываем его напрямую.
         try:
-            fd = os.open(root_real, flags | os.O_NOFOLLOW, mode=mode)
+            fd = os.open(root_real, flags | O_NOFOLLOW, mode=mode)
         except OSError as error:
             raise _file_error(error) from error
         _check_opened_path(root_real, fd)
         return fd, resolved
-    dir_fd = os.open(root_real, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    dir_fd = os.open(root_real, os.O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
     try:
         for part in parts[:-1]:
             next_fd = _open_directory(dir_fd, part, create=create_parents)
@@ -217,7 +224,7 @@ def _open_in_workspace(
             dir_fd = next_fd
         _reject_symlink(dir_fd, parts[-1])
         try:
-            fd = os.open(parts[-1], flags | os.O_NOFOLLOW, dir_fd=dir_fd, mode=mode)
+            fd = os.open(parts[-1], flags | O_NOFOLLOW, dir_fd=dir_fd, mode=mode)
         except OSError as error:
             raise _file_error(error) from error
     finally:
@@ -243,7 +250,7 @@ def _read_all(fd: int, limit: int) -> bytes:
 def read_text_file(root: Path, candidate: str | Path, *, max_bytes: int = MAX_READ_BYTES) -> str:
     """Читает файл рабочей копии с ограничением размера."""
 
-    fd, _ = _open_in_workspace(root, candidate, flags=os.O_RDONLY | os.O_NONBLOCK)
+    fd, _ = _open_in_workspace(root, candidate, flags=os.O_RDONLY | O_NONBLOCK)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
@@ -286,7 +293,7 @@ def write_text_file(
 def list_directory(root: Path, candidate: str | Path = ".") -> list[Path]:
     """Перечисляет содержимое каталога рабочей копии."""
 
-    fd, resolved = _open_in_workspace(root, candidate, flags=os.O_RDONLY | os.O_DIRECTORY)
+    fd, resolved = _open_in_workspace(root, candidate, flags=os.O_RDONLY | O_DIRECTORY)
     try:
         names = os.listdir(fd)
     finally:
