@@ -1,4 +1,4 @@
-"""Универсальный конверт handoff v2: динамический enum `outcome`, `output_schema` и `split_handoff_input`."""
+"""Конверт handoff v2: динамический `outcome`, `output_schema` и `split_handoff_input`."""
 
 from __future__ import annotations
 

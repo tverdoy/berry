@@ -305,3 +305,99 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---------- Холст @xyflow/react + Dagre ---------- */
+
+.wf-graph__flow-stage {
+  width: 100%;
+  height: var(--size-modal-md);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  overflow: hidden;
+}
+
+.wf-flow-node {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  width: var(--size-card-grid-min);
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  box-shadow: var(--shadow-sm);
+}
+
+.wf-flow-node--running {
+  border-color: var(--color-accent);
+}
+
+.wf-flow-node--waiting_human {
+  border-color: var(--color-warning);
+}
+
+.wf-flow-node--succeeded {
+  border-color: var(--color-success);
+}
+
+.wf-flow-node--failed {
+  border-color: var(--color-danger);
+}
+
+.wf-flow-node--selected {
+  outline: var(--focus-ring-width) solid var(--color-accent);
+  outline-offset: var(--border-width);
+}
+
+.wf-flow-node__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.wf-flow-node__title {
+  overflow: hidden;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wf-flow-node__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-2xs);
+}
+
+.wf-flow-node__current {
+  color: var(--color-accent);
+  font-weight: var(--font-weight-semibold);
+}
+
+.wf-flow-node__error {
+  overflow: hidden;
+  color: var(--color-danger);
+  font-size: var(--font-size-2xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wf-flow-node__handle {
+  width: var(--space-2);
+  height: var(--space-2);
+  background: var(--color-border-strong);
+}
+
+.wf-flow-edge--rework path {
+  stroke-dasharray: var(--space-1) var(--space-1);
+}
+
+.wf-flow-edge--taken path {
+  stroke: var(--color-accent);
+}

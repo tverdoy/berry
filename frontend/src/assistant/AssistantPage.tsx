@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
 
 import { errorMessage } from '../api/client';
-import type { AgentSession, AgentSessionTotals, SandboxRun } from '../api/types';
+import type { AgentSession, AgentSessionTotals, AssistantMode, SandboxRun } from '../api/types';
 import { formatCost, formatDateTime, formatRelative, formatTokens } from '../app/format';
 import {
   canAnswerQuestions,
@@ -11,22 +11,46 @@ import {
   canWriteAgentSessions,
 } from '../app/permissions';
 import { useWorkspaceRole } from '../app/use-workspace-role';
-import { Alert, Button, Glyph } from '../design/components';
+import { Alert, Badge, Button, Glyph } from '../design/components';
 import { Composer } from './Composer';
 import { MessageThread } from './MessageThread';
-import { createSession, fetchSessions } from './api';
+import { createSession, fetchSessions, updateSessionMode } from './api';
 import { useAgentChat } from './use-agent-chat';
 import type { StreamStatus } from './stream-client';
 
 const CONNECTION_LABELS: Record<StreamStatus, string> = {
   idle: 'Поток не запущен',
-  connecting: 'Подключение к потоку…',
-  live: 'Поток активен',
-  recovering: 'Восстановление соединения…',
-  stopped: 'Поток остановлен',
+  connecting: 'Подключение…',
+  live: 'В сети',
+  recovering: 'Восстановление…',
+  stopped: 'Остановлен',
 };
 
-/** Чат агента в проекте: список сессий, переписка, поток ответа и расход. */
+const MODE_LABELS: Record<AssistantMode, string> = {
+  coordinator: 'Координатор',
+  pair: 'Pair',
+};
+
+/**
+ * Дедупликация автосоздания стартовой сессии при React StrictMode:
+ * двойной mount-unmount-remount разделяет один промис создания вместо двух POST.
+ */
+const inFlightAutoCreate = new Map<string, Promise<AgentSession>>();
+
+function getOrCreateInitialSession(workspaceId: string, projectId: string): Promise<AgentSession> {
+  const key = `${workspaceId}:${projectId}`;
+  const existing = inFlightAutoCreate.get(key);
+  if (existing) {
+    return existing;
+  }
+  const promise = createSession(workspaceId, projectId).finally(() => {
+    inFlightAutoCreate.delete(key);
+  });
+  inFlightAutoCreate.set(key, promise);
+  return promise;
+}
+
+/** Чат агента в проекте: компактная шапка, режим Coordinator/Pair, закреплённые ожидания и поток. */
 export function AssistantPage({ onCollapse }: { onCollapse?: () => void } = {}) {
   const params = useParams<{ workspaceId: string; projectId: string }>();
   const workspaceId = params.workspaceId ?? '';
@@ -34,49 +58,65 @@ export function AssistantPage({ onCollapse }: { onCollapse?: () => void } = {}) 
   const role = useWorkspaceRole(workspaceId);
   const canRead = canReadAgentSessions(role);
   const canWrite = canWriteAgentSessions(role);
-  // Решение по подтверждению доступно owner и admin (D13).
   const canDecide = canDecideApprovals(role);
-  // Ответ на вопрос роли: owner, admin и member (D12).
   const canAnswer = canAnswerQuestions(role);
 
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [switchingMode, setSwitchingMode] = useState(false);
 
   const chat = useAgentChat({ workspaceId, projectId, sessionId: selectedId });
 
-  const loadSessions = useCallback(async (): Promise<void> => {
-    if (!workspaceId || !projectId) {
-      return;
-    }
-    try {
-      let items = await fetchSessions(workspaceId, projectId);
-      if (items.length === 0 && canWrite) {
-        // Основной сессии проекта ещё нет: панель создаёт её сама (D14).
-        items = [await createSession(workspaceId, projectId)];
-      }
-      setSessions(items);
-      setSessionsError(null);
-      setSelectedId((current) => {
-        if (current && items.some((item) => item.id === current)) {
-          return current;
-        }
-        return items[0]?.id ?? null;
-      });
-    } catch (cause) {
-      setSessionsError(errorMessage(cause));
-    }
-  }, [workspaceId, projectId, canWrite]);
-
   useEffect(() => {
-    void loadSessions();
-  }, [loadSessions]);
+    if (!workspaceId || !projectId) {
+      return undefined;
+    }
+    const controller = new AbortController();
+    let active = true;
+
+    async function load(): Promise<void> {
+      try {
+        let items = await fetchSessions(workspaceId, projectId, { signal: controller.signal });
+        if (!active || controller.signal.aborted) {
+          return;
+        }
+        if (items.length === 0 && canWrite) {
+          const created = await getOrCreateInitialSession(workspaceId, projectId);
+          if (!active) {
+            return;
+          }
+          items = [created];
+        }
+        setSessions(items);
+        setSessionsError(null);
+        setSelectedId((current) => {
+          if (current && items.some((item) => item.id === current)) {
+            return current;
+          }
+          return items[0]?.id ?? null;
+        });
+      } catch (cause) {
+        if (!active || controller.signal.aborted || isAbortError(cause)) {
+          return;
+        }
+        setSessionsError(errorMessage(cause));
+      }
+    }
+
+    void load();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [workspaceId, projectId, canWrite]);
 
   const handleCreate = async (): Promise<void> => {
     setCreating(true);
     try {
-      const session = await createSession(workspaceId, projectId);
+      const currentMode: AssistantMode = selected?.assistant_mode ?? 'coordinator';
+      const session = await createSession(workspaceId, projectId, undefined, currentMode);
       setSessions((current) => [session, ...current]);
       setSelectedId(session.id);
       setSessionsError(null);
@@ -91,6 +131,36 @@ export function AssistantPage({ onCollapse }: { onCollapse?: () => void } = {}) 
     () => sessions.find((session) => session.id === selectedId) ?? null,
     [sessions, selectedId],
   );
+  const currentMode: AssistantMode = selected?.assistant_mode ?? 'coordinator';
+
+  const handleToggleMode = async (nextMode: AssistantMode): Promise<void> => {
+    if (!selected || !canWrite || nextMode === currentMode || switchingMode) {
+      return;
+    }
+    setSwitchingMode(true);
+    try {
+      const updated = await updateSessionMode(workspaceId, projectId, selected.id, nextMode);
+      setSessions((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+      setSessionsError(null);
+    } catch (cause) {
+      setSessionsError(errorMessage(cause));
+    } finally {
+      setSwitchingMode(false);
+    }
+  };
+
+  const pendingQuestionsCount = chat.questions.filter((item) => item.status === 'pending').length;
+  const pendingApprovalsCount =
+    chat.acceptances.filter((item) => item.status === 'pending').length +
+    chat.planVersions.filter((item) => item.status === 'pending').length;
+  const totalWaitings = pendingQuestionsCount + pendingApprovalsCount;
+  const queuesPath =
+    workspaceId && projectId
+      ? `/workspaces/${workspaceId}/projects/${projectId}/queues/${
+          pendingQuestionsCount > 0 ? 'questions' : 'approvals'
+        }`
+      : null;
+
   const isTurnActive = chat.activeTurn !== null;
   const ready = selected !== null && chat.loaded;
   const showStream =
@@ -100,17 +170,43 @@ export function AssistantPage({ onCollapse }: { onCollapse?: () => void } = {}) 
 
   return (
     <div className="assistant-page">
-      <header className="assistant-head">
+      <header className="assistant-head assistant-head--compact">
         <div className="assistant-head__row">
           <span className="assistant-head__mark" aria-hidden="true">
             <Glyph name="agent" size="sm" />
           </span>
           <div className="assistant-head__titles">
-            <p className="assistant-head__eyebrow">Ассистент проекта</p>
             <h2 className="assistant-chat__title" title={selected?.title}>
-              {selected?.title ?? 'Сессия не выбрана'}
+              {selected?.title ?? 'Ассистент проекта'}
             </h2>
           </div>
+
+          {selected && canWrite ? (
+            <div
+              className="assistant-mode"
+              role="group"
+              aria-label="Режим ассистента"
+              data-testid="assistant-mode-toggle"
+              data-mode={currentMode}
+            >
+              {(['coordinator', 'pair'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className={`assistant-mode__btn${
+                    currentMode === mode ? ' assistant-mode__btn--active' : ''
+                  }`}
+                  aria-pressed={currentMode === mode}
+                  disabled={switchingMode}
+                  data-testid={`assistant-mode-${mode}`}
+                  onClick={() => void handleToggleMode(mode)}
+                >
+                  {MODE_LABELS[mode]}
+                </button>
+              ))}
+            </div>
+          ) : null}
+
           <span
             className={`assistant-head__status assistant-head__status--${chat.connection}`}
             data-testid="connection-status"
@@ -182,6 +278,29 @@ export function AssistantPage({ onCollapse }: { onCollapse?: () => void } = {}) 
           </div>
         ) : null}
       </header>
+
+      {totalWaitings > 0 ? (
+        <div
+          className="assistant-waitings"
+          role="region"
+          aria-label="Проектные ожидания"
+          data-testid="assistant-waitings-banner"
+        >
+          <Badge variant="warning" glyph="waiting">
+            Ждут решения: {totalWaitings}
+          </Badge>
+          <span className="assistant-waitings__detail">
+            {pendingQuestionsCount > 0 ? `вопросы: ${pendingQuestionsCount}` : null}
+            {pendingQuestionsCount > 0 && pendingApprovalsCount > 0 ? ' · ' : null}
+            {pendingApprovalsCount > 0 ? `подтверждения: ${pendingApprovalsCount}` : null}
+          </span>
+          {queuesPath ? (
+            <Link className="assistant-waitings__link" to={queuesPath}>
+              Открыть очереди
+            </Link>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="assistant-alerts">
         {sessionsError ? (
@@ -258,6 +377,11 @@ export function AssistantPage({ onCollapse }: { onCollapse?: () => void } = {}) 
   );
 }
 
+/** Проверка отмены запроса. */
+function isAbortError(cause: unknown): boolean {
+  return cause instanceof DOMException && cause.name === 'AbortError';
+}
+
 /** Итоги сессии: суммарные токены и стоимость по валютам. */
 function SessionTotals({ totals }: { totals: AgentSessionTotals }) {
   const costs = Object.entries(totals.costs);
@@ -290,11 +414,6 @@ function SandboxSummary({ sandbox }: { sandbox: SandboxRun }) {
       {sandbox.branch ? (
         <span className="assistant-totals__value" title={sandbox.branch}>
           ветка: {sandbox.branch}
-        </span>
-      ) : null}
-      {sandbox.workspace_path ? (
-        <span className="assistant-totals__value" title={sandbox.workspace_path}>
-          рабочая копия: {sandbox.workspace_path}
         </span>
       ) : null}
     </div>

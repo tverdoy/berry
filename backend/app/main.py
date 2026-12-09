@@ -56,7 +56,7 @@ from app.core.logging import configure_logging, get_logger
 from app.core.redaction import redact_path
 from app.events.fanout import EventFanout
 from app.identity.recipients import ProjectRecipientResolver
-from app.observability.metrics import render_metrics
+from app.observability.metrics import render_api_metrics
 from app.observability.tracing import configure_tracing, shutdown_tracing
 from app.office.notifications import set_recipient_resolver
 
@@ -201,7 +201,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/metrics", tags=["observability"], include_in_schema=False)
     async def metrics() -> Response:
-        body, content_type = render_metrics()
+        body, content_type = render_api_metrics()
         return Response(content=body, media_type=content_type)
 
     if settings.otel_enabled:

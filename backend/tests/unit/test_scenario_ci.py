@@ -34,13 +34,27 @@ def _workflow() -> dict[str, Any]:
 
 
 def _compose_services() -> dict[str, Any]:
-    """Сервисы compose с раскрытыми якорями окружения."""
+    """Сервисы dev-стека compose (base + dev после разделения 10.1)."""
 
-    data = yaml.safe_load(COMPOSE_FILE.read_text(encoding="utf-8"))
-    assert isinstance(data, dict)
-    services = data["services"]
-    assert isinstance(services, dict)
-    return services
+    merged: dict[str, Any] = {}
+    for filename in ("compose.base.yaml", "compose.dev.yaml"):
+        path = ROOT / "deploy" / filename
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert isinstance(data, dict)
+        for name, svc in (data.get("services") or {}).items():
+            if name not in merged:
+                merged[name] = dict(svc)
+            else:
+                combined = dict(merged[name])
+                if isinstance(combined.get("environment"), dict) and isinstance(
+                    svc.get("environment"), dict
+                ):
+                    combined["environment"] = {**combined["environment"], **svc["environment"]}
+                for k, v in svc.items():
+                    if k != "environment":
+                        combined[k] = v
+                merged[name] = combined
+    return merged
 
 
 def _host(url: str) -> str:

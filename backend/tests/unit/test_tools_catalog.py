@@ -61,6 +61,11 @@ EXPECTED_TOOLS = (
     "open_surface",
     "workflow_plan",
     "imp_create",
+    "coo_query_metrics",
+    "coo_list_incident_samples",
+    "coo_list_improvements",
+    "coo_read_profile_config",
+    "coo_read_workflow_plan",
 )
 
 # Тулзы офиса: задачи, handoff, вопросы, приёмка, артефакты и поверхности (D7).
@@ -110,6 +115,11 @@ REQUIRED_ARGUMENTS = {
     "open_surface": ("surface",),
     "workflow_plan": ("plan",),
     "imp_create": ("title", "summary", "problem", "finding_ids"),
+    "coo_query_metrics": (),
+    "coo_list_incident_samples": (),
+    "coo_list_improvements": (),
+    "coo_read_profile_config": (),
+    "coo_read_workflow_plan": (),
 }
 
 # Значения по умолчанию из таблицы аргументов design.md (D3).
@@ -415,6 +425,10 @@ def test_coo_tool_takes_only_formulation_and_finding_ids() -> None:
             "summary",
             "problem",
             "finding_ids",
+            "analysis_id",
+            "category",
+            "proposed_change",
+            "dedup_key",
         }, name
         assert spec.description.strip(), name
 

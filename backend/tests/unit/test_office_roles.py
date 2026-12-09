@@ -121,7 +121,18 @@ EXPECTED_TOOLS: dict[str, frozenset[str]] = {
         }
     ),
     "coo": frozenset(
-        {"imp_create", "task_comment", "artifact_create", "artifact_list", "open_surface"}
+        {
+            "imp_create",
+            "task_comment",
+            "artifact_create",
+            "artifact_list",
+            "open_surface",
+            "coo_query_metrics",
+            "coo_list_incident_samples",
+            "coo_list_improvements",
+            "coo_read_profile_config",
+            "coo_read_workflow_plan",
+        }
     ),
 }
 

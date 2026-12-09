@@ -1,25 +1,28 @@
 import type { SurfaceStreamEvent } from '../api/types';
 
 /**
- * Клиент потока поверхностей (D2, D3).
+ * Клиент единого SSE-потока workspace/поверхностей v2 (D10, D13).
  *
- * Транспорт тот же, что у потока сессии агента: параметр `after_seq` и заголовок
- * `Last-Event-ID`, возобновление с последнего полученного курсора. Отличается кадр:
- * здесь это доменное событие журнала (`seq`, `type`, `payload`), а не кадр хода агента.
- *
- * Клиент намеренно отдельный от `assistant/stream-client.ts`: тот разбирает кадры
- * хода (`turnId`, тип хода), этот — события журнала, и смешивать их нельзя.
+ * Особенности реализации v2:
+ * - WHATWG-совместимый парсер границ кадров `/\r?\n\r?\n/` и строк `/\r?\n/`;
+ * - композитная BigInt-дедупликация `(txid, seq) <= (cursorTxid, cursorSeq)` для
+ *   `/api/events/stream` и скалярная `seq <= cursorSeq` для legacy/сессионных кадров;
+ * - старт от `after_cursor` (`<txid>:<seq>` или `'latest'`) вместо ложного `onGap`-шторма
+ *   на несмежных отфильтрованных `seq`: разрыв сигнализируется ТОЛЬКО явным событием `gap`;
+ * - немедленный стоп без бесконечного переподключения при `401`/`403`/`404`;
+ * - очистка текста ошибки при переходе в `live`.
  */
 
-/** Состояние подключения к потоку поверхностей. */
 export type SurfaceStreamStatus = 'idle' | 'connecting' | 'live' | 'recovering' | 'stopped';
 
-/** Разрыв в последовательности событий журнала. */
 export interface SurfaceStreamGap {
-  /** Курсор, после которого ожидались события. */
-  fromSeq: number;
-  /** Номер первого события после разрыва. */
-  toSeq: number;
+  fromCursor: string;
+  toCursor: string;
+}
+
+export interface CompositeCursor {
+  txid: bigint;
+  seq: bigint;
 }
 
 export interface SurfaceStreamOptions {
@@ -30,9 +33,12 @@ export interface SurfaceStreamOptions {
   /** Доменное событие журнала. */
   onEvent: (event: SurfaceStreamEvent) => void;
   onStatus: (status: SurfaceStreamStatus) => void;
-  /** Разрыв последовательности: пропущенные события, состояние нужно перечитать. */
+  /** Явное событие `gap` от сервера: состояние нужно перечитать. */
   onGap: (gap: SurfaceStreamGap) => void;
-  onError: (message: string) => void;
+  /** Ошибка соединения; при переходе в `live` вызывается `onError(null)`. */
+  onError: (message: string | null) => void;
+  /** Вызывается при получении HTTP 401/403/404 для остановки потока и реакции auth-слоя. */
+  onTerminalStatus?: (status: number) => void;
   /** Задержка первой попытки переподключения. */
   baseDelayMs?: number;
   /** Верхняя граница задержки переподключения. */
@@ -40,32 +46,77 @@ export interface SurfaceStreamOptions {
 }
 
 export interface SurfaceStreamClient {
-  /** Читает поток с указанного курсора: 0 — с начала журнала. */
-  start(afterSeq?: number): void;
+  /** Запускает поток от курсора (`<txid>:<seq>`, `'latest'`, или числа `seq`). */
+  start(afterCursor?: string | number): void;
   /** Останавливает чтение потока. */
   stop(): void;
-  /** Последний полученный seq: с него клиент продолжает после обрыва. */
+  /** Последний полученный курсор `<txid>:<seq>` (или строковый `seq`). */
+  lastCursor(): string;
+  /** Последний полученный числовой `seq`. */
   lastSeq(): number;
 }
 
 const DEFAULT_BASE_DELAY_MS = 500;
 const DEFAULT_MAX_DELAY_MS = 8000;
-const FRAME_SEPARATOR = '\n\n';
+const TERMINAL_HTTP_STATUSES = new Set([401, 403, 404]);
+const FRAME_SPLIT_RE = /\r?\n\r?\n/;
+const LINE_SPLIT_RE = /\r?\n/;
+const COMPOSITE_RE = /^(\d+):(\d+)$/;
+const SCALAR_RE = /^\d+$/;
 
-/**
- * Клиент потока поверхностей поверх fetch.
- *
- * EventSource не используется: он не отдаёт HTTP-статус и не позволяет сузить поток
- * параметром проекта. Курсор здесь явный, обрыв приводит к переподключению с последнего
- * полученного seq, а разрыв последовательности сообщается подписчику отдельно.
- */
+/** Разбирает композитный `<txid>:<seq>` или скалярный `<seq>` курсор в BigInt-пару. */
+export function parseCompositeCursor(raw: string | null | undefined): CompositeCursor | null {
+  if (!raw) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  const comp = COMPOSITE_RE.exec(trimmed);
+  if (comp && comp[1] !== undefined && comp[2] !== undefined) {
+    return { txid: BigInt(comp[1]), seq: BigInt(comp[2]) };
+  }
+  if (SCALAR_RE.test(trimmed)) {
+    return { txid: 0n, seq: BigInt(trimmed) };
+  }
+  return null;
+}
+
+/** Сравнение двух композитных курсоров: `< 0`, `0`, `> 0`. */
+export function compareCursors(left: CompositeCursor, right: CompositeCursor): number {
+  if (left.txid !== right.txid) {
+    return left.txid < right.txid ? -1 : 1;
+  }
+  if (left.seq !== right.seq) {
+    return left.seq < right.seq ? -1 : 1;
+  }
+  return 0;
+}
+
+/** Проверяет, было ли событие уже доставлено (`event <= cursor`). */
+export function isDuplicateCursor(
+  incoming: CompositeCursor | null,
+  current: CompositeCursor | null,
+): boolean {
+  if (!incoming || !current) {
+    return false;
+  }
+  return compareCursors(incoming, current) <= 0;
+}
+
+/** Форматирует композитный курсор в каноническую строку `<txid>:<seq>` или `<seq>`. */
+export function formatCursor(cursor: CompositeCursor): string {
+  return cursor.txid > 0n
+    ? `${cursor.txid.toString()}:${cursor.seq.toString()}`
+    : cursor.seq.toString();
+}
+
 export function createSurfaceStreamClient(options: SurfaceStreamOptions): SurfaceStreamClient {
   const baseDelay = options.baseDelayMs ?? DEFAULT_BASE_DELAY_MS;
   const maxDelay = options.maxDelayMs ?? DEFAULT_MAX_DELAY_MS;
 
   let controller: AbortController | null = null;
   let stopped = true;
-  let cursor = 0;
+  let cursor: CompositeCursor | null = null;
+  let startCursorParam = 'latest';
   let attempt = 0;
   let generation = 0;
 
@@ -77,11 +128,20 @@ export function createSurfaceStreamClient(options: SurfaceStreamOptions): Surfac
     options.onStatus('stopped');
   };
 
-  const start = (afterSeq = 0): void => {
+  const start = (afterCursor: string | number = 'latest'): void => {
     generation += 1;
     stopped = false;
-    cursor = afterSeq;
     attempt = 0;
+    if (typeof afterCursor === 'number') {
+      startCursorParam = afterCursor <= 0 ? 'latest' : String(afterCursor);
+      cursor = afterCursor > 0 ? { txid: 0n, seq: BigInt(afterCursor) } : null;
+    } else if (afterCursor === 'latest' || afterCursor === '') {
+      startCursorParam = 'latest';
+      cursor = null;
+    } else {
+      startCursorParam = afterCursor;
+      cursor = parseCompositeCursor(afterCursor);
+    }
     controller?.abort();
     void loop(generation);
   };
@@ -90,36 +150,61 @@ export function createSurfaceStreamClient(options: SurfaceStreamOptions): Surfac
     while (!stopped && current === generation) {
       controller = new AbortController();
       options.onStatus(attempt === 0 ? 'connecting' : 'recovering');
+      const resumeCursor = cursor ? formatCursor(cursor) : startCursorParam;
       try {
-        const response = await fetch(streamUrl(options.path, options.query ?? {}, cursor), {
+        const headers: Record<string, string> = { Accept: 'text/event-stream' };
+        if (resumeCursor && resumeCursor !== 'latest') {
+          headers['Last-Event-ID'] = resumeCursor;
+        }
+        const response = await fetch(streamUrl(options.path, options.query ?? {}, resumeCursor), {
           credentials: 'include',
-          headers: {
-            Accept: 'text/event-stream',
-            'Last-Event-ID': String(cursor),
-          },
+          headers,
           signal: controller.signal,
         });
+
+        if (TERMINAL_HTTP_STATUSES.has(response.status)) {
+          stopped = true;
+          options.onStatus('stopped');
+          options.onError(`Поток событий недоступен: HTTP ${response.status}`);
+          options.onTerminalStatus?.(response.status);
+          return;
+        }
 
         if (!response.ok || !response.body) {
           throw new Error('Поток поверхностей недоступен: ' + response.status);
         }
 
         attempt = 0;
+        // Очистка ошибки при переходе в live (D13).
+        options.onError(null);
         options.onStatus('live');
         await readFrames(response.body, (event) => {
-          if (event.seq > cursor + 1 && cursor > 0) {
-            // Разрыв последовательности: события пропущены, состояние перечитывается.
-            options.onGap({ fromSeq: cursor, toSeq: event.seq });
+          if (event.type === 'gap') {
+            const toCursor = event.cursor ?? String(event.seq);
+            const fromCursor = cursor ? formatCursor(cursor) : startCursorParam;
+            const parsed = parseCompositeCursor(toCursor);
+            if (parsed) {
+              cursor = parsed;
+            }
+            options.onGap({ fromCursor, toCursor });
+            return;
           }
-          cursor = Math.max(cursor, event.seq);
+          const incoming = parseCompositeCursor(
+            event.cursor ?? (event.txid ? `${event.txid}:${event.seq}` : String(event.seq)),
+          );
+          if (isDuplicateCursor(incoming, cursor)) {
+            return;
+          }
+          if (incoming) {
+            cursor = incoming;
+          }
           options.onEvent(event);
         });
         if (stopped || current !== generation) {
           return;
         }
-        // Сервер закрыл соединение: подключаемся снова с того же курсора.
         options.onStatus('recovering');
-        await delay(baseDelay);
+        await delay(baseDelay, controller.signal);
         attempt += 1;
       } catch (cause) {
         if (stopped || current !== generation) {
@@ -127,7 +212,7 @@ export function createSurfaceStreamClient(options: SurfaceStreamOptions): Surfac
         }
         options.onStatus('recovering');
         options.onError(errorText(cause));
-        await delay(backoff(attempt, baseDelay, maxDelay));
+        await delay(backoff(attempt, baseDelay, maxDelay), controller.signal);
         attempt += 1;
       }
     }
@@ -136,18 +221,18 @@ export function createSurfaceStreamClient(options: SurfaceStreamOptions): Surfac
   return {
     start,
     stop,
-    lastSeq: () => cursor,
+    lastCursor: () => (cursor ? formatCursor(cursor) : startCursorParam),
+    lastSeq: () => (cursor ? Number(cursor.seq) : 0),
   };
 }
 
-/** Адрес потока с курсором и параметрами сужения. */
 function streamUrl(
   path: string,
   query: Record<string, string | number | undefined>,
-  cursor: number,
+  afterCursor: string,
 ): string {
   const params = new URLSearchParams();
-  params.set('after_seq', String(cursor));
+  params.set('after_cursor', afterCursor || 'latest');
   for (const [name, value] of Object.entries(query)) {
     if (value === undefined || value === '') {
       continue;
@@ -157,14 +242,27 @@ function streamUrl(
   return '/api' + path + '?' + params.toString();
 }
 
-/** Экспоненциальная задержка переподключения с верхней границей. */
 function backoff(attempt: number, baseDelay: number, maxDelay: number): number {
-  return Math.min(baseDelay * 2 ** attempt, maxDelay);
+  const exp = Math.min(baseDelay * 2 ** attempt, maxDelay);
+  const jitter = Math.floor(Math.random() * Math.max(1, exp * 0.25));
+  return Math.min(exp + jitter, maxDelay);
 }
 
-function delay(ms: number): Promise<void> {
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
-    setTimeout(resolve, ms);
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 
@@ -175,7 +273,7 @@ function errorText(cause: unknown): string {
   return 'Соединение с потоком поверхностей прервано';
 }
 
-/** Читает кадры потока: id, event и data разбираются вручную. */
+/** Читает WHATWG SSE-кадры, разделённые `\n\n` или `\r\n\r\n`. */
 async function readFrames(
   body: ReadableStream<Uint8Array>,
   onFrame: (event: SurfaceStreamEvent) => void,
@@ -190,15 +288,15 @@ async function readFrames(
         break;
       }
       buffer += decoder.decode(value, { stream: true });
-      let boundary = buffer.indexOf(FRAME_SEPARATOR);
-      while (boundary !== -1) {
-        const raw = buffer.slice(0, boundary);
-        buffer = buffer.slice(boundary + FRAME_SEPARATOR.length);
+      let match = FRAME_SPLIT_RE.exec(buffer);
+      while (match !== null) {
+        const raw = buffer.slice(0, match.index);
+        buffer = buffer.slice(match.index + match[0].length);
         const frame = parseFrame(raw);
         if (frame) {
           onFrame(frame);
         }
-        boundary = buffer.indexOf(FRAME_SEPARATOR);
+        match = FRAME_SPLIT_RE.exec(buffer);
       }
     }
     buffer += decoder.decode();
@@ -211,18 +309,13 @@ async function readFrames(
   }
 }
 
-/**
- * Кадр потока поверхностей: доменное событие журнала.
- *
- * Сервер отдаёт поля события в `data`, а `id` и `event` дублируют номер и тип.
- * Строка-комментарий (heartbeat) и пустой кадр событие не формируют.
- */
-function parseFrame(raw: string): SurfaceStreamEvent | null {
-  let frameSeq = 0;
+/** Разбирает один WHATWG SSE-кадр (`id`, `event`, `data`) с поддержкой `\r\n` и `<txid>:<seq>`. */
+export function parseFrame(raw: string): SurfaceStreamEvent | null {
+  let frameId = '';
   let frameType: string | null = null;
   const data: string[] = [];
 
-  for (const line of raw.split('\n')) {
+  for (const line of raw.split(LINE_SPLIT_RE)) {
     if (!line || line.startsWith(':')) {
       continue;
     }
@@ -230,9 +323,9 @@ function parseFrame(raw: string): SurfaceStreamEvent | null {
     const name = separator === -1 ? line : line.slice(0, separator);
     const value = separator === -1 ? '' : line.slice(separator + 1).replace(/^ /, '');
     if (name === 'id') {
-      frameSeq = Number.parseInt(value, 10) || 0;
+      frameId = value.trim();
     } else if (name === 'event') {
-      frameType = value;
+      frameType = value.trim();
     } else if (name === 'data') {
       data.push(value);
     }
@@ -242,28 +335,47 @@ function parseFrame(raw: string): SurfaceStreamEvent | null {
     return null;
   }
 
-  let payload: unknown;
-  try {
-    payload = JSON.parse(data.join('\n')) as unknown;
-  } catch {
-    return null;
+  let payload: unknown = {};
+  if (data.length > 0) {
+    try {
+      payload = JSON.parse(data.join('\n')) as unknown;
+    } catch {
+      return null;
+    }
   }
   if (typeof payload !== 'object' || payload === null) {
     return null;
   }
 
   const record = payload as Record<string, unknown>;
-  const type = typeof record['type'] === 'string' ? record['type'] : frameType;
+  const type =
+    frameType === 'gap' ? 'gap' : typeof record['type'] === 'string' ? record['type'] : frameType;
   if (!type) {
     return null;
   }
+
+  const parsedId = parseCompositeCursor(frameId);
+  const recordSeq =
+    typeof record['seq'] === 'number' ? record['seq'] : parsedId ? Number(parsedId.seq) : 0;
+  const recordTxid =
+    typeof record['txid'] === 'string' || typeof record['txid'] === 'number'
+      ? String(record['txid'])
+      : parsedId && parsedId.txid > 0n
+        ? parsedId.txid.toString()
+        : undefined;
+  const cursor =
+    typeof record['cursor'] === 'string'
+      ? record['cursor']
+      : frameId || (recordTxid ? `${recordTxid}:${recordSeq}` : String(recordSeq));
   const body = record['payload'];
-  const seq = typeof record['seq'] === 'number' ? record['seq'] : frameSeq;
 
   return {
-    seq,
+    seq: recordSeq,
+    txid: recordTxid,
+    cursor,
     type,
     occurred_at: typeof record['occurred_at'] === 'string' ? record['occurred_at'] : null,
+    project_id: typeof record['project_id'] === 'string' ? record['project_id'] : null,
     payload:
       typeof body === 'object' && body !== null
         ? (body as Record<string, unknown>)

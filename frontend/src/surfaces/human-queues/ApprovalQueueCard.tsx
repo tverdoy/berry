@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 
 import type { ApprovalQueueItem } from '../../api/types';
 import { formatDateTime, formatRelative } from '../../app/format';
-import { Badge, Button, Glyph, StatusGlyph, TextField } from '../../design/components';
+import { Badge, Button, Glyph, TextField } from '../../design/components';
 import { APPROVAL_STATUS_LABELS, approvalKindLabel } from './labels';
 
 export interface ApprovalQueueCardProps {
@@ -63,13 +63,29 @@ export function ApprovalQueueCard({
     >
       <header className="hq-item__head">
         <div className="hq-item__identity">
-          <Badge variant="warning" glyph="approval">
-            {approvalKindLabel(approval.kind)}
+          <Badge
+            variant={
+              approval.status === 'expired'
+                ? 'warning'
+                : approval.status === 'cancelled'
+                  ? 'neutral'
+                  : approval.status === 'denied'
+                    ? 'danger'
+                    : approval.status === 'approved'
+                      ? 'success'
+                      : 'warning'
+            }
+            glyph={
+              approval.status === 'expired'
+                ? 'clock'
+                : approval.status === 'cancelled'
+                  ? 'cancelled'
+                  : 'approval'
+            }
+          >
+            {approvalKindLabel(approval.kind)} ·{' '}
+            {APPROVAL_STATUS_LABELS[approval.status] ?? approval.status}
           </Badge>
-          <StatusGlyph
-            status={approval.status === 'pending' ? 'waiting' : approval.status}
-            label={APPROVAL_STATUS_LABELS[approval.status] ?? approval.status}
-          />
           {approval.task_id ? (
             <span className="hq-item__id bd-mono" title={approval.task_id}>
               #{approval.task_id.slice(0, 8)}

@@ -600,6 +600,10 @@ export function checkPalette(tokensText) {
         'color-on-danger',
         'color-success',
         'color-success-soft',
+        'color-diff-add',
+        'color-diff-add-bg',
+        'color-diff-remove',
+        'color-diff-remove-bg',
     ]);
 
     for (const [themeName, tokens] of [
@@ -687,6 +691,8 @@ export function checkPalette(tokensText) {
         ['color-success', 'color-surface'],
         ['color-success', 'color-surface-raised'],
         ['color-success', 'color-success-soft'],
+        ['color-diff-add', 'color-diff-add-bg'],
+        ['color-diff-remove', 'color-diff-remove-bg'],
         ['color-inverse-text', 'color-inverse-bg'],
     ];
 

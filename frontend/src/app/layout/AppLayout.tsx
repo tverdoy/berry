@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router-dom';
 
+import { fetchProjectQueueCount } from '../../api/office';
 import type { Project, Role } from '../../api/types';
 import { fetchProjects } from '../../features/projects/api';
 import { Alert, Glyph, Kbd, PanelErrorBoundary, Popover } from '../../design/components';
 import type { GlyphName } from '../../design/glyphs';
-import { fetchWorkspaceQueues } from '../../surfaces/human-queues/api';
 import { CommandPalette, ShortcutsDialog } from '../commands/CommandPalette';
 import { MOD_LABEL, useCommands, useRegisterCommands } from '../commands/commands-context';
 import { CommandsProvider } from '../commands/CommandsProvider';
@@ -21,6 +22,7 @@ import {
   canReadTools,
 } from '../permissions';
 import { useSession } from '../session/session-context';
+import { WorkspaceStreamProvider } from '../stream/WorkspaceStreamProvider';
 import { THEME_LABELS, useTheme } from '../theme/theme-context';
 import type { ThemeMode } from '../theme/theme-context';
 import { useWorkspaceRole } from '../use-workspace-role';
@@ -28,8 +30,6 @@ import { NotificationsMenu } from './NotificationsMenu';
 
 /** Ключ свёрнутости боковой панели: несекретное предпочтение раскладки. */
 const SIDEBAR_KEY = 'berry.sidebar.collapsed';
-/** Интервал обновления счётчика очередей в навигации проекта. */
-const QUEUE_POLL_MS = 30_000;
 /** Сколько проектов показывать в боковой панели. */
 const SIDEBAR_PROJECTS = 4;
 
@@ -52,14 +52,23 @@ function readCollapsed(): boolean {
   }
 }
 
-/** Каркас приложения: боковая панель, палитра команд, справка и область экранов. */
+/** Каркас приложения: единый SSE workspace, боковая панель, палитра команд и область экранов. */
 export function AppLayout() {
+  const { workspaces } = useSession();
+  const sectionMatch = useMatch('/workspaces/:workspaceId/*');
+  const rootMatch = useMatch('/workspaces/:workspaceId');
+  const activeWorkspaceId =
+    sectionMatch?.params['workspaceId'] ?? rootMatch?.params['workspaceId'] ?? null;
+  const streamWorkspaceId = activeWorkspaceId ?? workspaces[0]?.workspace_id ?? null;
+
   return (
-    <CommandsProvider>
-      <Shell />
-      <CommandPalette />
-      <ShortcutsDialog />
-    </CommandsProvider>
+    <WorkspaceStreamProvider workspaceId={streamWorkspaceId}>
+      <CommandsProvider>
+        <Shell />
+        <CommandPalette />
+        <ShortcutsDialog />
+      </CommandsProvider>
+    </WorkspaceStreamProvider>
   );
 }
 
@@ -153,7 +162,7 @@ function Shell() {
         testId: 'project-nav-settings',
       });
       items.push({
-        to: `${projectBase}/tools`,
+        to: `${projectBase}/settings?section=tools`,
         label: 'Тулзы',
         glyph: 'terminal',
         testId: 'project-nav-tools',
@@ -561,41 +570,17 @@ function useWorkspaceProjects(workspaceId: string | null, pathname: string): Pro
   return projects;
 }
 
-/** Число ожиданий человека в проекте: вопросы и подтверждения. */
+/** Число ожиданий человека в проекте: обновляется через React Query и единый SSE. */
 function useProjectQueueCount(
   workspaceId: string | null,
   projectId: string | null,
   role: Role | null,
 ): number | null {
-  const [count, setCount] = useState<number | null>(null);
   const allowed = canReadQuestions(role) || canReadApprovals(role);
-  useEffect(() => {
-    if (!workspaceId || !projectId || !allowed) {
-      setCount(null);
-      return undefined;
-    }
-    let cancelled = false;
-    let inFlight = false;
-    const load = () => {
-      if (inFlight || document.hidden) return;
-      inFlight = true;
-      fetchWorkspaceQueues(workspaceId, { project_id: projectId, limit: 1 })
-        .then((queues) => {
-          if (!cancelled) setCount(queues.counts.questions + queues.counts.approvals);
-        })
-        .catch(() => {
-          if (!cancelled) setCount(null);
-        })
-        .finally(() => {
-          inFlight = false;
-        });
-    };
-    load();
-    const timer = window.setInterval(load, QUEUE_POLL_MS);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [workspaceId, projectId, allowed]);
-  return count;
+  const { data } = useQuery<number>({
+    queryKey: ['queues', workspaceId, 'count', projectId],
+    queryFn: () => fetchProjectQueueCount(workspaceId!, projectId!),
+    enabled: Boolean(workspaceId && projectId && allowed),
+  });
+  return typeof data === 'number' ? data : null;
 }

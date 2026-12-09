@@ -38,7 +38,7 @@ from app.core.config import (
     Settings,
     get_settings,
 )
-from app.core.crypto import parse_master_key
+from app.core.crypto import parse_master_key, parse_master_keys
 from app.core.migrations import get_expected_head
 from app.identity.users import authenticate, count_users
 from app.tools.sandbox.driver import check_sandbox_daemon as probe_sandbox_daemon
@@ -182,8 +182,14 @@ async def check_sandbox_daemon(settings: Settings) -> CheckResult:
 
 
 def check_master_key(settings: Settings) -> CheckResult:
-    """Мастер-ключ шифрования секретов задан и корректен."""
+    """Мастер-ключ или keyring шифрования секретов задан и корректен."""
 
+    if settings.master_keys and settings.master_keys.strip():
+        try:
+            parse_master_keys(settings.master_keys)
+        except ConfigurationError as exc:
+            return CheckResult("master_key", False, f"BERRY_MASTER_KEYS не пригоден: {exc}")
+        return CheckResult("master_key", True, "связка мастер-ключей v2 задана и корректна")
     raw = settings.master_key
     if not raw:
         return CheckResult(
@@ -196,6 +202,39 @@ def check_master_key(settings: Settings) -> CheckResult:
     except ConfigurationError as exc:
         return CheckResult("master_key", False, f"мастер-ключ не пригоден: {exc}")
     return CheckResult("master_key", True, "мастер-ключ задан и корректен")
+
+
+async def check_api_health(api_url: str) -> CheckResult:
+    """Живой HTTP API отвечает 200 на /health/ready со статусом ready."""
+
+    async with httpx.AsyncClient(base_url=api_url, timeout=LOGIN_TIMEOUT_SECONDS) as client:
+        try:
+            response = await client.get("/health/ready")
+        except httpx.HTTPError as exc:
+            return CheckResult("api_health", False, f"API недоступен: {type(exc).__name__}")
+    if response.status_code != 200:
+        return CheckResult("api_health", False, f"/health/ready вернул {response.status_code}")
+    return CheckResult("api_health", True, f"API готов ({api_url}/health/ready)")
+
+
+async def check_worker_health(worker_metrics_url: str) -> CheckResult:
+    """Живой воркер отвечает 200 на /health/live и /metrics."""
+
+    async with httpx.AsyncClient(
+        base_url=worker_metrics_url, timeout=LOGIN_TIMEOUT_SECONDS
+    ) as client:
+        try:
+            live = await client.get("/health/live")
+            metrics = await client.get("/metrics")
+        except httpx.HTTPError as exc:
+            return CheckResult("worker_health", False, f"воркер недоступен: {type(exc).__name__}")
+    if live.status_code != 200:
+        return CheckResult("worker_health", False, f"worker /health/live вернул {live.status_code}")
+    if metrics.status_code != 200 or not metrics.text.strip():
+        return CheckResult("worker_health", False, f"worker /metrics вернул {metrics.status_code}")
+    return CheckResult(
+        "worker_health", True, f"воркер жив и отдаёт /metrics ({worker_metrics_url})"
+    )
 
 
 async def check_login(
@@ -262,6 +301,7 @@ async def run_checks(
     settings: Settings,
     database_url: str,
     api_url: str | None,
+    worker_metrics_url: str | None = None,
     username: str | None,
     password: str | None,
     skip_login: bool,
@@ -272,6 +312,12 @@ async def run_checks(
     results: list[CheckResult] = []
     results.append(await _run_check("database", lambda: check_database(database_url)))
     results.append(await _run_check("migrations", lambda: check_migrations(database_url)))
+    if api_url:
+        results.append(await _run_check("api_health", lambda: check_api_health(api_url)))
+    if worker_metrics_url:
+        results.append(
+            await _run_check("worker_health", lambda: check_worker_health(worker_metrics_url))
+        )
     if skip_daemon:
         results.append(
             CheckResult("sandbox_daemon", True, "проверка демона песочницы пропущена оператором")
@@ -308,6 +354,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Проверка готовности установки")
     parser.add_argument("--database-url", help="база установки")
     parser.add_argument("--api-url", help="адрес работающего API")
+    parser.add_argument("--worker-metrics-url", help="адрес метрик и /health/live воркера")
     parser.add_argument("--username", help="имя первого пользователя установки")
     parser.add_argument(
         "--password-stdin", action="store_true", help="пароль первого пользователя из stdin"
@@ -348,6 +395,7 @@ def main() -> int:
             settings=settings,
             database_url=database_url,
             api_url=args.api_url,
+            worker_metrics_url=args.worker_metrics_url,
             username=args.username,
             password=_read_password(args),
             skip_login=args.skip_login,

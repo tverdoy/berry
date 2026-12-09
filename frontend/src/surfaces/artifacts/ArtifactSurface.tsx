@@ -1,14 +1,24 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 
-import { getArtifact } from '../../api/office';
+import { errorMessage } from '../../api/client';
+import { getArtifact, updateArtifact } from '../../api/office';
 import type { Artifact, ArtifactKind } from '../../api/types';
 import { formatDateTime, formatRelative, formatTokens } from '../../app/format';
-import { canReadArtifacts } from '../../app/permissions';
+import { canReadArtifacts, canWriteTasks } from '../../app/permissions';
 import { useResource } from '../../app/use-resource';
 import { useWorkspaceRole } from '../../app/use-workspace-role';
-import { Alert, Badge, CopyButton, Glyph, SurfaceHeader } from '../../design/components';
+import {
+  Alert,
+  Badge,
+  Button,
+  CopyButton,
+  Glyph,
+  MarkdownView,
+  SurfaceHeader,
+} from '../../design/components';
 import type { GlyphName } from '../../design/glyphs';
+import { safeExternalUrl } from '../../domain/url';
 import { useSurfaceParams } from '../surface-params';
 import { SurfaceEmpty, SurfaceError, SurfaceForbidden, SurfaceLoading } from '../surface-state';
 import { toArtifactView, toDiffMetadata } from './artifact-view';
@@ -63,11 +73,17 @@ export function ArtifactSurface() {
   const artifactId = params.artifactId || surfaceParams.artifactId || '';
   const role = useWorkspaceRole(workspaceId);
   const canRead = canReadArtifacts(role);
+  const canEditSpec = canWriteTasks(role);
 
   const resource = useResource<Artifact | null>(
     () => (canRead && artifactId ? getArtifact(artifactId) : Promise.resolve(null)),
     [artifactId, canRead],
   );
+
+  const [editingSpec, setEditingSpec] = useState(false);
+  const [specDraft, setSpecDraft] = useState('');
+  const [savingSpec, setSavingSpec] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const artifact = resource.data;
   const view = useMemo(() => (artifact ? toArtifactView(artifact) : null), [artifact]);
@@ -134,6 +150,28 @@ export function ArtifactSurface() {
   const isProse =
     artifact.kind === 'spec' || artifact.kind === 'report' || artifact.kind === 'link';
   const diffFileLabel = contextMeta.filePath ?? extractDiffFileName(view.diff?.lines ?? []);
+  const safePrUrl = safeExternalUrl(view.pullRequest?.url);
+  const safeArtifactUrl = safeExternalUrl(artifact.url);
+
+  const startEditingSpec = () => {
+    setSpecDraft(artifact.content ?? '');
+    setSaveError(null);
+    setEditingSpec(true);
+  };
+
+  const handleSaveSpec = async () => {
+    setSavingSpec(true);
+    setSaveError(null);
+    try {
+      await updateArtifact(artifact.id, { content_text: specDraft });
+      setEditingSpec(false);
+      await resource.reload();
+    } catch (cause) {
+      setSaveError(errorMessage(cause));
+    } finally {
+      setSavingSpec(false);
+    }
+  };
 
   return (
     <div className="page af-page" data-testid="artifact-surface" data-kind={artifact.kind}>
@@ -185,7 +223,21 @@ export function ArtifactSurface() {
             ) : null}
           </>
         }
-        actions={copyValue ? <CopyButton value={copyValue} label={copyLabel} /> : undefined}
+        actions={
+          <div className="bd-row">
+            {artifact.kind === 'spec' && canEditSpec && !editingSpec ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="artifact-edit-spec"
+                onClick={startEditingSpec}
+              >
+                Редактировать
+              </Button>
+            ) : null}
+            {copyValue ? <CopyButton value={copyValue} label={copyLabel} /> : null}
+          </div>
+        }
       />
 
       {view.truncated ? (
@@ -260,10 +312,10 @@ export function ArtifactSurface() {
                   ) : null}
                 </div>
               </div>
-              {view.pullRequest.url ? (
+              {safePrUrl ? (
                 <a
                   className="bd-button bd-button--primary bd-button--sm af-pr-card__cta"
-                  href={view.pullRequest.url}
+                  href={safePrUrl}
                   target="_blank"
                   rel="noreferrer"
                 >
@@ -303,12 +355,12 @@ export function ArtifactSurface() {
               <div className="af-meta__row">
                 <dt>Адрес</dt>
                 <dd className="bd-mono" data-testid="artifact-pr-url">
-                  {view.pullRequest.url ? (
-                    <a href={view.pullRequest.url} target="_blank" rel="noreferrer">
-                      {view.pullRequest.url}
+                  {safePrUrl ? (
+                    <a href={safePrUrl} target="_blank" rel="noreferrer">
+                      {safePrUrl}
                     </a>
                   ) : (
-                    '—'
+                    (view.pullRequest.url ?? '—')
                   )}
                 </dd>
               </div>
@@ -321,7 +373,9 @@ export function ArtifactSurface() {
                 <Glyph name="artifact" size="sm" />
                 <span className="af-doc-card__label">Описание изменения</span>
               </header>
-              <div className="af-prose">{artifact.content}</div>
+              <div className="af-prose">
+                <MarkdownView content={artifact.content} />
+              </div>
             </section>
           ) : null}
         </div>
@@ -334,30 +388,73 @@ export function ArtifactSurface() {
           </span>
           <div className="af-link-card__body">
             <span className="af-link-card__eyebrow">Внешняя ссылка</span>
+            {safeArtifactUrl ? (
+              <a
+                className="af-link-card__url bd-mono"
+                href={safeArtifactUrl}
+                target="_blank"
+                rel="noreferrer"
+                data-testid="artifact-url"
+              >
+                {safeArtifactUrl}
+              </a>
+            ) : (
+              <span className="af-link-card__url bd-mono" data-testid="artifact-url">
+                {artifact.url} (небезопасный протокол заблокирован)
+              </span>
+            )}
+          </div>
+          {safeArtifactUrl ? (
             <a
-              className="af-link-card__url bd-mono"
-              href={artifact.url}
+              className="bd-button bd-button--secondary bd-button--sm"
+              href={safeArtifactUrl}
               target="_blank"
               rel="noreferrer"
-              data-testid="artifact-url"
             >
-              {artifact.url}
+              Открыть
+              <Glyph name="arrow" size="sm" />
             </a>
-          </div>
-          <a
-            className="bd-button bd-button--secondary bd-button--sm"
-            href={artifact.url}
-            target="_blank"
-            rel="noreferrer"
-          >
-            Открыть
-            <Glyph name="arrow" size="sm" />
-          </a>
+          ) : null}
         </section>
       ) : null}
 
       {artifact.kind !== 'diff' && artifact.kind !== 'pull_request' ? (
-        artifact.content ? (
+        editingSpec && artifact.kind === 'spec' ? (
+          <section className="af-doc-card" data-testid="artifact-spec-editor-panel">
+            <header className="af-doc-card__head">
+              <Glyph name="artifact" size="sm" />
+              <span className="af-doc-card__label">Редактирование спецификации</span>
+            </header>
+            <div className="bd-stack">
+              {saveError ? (
+                <Alert variant="error" title="Не удалось сохранить спецификацию" role="alert">
+                  {saveError}
+                </Alert>
+              ) : null}
+              <textarea
+                className="bd-field__control bd-mono"
+                rows={12}
+                data-testid="artifact-spec-editor"
+                value={specDraft}
+                onChange={(event) => setSpecDraft(event.target.value)}
+              />
+              <div className="bd-row">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  loading={savingSpec}
+                  data-testid="artifact-save-spec"
+                  onClick={() => void handleSaveSpec()}
+                >
+                  Сохранить ревизию
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => setEditingSpec(false)}>
+                  Отмена
+                </Button>
+              </div>
+            </div>
+          </section>
+        ) : artifact.content ? (
           <section className="af-doc-card">
             <header className="af-doc-card__head">
               <Glyph name={artifactKindGlyph(artifact.kind)} size="sm" />
@@ -372,7 +469,7 @@ export function ArtifactSurface() {
             </header>
             {isProse ? (
               <div className="af-prose" data-testid="artifact-content">
-                {artifact.content}
+                <MarkdownView content={artifact.content} />
               </div>
             ) : (
               <pre className="af-content bd-mono" data-testid="artifact-content">

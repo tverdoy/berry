@@ -434,8 +434,12 @@ def test_production_rejects_proxy_mode() -> None:
 
 @pytest.mark.parametrize("mode", ["rootless", "remote"])
 def test_production_allows_rootless_and_remote_modes(mode: str) -> None:
-    """В production разрешены только rootless и remote (D4)."""
+    """В production разрешены только rootless и remote (D4, 10.1 TLS для remote)."""
 
+    kwargs: dict[str, object] = {}
+    if mode == "remote":
+        kwargs["sandbox_docker_host"] = "tcp://sandbox-host.internal:2376"
+        kwargs["sandbox_docker_cert_path"] = "/etc/berry/docker-certs"
     settings = Settings(
         environment="production",
         session_cookie_secure=True,
@@ -444,6 +448,7 @@ def test_production_allows_rootless_and_remote_modes(mode: str) -> None:
         sandbox_uid=1000,
         sandbox_gid=1000,
         sandbox_docker_mode=mode,
+        **kwargs,  # type: ignore[arg-type]
     )
 
     validate_settings(settings)

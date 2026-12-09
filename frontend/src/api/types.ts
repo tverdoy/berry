@@ -112,17 +112,23 @@ export const TOKEN_SCOPES = [
   'sessions:write',
   'projects:read',
   'projects:write',
-  'tasks:write',
   'events:read',
-  // Phase 4: задачи, вопросы, роли, артефакты и уведомления офиса (D12).
+  'providers:read',
+  'providers:write',
+  'agent_sessions:read',
+  'agent_sessions:write',
+  // Phase 4 / v2: задачи, вопросы, роли, артефакты и уведомления офиса.
   'tasks:read',
+  'tasks:write',
   'questions:read',
   'questions:write',
   'roles:read',
+  'roles:write',
   'artifacts:read',
+  'artifacts:write',
   'notifications:read',
   'notifications:write',
-  // Phase 3: тулзы, подтверждения, репозиторий и MCP (D13).
+  // Phase 3 / v2: тулзы, подтверждения, репозиторий, среды и MCP.
   'tools:read',
   'tools:write',
   'approvals:read',
@@ -131,14 +137,20 @@ export const TOKEN_SCOPES = [
   'repositories:write',
   'mcp:read',
   'mcp:write',
-  // Phase 5: планы, версии, прогоны, попытки и бюджет движка (D14).
+  'environments:read',
+  'environments:write',
+  // Phase 5 / v2: планы, версии, прогоны, поверхности.
   'workflows:read',
   'workflows:write',
-  // Phase 7: метрики и находки COO, предложения улучшения (D14).
+  'surfaces:read',
+  // Phase 7 / v2: Engineering Ops (COO) и предложения улучшения.
   'coo:read',
   'coo:write',
   'imp:read',
   'imp:write',
+  // Диагностика и администрирование установки (is_superadmin).
+  'diagnostics:read',
+  'admin:write',
 ] as const;
 
 export type TokenScope = (typeof TOKEN_SCOPES)[number];
@@ -162,10 +174,14 @@ export const INVITE_STATUS_LABELS: Record<InviteStatus, string> = {
 /** Agent runtime: сессии, сообщения, ходы, события потока и расход. */
 export type AgentSessionStatus = 'active' | 'archived';
 export type AgentMessageRole = 'user' | 'assistant' | 'summary' | 'tool';
-export type AgentTurnStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+export type AgentTurnStatus =
+  'queued' | 'running' | 'waiting_human' | 'succeeded' | 'failed' | 'cancelled';
 export type AgentStreamEventType =
   | 'turn_started'
   | 'delta'
+  | 'thinking'
+  | 'tool_output_chunk'
+  | 'turn_waiting_human'
   | 'turn_completed'
   | 'turn_failed'
   | 'turn_cancelled'
@@ -182,12 +198,15 @@ export type AgentStreamEventType =
   | 'surface_open';
 export type AgentUsagePurpose = 'turn' | 'compaction';
 
+export type AssistantMode = 'coordinator' | 'pair';
+
 export interface AgentSession {
   id: string;
   workspace_id: string;
   project_id: string;
   title: string;
   status: AgentSessionStatus;
+  assistant_mode?: AssistantMode;
   created_by: string | null;
   created_at: string;
   updated_at: string;
@@ -890,12 +909,18 @@ export interface SurfaceDescriptor {
 
 /** Доменное событие журнала в потоке поверхностей (D3). */
 export interface SurfaceStreamEvent {
-  /** Порядковый номер события в журнале: курсор возобновления. */
+  /** Порядковый номер события в журнале. */
   seq: number;
-  /** Тип доменного события: task.*, workflow.*, question.*, approval.* и другие. */
+  /** Идентификатор транзакции xid8 (v2 D10): часть композитного курсора `<txid>:<seq>`. */
+  txid?: string;
+  /** Композитный курсор `<txid>:<seq>` или скалярный `seq`. */
+  cursor?: string;
+  /** Тип доменного события: task.*, workflow.*, question.*, approval.*, gap и другие. */
   type: string;
   /** Время публикации события. */
   occurred_at: string | null;
+  /** Идентификатор проекта, если событие относится к проекту. */
+  project_id?: string | null;
   /** Payload события: только идентификаторы, статусы, коды и счётчики (D3). */
   payload: Record<string, unknown>;
 }
@@ -1182,6 +1207,7 @@ export interface CooFinding {
   task_id: string | null;
   run_id: string | null;
   metric_key: string | null;
+  dimension?: string | null;
   observed_value: number | null;
   baseline_value: number | null;
   threshold: number | null;
@@ -1226,15 +1252,46 @@ export type ImprovementStatus = 'proposed' | 'accepted' | 'rejected' | 'converte
 /** Решение человека по предложению улучшения. */
 export type ImprovementDecision = 'accepted' | 'rejected';
 
-/** Строка списка предложений: без доказательств и находок. */
+export type ImprovementCategory =
+  'prompt' | 'playbook' | 'model' | 'environment' | 'policy' | 'process';
+
+export type ImpactStatus = 'pending' | 'improved' | 'no_change' | 'regressed' | 'insufficient_data';
+
+export interface HealthAlert {
+  kind: string;
+  severity: CooSeverity;
+  subject_type: string;
+  subject_id: string;
+  task_id: string | null;
+  run_id: string | null;
+  idle_seconds: number;
+  threshold_seconds: number;
+  status: string;
+  last_event_at: string | null;
+}
+
+export interface BoardHealthResponse {
+  project_id: string;
+  checked_at: string;
+  total_alerts: number;
+  stalled_tasks: HealthAlert[];
+  stalled_runs: HealthAlert[];
+  stalled_imp_triage: HealthAlert[];
+  expired_human_waits: HealthAlert[];
+  expired_leases: HealthAlert[];
+}
+
+/** Строка списка предложений: с категорией и статусом эффекта (v2, D12). */
 export interface ImprovementSummary {
   id: string;
   workspace_id: string;
   project_id: string;
   title: string;
   summary: string;
+  category?: ImprovementCategory | null;
   status: ImprovementStatus;
   severity: CooSeverity;
+  impact_status?: ImpactStatus | null;
   findings_count: number;
   task_id: string | null;
   result_task_id: string | null;
@@ -1254,6 +1311,7 @@ export interface ImprovementFinding {
   task_id: string | null;
   run_id: string | null;
   metric_key: string | null;
+  dimension?: string | null;
   observed_value: number | null;
   baseline_value: number | null;
   threshold: number | null;
@@ -1279,6 +1337,7 @@ export interface ImprovementEvidenceMetric {
   count?: number;
   mean?: number | null;
   p50?: number | null;
+  p90?: number | null;
 }
 
 /** Доказательства предложения: окно, позиция проекции, находки и агрегаты (D7). */
@@ -1301,6 +1360,14 @@ export interface ImprovementCard {
   title: string;
   summary: string;
   problem: string;
+  category?: ImprovementCategory | null;
+  proposed_change?: string | null;
+  dedup_key?: string | null;
+  cooldown_until?: string | null;
+  metric_snapshot_before?: Record<string, unknown> | null;
+  metric_snapshot_after?: Record<string, unknown> | null;
+  impact_status?: ImpactStatus | null;
+  impact_checked_at?: string | null;
   status: ImprovementStatus;
   severity: CooSeverity;
   finding_ids: string[];

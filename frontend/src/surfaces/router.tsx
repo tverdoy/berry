@@ -1,18 +1,20 @@
+import { Suspense, lazy } from 'react';
 import { Link, Navigate, useLocation, useParams } from 'react-router-dom';
 
 import { Alert } from '../design/components';
-import { BoardSurface } from './board/BoardSurface';
-import { ProjectToolsPage } from './project-tools/ProjectToolsPage';
 import { matchSurfacePath } from './registry';
 import { SurfaceParamsContext } from './surface-params';
-import { SurfaceEmpty } from './surface-state';
+import { SurfaceEmpty, SurfaceLoading } from './surface-state';
+
+const LazyBoardSurface = lazy(() =>
+  import('./board/BoardSurface').then((m) => ({ default: m.BoardSurface })),
+);
 
 /**
- * Роутер поверхностей проекта (D11, D14).
+ * Роутер поверхностей проекта с ленивой загрузкой чанков (React.lazy + Suspense).
  *
- * Поверхность выбирается по реестру: путь внутри оболочки сравнивается с шаблонами
- * реестра, а неизвестная поверхность открывает доску. Поверхности уровня workspace
- * (очереди) рендерятся здесь же, в правой панели: левая панель ассистента не меняется.
+ * Поверхность выбирается по реестру; неизвестная поверхность показывает предупреждение
+ * и открывает доску; устаревший маршрут `/tools` перенаправляет на `/settings?section=tools`.
  */
 export function SurfaceRouter() {
   const { workspaceId = '', projectId = '' } = useParams<{
@@ -31,10 +33,9 @@ export function SurfaceRouter() {
     return <Navigate to={`${basePath}/board`} replace />;
   }
 
-  // Старый адрес настроек тулзов: экран Phase 3 остаётся доступным по своим маршрутам,
-  // а разделы тулзов, репозитория и MCP живут в общей поверхности настроек.
+  // Редирект устаревшего адреса тулзов в объединённую поверхность настроек.
   if (shellPath === '/tools') {
-    return <ProjectToolsPage />;
+    return <Navigate to={`${basePath}/settings?section=tools`} replace />;
   }
 
   const match = matchSurfacePath(shellPath);
@@ -47,25 +48,22 @@ export function SurfaceRouter() {
     return <UnavailableSurface title={match.definition.title} />;
   }
 
-  // Значения параметров маршрута приходят из реестра: под сплат-маршрутом
-  // `useParams` отдаёт только workspace и проект, поэтому идентификатор задачи,
-  // артефакта или предложения берётся из совпадения с шаблоном реестра.
-  // Значения отдаются и свойством компонента, и контекстом поверхности:
-  // свойство читают поверхности с адресными параметрами, контекст — те,
-  // кому параметр нужен внутри вложенных компонентов.
+  // Сохраняем смонтированность QueuesSurface при переключении вкладок questions ↔ approvals.
+  const componentKey =
+    match.definition.key === 'questions' || match.definition.key === 'approvals'
+      ? 'queues'
+      : shellPath;
+
   return (
     <SurfaceParamsContext.Provider value={match.params}>
-      <Component key={shellPath} params={match.params} />
+      <Suspense fallback={<SurfaceLoading label="поверхности" />}>
+        <Component key={componentKey} params={match.params} />
+      </Suspense>
     </SurfaceParamsContext.Provider>
   );
 }
 
-/**
- * Неизвестная поверхность: сообщение вместо падения, рядом открыта доска.
- *
- * Спека `office-shell` требует для неизвестной поверхности доску, поэтому
- * состояние сообщает о ненайденной поверхности и показывает доску.
- */
+/** Неизвестная поверхность: сообщение вместо падения, рядом открыта доска. */
 function UnknownSurface({ basePath }: { basePath: string }) {
   return (
     <>
@@ -79,7 +77,9 @@ function UnknownSurface({ basePath }: { basePath: string }) {
           </Link>
         </div>
       </div>
-      <BoardSurface />
+      <Suspense fallback={<SurfaceLoading label="доски" />}>
+        <LazyBoardSurface />
+      </Suspense>
     </>
   );
 }

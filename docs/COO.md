@@ -1,98 +1,51 @@
-# COO
+# Engineering Ops (COO) v2
 
-Слой COO (Phase 7): метрики офиса, находки и предложения улучшения. Требования — в
-`openspec/changes/office-coo` (до архивации change), решения — D2, D3 и D4 в его `design.md`.
-Метрики считаются из журнала событий и его проекции `coo_metrics`, а не из таблиц состояния:
-только журнал хранит историю перезапусков, смен версий плана и отменённых задач.
+Слой Engineering Ops / COO (`backend/app/coo/`): точная телеметрия разработки с первого дня на таблице фактов `coo_observations`, детерминированный монитор здоровья доски без LLM и диагностический ретроспективный агент с замкнутым циклом проверки эффекта внедрённых улучшений (IMP).
 
-## Метрики
+Нормативная спецификация: `openspec/changes/berry-v2-architecture/specs/engineering-ops/spec.md` (после архивации — `openspec/specs/engineering-ops/spec.md`), решение `D12`.
 
-| Метрика | Источник | Разрез | Число |
+## Таблица фактов `coo_observations` и проекция
+
+Проекция `coo_metrics` идемпотентно (`ON CONFLICT (event_seq, kind) DO NOTHING`) проецирует события классов `metrics` и `audit` в `coo_observations` (без текстов задач, вопросов и секретов):
+
+| Метрика | Источники событий | Разрезы | Расчёт |
 |---|---|---|---|
-| `cycle_time` | `workflow.attempt_finished.duration_ms` | `node_type` | длительность попытки ноды, секунды |
-| `step_cycle_time` | `task.step_finished.duration_ms` | `role_key` | длительность шага задачи, секунды |
-| `rework_rate` | исходы `workflow.attempt_finished.outcome` | окно, задача | доля попыток с исходом `rework` или `human_reject` |
-| `human_wait` | интервалы `question.asked` → `question.answered` и `approval.requested` → `approval.approved` / `approval.denied` | вид ожидания, задача, проект | время ожидания человека, секунды |
-| `task_cost` | `workflow.run_finished.spent_cost_usd`; без прогона — сумма `agent_usage.cost` | задача | стоимость, доллары США |
-| `failure_reason` | `workflow.attempt_finished.error_code` и `task.step_finished.error_code` | код отказа | число отказов |
+| `cycle_time` | `workflow.node_finished` (`active_duration_ms`) | `node_type`, `node_key`, `model_id` | точные `percentile_cont(0.5/0.9)`, секунды |
+| `step_cycle_time` | `workflow.node_finished`, `task.step_finished` | `role_key`, `node_key` | точные `percentile_cont(0.5/0.9)`, секунды |
+| `rework_rate` | `workflow.node_finished.outcome` (`rework`/`human_reject`) | проект, `role_key`, `node_key` | доля без учёта отмен (`cancelled`) |
+| `human_wait` | `question.{answered,expired}`, `approval.{approved,denied,expired}` | `question`, `task_acceptance`, `plan_change` | точные `p50`/`p90`, включая истёкшие ожидания |
+| `task_cost` | `workflow.run_finished`, `agent.usage_recorded` | задача, `model_id` | полная стоимость в USD без деления по полуночи и без удвоения при рестартах |
+| `failure_reason` | `workflow.node_finished.error_code` (без `cancelled`) | `error_code`, `role_key`, `node_key` | каждый отказ ровно один раз; отмены идут отдельно в `run_cancelled` |
 
-Виды ожидания человека: `question`, `task_acceptance` и `plan_change`. Подтверждение вызова
-тулза (`tool_call`) в метрике не учитывается: это не ожидание решения человека о работе.
+- Снапшот проекции хранит только водяной знак (`watermark_only: true`, `(last_txid, last_seq)`) без сериализации строк в JSONB (исключает OOM).
+- Отставание `lag_events` считается строго по релевантным типам событий целевого `project_id` без шума чужих workspace. При `lag_events > BERRY_COO_MAX_LAG_EVENTS` ответ помечается `consistency: eventual`, а генерация новых IMP блокируется (`projection_lagged`).
 
-Тексты задач, вопросов, ответов, значения payload handoff и содержимое планов в метриках,
-событиях, логах и спанах не появляются: наружу отдаются только числа, коды, виды и
-идентификаторы.
+## Детерминированный монитор здоровья доски без LLM
 
-## Окна и правило закрытых окон
+`GET /projects/{project_id}/coo/health` вычисляет операционные застревания на лету без запуска LLM и без одноразовых записей находок:
+- **Застрявшие задачи** (`stalled_tasks`): активные задачи без реального прогресса дольше `BERRY_COO_STUCK_TASK_SECONDS` (`task.comment_added` и события `coo.*`/`imp.*` не сбрасывают таймер).
+- **Застрявшие прогоны** (`stalled_runs`): только `ExecutionRun.status == 'running'` без прогресса дольше `BERRY_COO_STUCK_RUN_SECONDS`; статус `waiting_human` сознательно исключён.
+- **Просроченный триаж IMP** (`stalled_imp_triage`): предложения в статусе `proposed` старше `BERRY_COO_IMP_TRIAGE_TIMEOUT_SECONDS` без автоматического отклонения.
+- **Просроченные ожидания человека и lease** (`expired_human_waits`, `expired_leases`).
 
-Корзина `coo_metric_buckets` — это сутки UTC по проекту, метрике и разрезу: число наблюдений,
-сумма и гистограмма длительностей с фиксированными границами. Проекция пересобирается с начала
-журнала или от снапшота и даёт тот же результат.
+## Двухуровневая детекция аномалий
 
-Агрегаты публикуются только по закрытым окнам — полностью завершённым суткам. Текущие сутки в
-ответ не входят: корзина, которая ещё дополняется событиями, давала бы плавающие числа, из-за
-которых выводы ошибаются. Окно чтения по умолчанию — `BERRY_COO_BASELINE_DAYS` суток;
-параметр `days` маршрута ограничен 90 сутками.
+1. **Уровень 1 (с 1-го дня, абсолютные пороги):** кластеры ошибок (`BERRY_COO_ABS_FAILURE_MIN_COUNT` + `BERRY_COO_FAILURE_SHARE`), высокий rework (`BERRY_COO_ABS_REWORK_SHARE`), всплеск стоимости выше `BERRY_COO_ABS_TASK_COST_USD` и пола `BERRY_COO_MIN_COST_FLOOR_USD`, превышение SLA ожидания человека (`BERRY_COO_ABS_HUMAN_WAIT_SECONDS`).
+2. **Уровень 2 (7д против 28д):** требует `>= BERRY_COO_MIN_SAMPLES` в **обоих** окнах, применяет множители `BERRY_COO_CYCLE_TIME_FACTOR` (1.5x), `BERRY_COO_HUMAN_WAIT_FACTOR` (2.0x), `BERRY_COO_COST_FACTOR` (3.0x) и долларовый пол.
+3. Частичный уникальный индекс `uq_coo_findings_open WHERE status = 'open'` включает `dimension` (`error_code`/`role_key`/`node_type`), поэтому закрытая находка (`converted`/`dismissed`) не подавляет повторное возникновение аномалии.
 
-## Перцентили
+## Диагностический агент и замкнутый цикл IMP
 
-Перцентили `p50` и `p90` считаются по гистограмме корзины, а не по сырым значениям:
-гистограмма не растёт по числу наблюдений. Границы фиксированы: длительности в секундах, стоимость
-в долларах. `counts[i]` — число наблюдений не выше `bounds[i]`; последний элемент `counts` —
-хвост за пределами границ.
-
-Квантиль линейно интерполируется внутри корзины между её границами. Крайняя левая корзина
-интерполируется от нуля (длительности и стоимость неотрицательны), хвост не экстраполируется за
-последнюю границу. Гистограммы с разными границами не складываются: перцентиль по ним был бы
-несравним.
-
-## Свежесть: `consistency`, `lag_events`, `base_seq`
-
-Проекция метрик может отставать от журнала. Ответ маршрута содержит:
-
-- `consistency` — `current`, если проекция догнала журнал, иначе `eventual`;
-- `lag_events` — сколько событий журнала проекция ещё не применила;
-- `base_seq` — позиция проекции, по которой построены числа ответа.
-
-Устаревшее состояние не выдаётся за актуальное: при `consistency: eventual` выводы COO
-помечаются как предварительные.
-
-## Стоимость задачи
-
-Стоимость задачи читает `app/coo/metrics.py`:
-
-1. если у задачи есть завершённые прогоны, источник — `run`: сумма `spent_cost_usd` всех
-   событий `workflow.run_finished` этой задачи;
-2. иначе источник — `agent_usage`: сумма `agent_usage.cost` по сессиям ролей задачи.
-
-Прогон, который ещё не завершён, стоимости в журнале не имеет, поэтому источником остаётся расход
-сессий. Таблица `agent_usage` — состояние, политика удержания её не трогает.
+- Периодический `coo.analyze` ставит отдельные per-project задачи `coo.analyze_project` без глобальной блокировки.
+- Статус `CooAnalysis` остаётся `running` до фактического завершения хода агента (`succeeded`/`failed`).
+- Роль Engineering Ops получает 5 read-only диагностических тулзов (с редакцией секретов): `coo_query_metrics`, `coo_list_incident_samples`, `coo_list_improvements`, `coo_read_profile_config`, `coo_read_workflow_plan`.
+- `imp_create` проверяет `analysis_id`, отставание проекции (`projection_lagged`) и `cooldown_until` по `dedup_key` (`imp_cooldown_active`).
+- `decide_improvement` и `convert_improvement` работают атомарно под `SELECT ... FOR UPDATE`, отдают точные коды HTTP 409 (`imp_already_decided`, `imp_already_converted`, `imp_not_accepted`), сохраняют `problem` и `proposed_change` в созданной задаче, переводят связанные `CooFinding` в `converted`/`dismissed` и после закрытия задачи (`done`) проверяют эффект (`improved`, `no_change`, `regressed`, `insufficient_data`).
 
 ## API
 
-`GET /projects/{project_id}/coo/metrics` — метрики проекта за окно закрытых суток. Параметры:
-`days` (по умолчанию `BERRY_COO_BASELINE_DAYS`), `metric_key` и `dimension`. Право — `coo.read`,
-оно есть у всех ролей workspace; область personal access token — `coo:read`. Проект чужого
-workspace не раскрывается: ответ 404.
-
-Право проверяется вместе с проектом: закрытый проект (`visibility: restricted`) без явного
-доступа участника не раскрывается, ответ 404. То же правило у маршрута находок и у списка
-предложений улучшения: список без фильтра по проекту ограничен видимыми участнику проектами.
-
-## Пример расчёта
-
-Три наблюдения `cycle_time` по разрезу `agent` за закрытые сутки: 10 с, 20 с и 30 с. Корзины
-гистограммы: 10 с попадает в (5, 15], а 20 с и 30 с — в (15, 30]: значение, равное границе,
-относится к своей корзине.
-
-```json
-{
-  "bounds": [1, 5, 15, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400, 28800, 86400],
-  "counts": [0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  "p50": 18.75,
-  "p90": 27.75
-}
-```
-
-`p50` — 1,5 наблюдения из трёх: 15 + (1,5 − 1) / 2 × (30 − 15) = 18,75 с. `p90` — 2,7
-наблюдения: 15 + (2,7 − 1) / 2 × (30 − 15) = 27,75 с.
+- `GET /projects/{project_id}/coo/metrics` (`coo.read`, `coo:read`) — метрики за скользящее окно (`days`, `metric_key`, `dimension`, `role_key`, `node_key`, `model_id`, `error_code`).
+- `GET /projects/{project_id}/coo/health` (`coo.read`, `coo:read`) — детерминированный монитор здоровья доски.
+- `GET /projects/{project_id}/coo/findings` (`coo.read`, `coo:read`) — находки детекции с `dimension`.
+- `POST /projects/{project_id}/coo/analysis` (`coo.run` — `owner`/`admin`, `coo:write`, CSRF) — ручной запуск анализа.
+- `GET/POST /improvements*` (`imp.read`, `imp.triage` — `owner`/`admin`, `imp:read`/`imp:write`) — список, карточка с `category`/`proposed_change`/`impact_status`, триаж и конвертация.

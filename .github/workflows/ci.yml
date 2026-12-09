@@ -47,9 +47,17 @@ jobs:
         run: uv run ruff format --check .
       - name: mypy
         run: uv run mypy app tests scripts
+      - name: Проверка неразрушающих миграций
+        run: uv run python scripts/upgrade_check.py migrations --baseline 0017_hardening
       - name: ИИ-харнес, архитектурные границы и документация (make check-ai)
         working-directory: ${{ github.workspace }}
         run: make check-ai
+      - name: Prometheus promtool check rules
+        working-directory: ${{ github.workspace }}
+        run: |
+          docker run --rm --entrypoint promtool \
+            -v "${{ github.workspace }}/deploy/prometheus:/etc/prometheus:ro" \
+            prom/prometheus:v2.55.1 check rules /etc/prometheus/alerts.yml
 
   openspec-checks:
     name: "OpenSpec: строгая валидация спецификаций"
@@ -62,7 +70,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: openspec validate --strict
-        run: npx --yes @fission-ai/openspec validate --all --strict
+        run: npx --yes --package=@fission-ai/openspec@2.3.0 openspec validate --all --strict
 
   backend-tests:
     name: "Backend: unit и integration тесты"
@@ -156,6 +164,8 @@ jobs:
         run: pnpm format
       - name: TypeScript
         run: pnpm typecheck
+      - name: Unit-тесты (Vitest)
+        run: pnpm test:unit
       - name: Проверки дизайн-системы и поверхностей
         run: pnpm check
       - name: Сборка
@@ -196,6 +206,9 @@ jobs:
       BERRY_E2E_FAKE_MCP_URL: http://127.0.0.1:8003/mcp
       # Локальный репозиторий e2e-сценария: вне production он разрешён (D6).
       BERRY_GIT_ALLOW_LOCAL_REPOS: "true"
+      # Сценарий COO включён в CI с укороченным порогом застревания задачи (10.6).
+      BERRY_E2E_COO_SCENARIO: "1"
+      BERRY_COO_STUCK_TASK_SECONDS: "1"
       # Песочница e2e: образ из CI и каталог рабочих копий (D18).
       BERRY_SANDBOX_IMAGE: alpine:3.20
       BERRY_SANDBOX_ROOT: /tmp/berry-sandbox
@@ -519,9 +532,8 @@ jobs:
       BERRY_LOG_LEVEL: WARNING
       BERRY_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_test
       BERRY_TEST_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_test
-      # Пороги прогона: разгон 2 минуты и прогон 10 минут (D15).
-      WARMUP_SECONDS: "120"
-      DURATION_SECONDS: "600"
+      # Smoke-режим на PR (60с); полный 12m soak запускается по расписанию в nightly-evals.yml.
+      LOAD_MODE: "smoke"
     steps:
       - uses: actions/checkout@v4
       - name: Установить uv
@@ -542,10 +554,10 @@ jobs:
           echo "::add-mask::$KEY"
           echo "BERRY_MASTER_KEY=$KEY" >> "$GITHUB_ENV"
         working-directory: backend
-      - name: Нагрузочный тест
+      - name: Нагрузочный тест (smoke на PR)
         run: |
           set -o pipefail
-          uv run python scripts/load_test.py --profile both --warmup-seconds "$WARMUP_SECONDS" --duration-seconds "$DURATION_SECONDS" | tee load-test.log
+          uv run python scripts/load_test.py --profile both --mode "$LOAD_MODE" | tee load-test.log
         working-directory: backend
       - name: Сохранить отчёт нагрузки
         if: always()
@@ -703,3 +715,34 @@ jobs:
           name: install-clean-server-report
           path: backend/verify-install.log
 
+
+  sandbox-docker-modes:
+    name: "Sandbox: проверка профилей compose и rootless/remote Docker"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Проверить синтаксис compose (dev и prod rootless/remote)
+        run: |
+          KEY="$(python3 -c 'import os; print(os.urandom(32).hex())')"
+          echo "::add-mask::$KEY"
+          POSTGRES_USER=berry POSTGRES_PASSWORD=berry \
+            BERRY_ENVIRONMENT=development BERRY_DATABASE_URL=postgresql+asyncpg://berry:berry@postgres:5432/berry \
+            docker compose -f deploy/compose.yaml config > /dev/null
+          POSTGRES_USER=berry POSTGRES_PASSWORD=berry \
+            BERRY_ENVIRONMENT=development BERRY_DATABASE_URL=postgresql+asyncpg://berry:berry@postgres:5432/berry \
+            docker compose -f deploy/compose.base.yaml -f deploy/compose.dev.yaml config > /dev/null
+          POSTGRES_USER=berry POSTGRES_PASSWORD=strong-secret \
+            BERRY_ENVIRONMENT=production \
+            BERRY_DATABASE_URL=postgresql+asyncpg://berry_app:strong-secret@postgres:5432/berry \
+            BERRY_MASTER_KEY="$KEY" \
+            BERRY_SANDBOX_IMAGE=alpine:3.20 BERRY_SANDBOX_UID=10001 BERRY_SANDBOX_GID=10001 \
+            docker compose -f deploy/compose.base.yaml -f deploy/compose.prod.yaml --profile rootless config > /dev/null
+          POSTGRES_USER=berry POSTGRES_PASSWORD=strong-secret \
+            BERRY_ENVIRONMENT=production \
+            BERRY_DATABASE_URL=postgresql+asyncpg://berry_app:strong-secret@postgres:5432/berry \
+            BERRY_MASTER_KEY="$KEY" \
+            BERRY_SANDBOX_IMAGE=alpine:3.20 BERRY_SANDBOX_UID=10001 BERRY_SANDBOX_GID=10001 \
+            BERRY_SANDBOX_DOCKER_HOST=tcp://sandbox-host:2376 \
+            BERRY_SANDBOX_CERT_DIR=/etc/berry/certs \
+            docker compose -f deploy/compose.base.yaml -f deploy/compose.prod.yaml --profile remote config > /dev/null

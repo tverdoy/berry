@@ -1,5 +1,6 @@
 import { apiRequest } from '../../api/client';
 import type {
+  BoardHealthResponse,
   CooFindingKind,
   CooFindingStatus,
   CooFindingsResponse,
@@ -42,6 +43,8 @@ export interface CooFindingsQuery {
   status?: CooFindingStatus | '';
   /** Размер выборки. */
   limit?: number;
+  /** Смещение для пагинации. */
+  offset?: number;
 }
 
 /** Метрики проекта за окно закрытых суток с пометкой свежести проекции (D4). */
@@ -65,8 +68,14 @@ export function fetchCooFindings(
       severity: query.severity || undefined,
       status: query.status || undefined,
       limit: query.limit ?? DEFAULT_FINDINGS_LIMIT,
+      offset: query.offset ?? 0,
     },
   }).then((raw) => normalizeCooFindings(raw));
+}
+
+/** Детерминированный снимок здоровья доски проекта без LLM (v2). */
+export function fetchCooHealth(projectId: string): Promise<BoardHealthResponse> {
+  return apiRequest<BoardHealthResponse>(`/projects/${projectId}/coo/health`);
 }
 
 /** Итог ручного запуска анализа COO (D11, D15). */

@@ -1,15 +1,9 @@
-"""Запись находок COO: доказательства из чисел, публикация события в той же транзакции (D6, D16).
+"""Запись находок COO: частичная уникальность открытых находок и измерение в ключе (v2, D12).
 
-Находка — состояние, а не журнал: она хранит вид, серьёзность, объект, метрику, наблюдаемое
-и базовое значение, сработавший порог и доказательства. Доказательства состоят только из
-идентификаторов, чисел, порогов, окна, `base_seq` и `consistency` — прикладной уровень
-проверяет форму доказательств и отклоняет запись с текстовыми полями.
-
-Событие `coo.finding_detected` публикуется в той же транзакции, что и запись находки:
-коммит и откат охватывают и состояние, и журнал (D16).
-
-Тексты задач, вопросов, ответов, значения payload handoff и содержимое планов в находку не
-попадают: доказательства собираются из идентификаторов и чисел.
+Находка хранит вид, серьёзность, объект, метрику, измерение (`dimension`), наблюдаемое и
+базовое значение, порог и доказательства из чисел и идентификаторов. Уникальность ограничена
+статусом `open` (`uq_coo_findings_open WHERE status = 'open'`), поэтому после перевода прежней
+находки в `converted` или `dismissed` повторное возникновение аномалии создаёт новую находку.
 """
 
 from __future__ import annotations
@@ -36,9 +30,6 @@ from app.core.context import Actor
 from app.core.errors import ValidationError
 from app.events.publisher import publish
 
-# Допустимые ключи доказательств: идентификаторы, числа, пороги, окно, позиция проекции и
-# признак согласованности. Текстовые поля (название задачи, текст вопроса, ответ) в
-# доказательствах не допускаются (D7, D16).
 ALLOWED_EVIDENCE_KEYS = frozenset(
     {
         "attempt_id",
@@ -71,8 +62,6 @@ ALLOWED_EVIDENCE_KEYS = frozenset(
     }
 )
 
-# Ключи доказательств со значением-кодом: идентификатор, код отказа, вид метрики, статус.
-# Текст сюда не попадает: код не содержит пробелов и служебных слов текста.
 ALLOWED_CODE_KEYS = frozenset(
     {
         "consistency",
@@ -86,7 +75,6 @@ ALLOWED_CODE_KEYS = frozenset(
     }
 )
 
-# Ключи доказательств со значением-моментом времени.
 ALLOWED_TIME_KEYS = frozenset(
     {"expires_at", "last_event_at", "lease_expires_at", "window_end", "window_start"}
 )
@@ -94,18 +82,14 @@ ALLOWED_TIME_KEYS = frozenset(
 
 @dataclass(frozen=True, slots=True)
 class RecordedFinding:
-    """Результат записи находки: сама находка и признак, что она создана (D3)."""
+    """Результат записи находки: сама находка и признак, что она создана."""
 
     finding: CooFinding
     created: bool
 
 
 def validate_evidence(evidence: Mapping[str, Any]) -> dict[str, Any]:
-    """Проверяет доказательства находки: только разрешённые ключи и ожидаемые типы.
-
-    Строка допустима только под ключом-кодом или ключом-моментом времени, поэтому текст
-    задачи, вопроса или ответа в доказательства попасть не может (D7).
-    """
+    """Проверяет доказательства находки: только разрешённые ключи и безопасные типы."""
 
     validated: dict[str, Any] = {}
     for key, value in evidence.items():
@@ -137,14 +121,10 @@ async def record_finding(
     max_lag_events: int | None = None,
     actor: Actor | None = None,
 ) -> RecordedFinding:
-    """Записывает находку и публикует `coo.finding_detected` в той же транзакции (D6, D16).
+    """Записывает находку и публикует `coo.finding_detected` в той же транзакции.
 
-    Повторное срабатывание того же правила на том же объекте вторую находку не создаёт:
-    уникальный индекс по проекту, виду, объекту и метрике отклоняет дубль, и запись
-    возвращает уже сохранённую находку без публикации события.
-
-    При отставании проекции метрик больше `BERRY_COO_MAX_LAG_EVENTS` находка сохраняется с
-    признаком `tentative` и причиной `projection_lagged` (D4).
+    Дубликаты отсекаются только среди открытых находок (`status = 'open'`) с учётом
+    измерения (`dimension`). После закрытия находки новая аномалия создаёт новую запись.
     """
 
     payload_evidence = validate_evidence(evidence or detection.evidence)
@@ -171,6 +151,7 @@ async def record_finding(
         task_id=detection.task_id,
         run_id=detection.run_id,
         metric_key=detection.metric_key,
+        dimension=detection.dimension,
         observed_value=detection.observed_value,
         baseline_value=detection.baseline_value,
         threshold=detection.threshold,
@@ -178,18 +159,18 @@ async def record_finding(
         tentative=tentative,
     )
     try:
-        # Savepoint: отказ уникального индекса не отменяет транзакцию вызывающего.
         async with session.begin_nested():
             session.add(finding)
             await session.flush()
     except IntegrityError:
-        existing = await _find_existing(
+        existing = await _find_existing_open(
             session,
             project_id=project_id,
             kind=detection.kind,
             subject_type=detection.subject_type,
             subject_id=detection.subject_id,
             metric_key=detection.metric_key,
+            dimension=detection.dimension,
         )
         if existing is None:
             raise
@@ -222,7 +203,7 @@ async def record_finding(
     return RecordedFinding(finding=finding, created=True)
 
 
-async def _find_existing(
+async def _find_existing_open(
     session: AsyncSession,
     *,
     project_id: uuid.UUID,
@@ -230,20 +211,26 @@ async def _find_existing(
     subject_type: str,
     subject_id: str,
     metric_key: str | None,
+    dimension: str | None,
 ) -> CooFinding | None:
-    """Находит уже сохранённую находку по правилу и объекту."""
+    """Находит уже открытую находку по правилу, объекту, метрике и измерению."""
 
     metric_clause = (
         CooFinding.metric_key.is_(None)
         if metric_key is None
         else CooFinding.metric_key == metric_key
     )
+    dim_clause = (
+        CooFinding.dimension.is_(None) if dimension is None else CooFinding.dimension == dimension
+    )
     stmt = select(CooFinding).where(
         CooFinding.project_id == project_id,
         CooFinding.kind == kind,
         CooFinding.subject_type == subject_type,
         CooFinding.subject_id == subject_id,
+        CooFinding.status == FINDING_OPEN,
         metric_clause,
+        dim_clause,
     )
     return (await session.execute(stmt)).scalars().first()
 
@@ -259,7 +246,7 @@ async def list_findings(
     limit: int = 200,
     offset: int = 0,
 ) -> list[CooFinding]:
-    """Находки проекта с фильтрами по виду, серьёзности и статусу (D15)."""
+    """Находки проекта с фильтрами по виду, серьёзности и статусу."""
 
     stmt = select(CooFinding).where(
         CooFinding.workspace_id == workspace_id,

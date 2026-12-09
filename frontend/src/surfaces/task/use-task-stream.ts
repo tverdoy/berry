@@ -6,9 +6,6 @@ import type { StreamClient, StreamStatus } from '../../assistant/stream-client';
 
 /**
  * События потока, после которых карточка задачи перечитывается.
- *
- * Вопросы и подтверждения меняют состояние задачи, а завершение хода — статус
- * шага: во всех случаях карточка обновляется без перезагрузки страницы (D14).
  */
 const REFRESH_EVENTS: readonly AgentStreamEventType[] = [
   'question_asked',
@@ -20,10 +17,13 @@ const REFRESH_EVENTS: readonly AgentStreamEventType[] = [
   'turn_cancelled',
 ];
 
+/** Ограничение буфера живого консольного вывода активного узла. */
+const MAX_LIVE_CHARS = 16_000;
+
 export interface TaskStreamOptions {
   workspaceId: string;
   projectId: string;
-  /** Сессия активного шага: в ней приходят вопросы и подтверждения. */
+  /** Сессия активного шага: в ней приходят вопросы, подтверждения и живой вывод. */
   sessionId: string | null;
   /** Перечитывание карточки задачи. */
   onRefresh: () => void;
@@ -32,12 +32,15 @@ export interface TaskStreamOptions {
 export interface TaskStream {
   status: StreamStatus;
   error: string | null;
+  /** Поток рассуждений (`thinking` / `reasoning_delta`) активного узла. */
+  liveThinking: string;
+  /** Поток вывода тулзов (`tool_output_chunk` / `shell_exec`) активного узла. */
+  liveShellOutput: string;
 }
 
 /**
- * Подписка на поток сессии активного шага (D14).
- *
- * Используется общий клиент потока переписки: второй клиент не нужен.
+ * Подписка на поток сессии активного шага: живой `thinking`, `tool_output_chunk`
+ * и обновление карточки при событиях ожиданий и завершения хода (D14, 9.6).
  */
 export function useTaskStream({
   workspaceId,
@@ -47,6 +50,8 @@ export function useTaskStream({
 }: TaskStreamOptions): TaskStream {
   const [status, setStatus] = useState<StreamStatus>('idle');
   const [error, setError] = useState<string | null>(null);
+  const [liveThinking, setLiveThinking] = useState('');
+  const [liveShellOutput, setLiveShellOutput] = useState('');
 
   const refreshRef = useRef(onRefresh);
   useEffect(() => {
@@ -56,22 +61,42 @@ export function useTaskStream({
   const clientRef = useRef<StreamClient | null>(null);
 
   useEffect(() => {
+    setLiveThinking('');
+    setLiveShellOutput('');
     if (!workspaceId || !projectId || !sessionId) {
       setStatus('idle');
       setError(null);
-      return;
+      return undefined;
     }
 
     const client = createStreamClient({
       path: `/workspaces/${workspaceId}/projects/${projectId}/agent-sessions/${sessionId}/stream`,
       onFrame: (frame) => {
+        if (frame.type === 'thinking') {
+          const text = typeof frame.data['text'] === 'string' ? frame.data['text'] : '';
+          if (text) {
+            setLiveThinking((prev) => tailTrim(prev + text));
+          }
+        } else if (frame.type === 'tool_output_chunk') {
+          const chunk =
+            typeof frame.data['chunk'] === 'string'
+              ? frame.data['chunk']
+              : typeof frame.data['text'] === 'string'
+                ? frame.data['text']
+                : '';
+          if (chunk) {
+            setLiveShellOutput((prev) => tailTrim(prev + chunk));
+          }
+        } else if (frame.type === 'turn_started') {
+          setLiveThinking('');
+          setLiveShellOutput('');
+        }
         if (REFRESH_EVENTS.includes(frame.type)) {
           refreshRef.current();
         }
       },
       onStatus: setStatus,
       onCursorExpired: () => {
-        // Истёкший курсор: карточка перечитывается, поток начинается заново.
         refreshRef.current();
         clientRef.current?.start(0);
       },
@@ -86,5 +111,12 @@ export function useTaskStream({
     };
   }, [workspaceId, projectId, sessionId]);
 
-  return { status, error };
+  return { status, error, liveThinking, liveShellOutput };
+}
+
+function tailTrim(value: string): string {
+  if (value.length <= MAX_LIVE_CHARS) {
+    return value;
+  }
+  return value.slice(value.length - MAX_LIVE_CHARS);
 }

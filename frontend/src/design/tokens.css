@@ -94,6 +94,10 @@
   --color-danger-hover: var(--ink-900);
   --color-danger-soft: var(--danger-100);
   --color-on-danger: var(--paper-0);
+  --color-diff-add: var(--ok-700);
+  --color-diff-add-bg: var(--ok-100);
+  --color-diff-remove: var(--danger-700);
+  --color-diff-remove-bg: var(--danger-100);
 
   /* Чернила узоров и дизера. */
   --color-pattern-dot: var(--paper-300);
@@ -308,6 +312,10 @@
   --color-danger-hover: var(--chalk-100);
   --color-danger-soft: var(--danger-dark-900);
   --color-on-danger: var(--coal-950);
+  --color-diff-add: var(--ok-dark-400);
+  --color-diff-add-bg: var(--ok-dark-900);
+  --color-diff-remove: var(--danger-dark-400);
+  --color-diff-remove-bg: var(--danger-dark-900);
   --color-pattern-dot: var(--coal-700);
   --color-pattern-pixel: var(--chalk-100);
   --color-pattern-grid: var(--coal-800);
@@ -346,6 +354,10 @@
     --color-danger-hover: var(--chalk-100);
     --color-danger-soft: var(--danger-dark-900);
     --color-on-danger: var(--coal-950);
+    --color-diff-add: var(--ok-dark-400);
+    --color-diff-add-bg: var(--ok-dark-900);
+    --color-diff-remove: var(--danger-dark-400);
+    --color-diff-remove-bg: var(--danger-dark-900);
     --color-pattern-dot: var(--coal-700);
     --color-pattern-pixel: var(--chalk-100);
     --color-pattern-grid: var(--coal-800);

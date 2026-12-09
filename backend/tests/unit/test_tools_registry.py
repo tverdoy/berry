@@ -270,7 +270,14 @@ async def test_assistant_role_set_has_no_sandbox_tools() -> None:
     names = _names(registry)
     assert {"task_create", "task_comment", "handoff", "artifact_list", "open_surface"} <= names
     assert {"read_file", "grep_search", "glob_files", "git_status", "git_diff", "git_log"} <= names
-    assert not names & {"edit_file", "write_file", "fs_write", "shell_exec", "git_commit", "subagent_spawn"}
+    assert not names & {
+        "edit_file",
+        "write_file",
+        "fs_write",
+        "shell_exec",
+        "git_commit",
+        "subagent_spawn",
+    }
 
 
 async def test_tool_outside_role_set_is_unknown_to_registry() -> None:

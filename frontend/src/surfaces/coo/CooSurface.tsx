@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 
 import { errorMessage } from '../../api/client';
 import type {
+  BoardHealthResponse,
   CooFinding,
   CooFindingKind,
   CooFindingStatus,
@@ -43,7 +44,13 @@ import {
 import type { GlyphName } from '../../design/glyphs';
 import { SurfaceEmpty, SurfaceError, SurfaceForbidden, SurfaceLoading } from '../surface-state';
 import { useSurfaceStream } from '../use-surface-stream';
-import { DEFAULT_WINDOW_DAYS, fetchCooFindings, fetchCooMetrics, runCooAnalysis } from './api';
+import {
+  DEFAULT_WINDOW_DAYS,
+  fetchCooFindings,
+  fetchCooHealth,
+  fetchCooMetrics,
+  runCooAnalysis,
+} from './api';
 import type { CooMetricBlock, CooMetricRow } from './coo-model';
 import { buildMetricBlocks } from './coo-model';
 import './coo.css';
@@ -76,8 +83,13 @@ const WINDOW_OPTIONS = WINDOW_DAYS.map((days) => ({
   label: `${days} суток`,
 }));
 
+/** Проверка UUID для ссылок на задачи в разрезе `task_cost`. */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** Число строк в блоке метрики: длинные разрезы показываются головой списка. */
 const MAX_ROWS = 10;
+/** Размер страницы списка находок для пагинации. */
+const FINDINGS_PAGE_SIZE = 20;
 
 /** Сводная KPI-карточка верхней ленты дашборда. */
 interface KpiSummary {
@@ -104,6 +116,7 @@ export function CooSurface() {
   const [kind, setKind] = useState<CooFindingKind | ''>('');
   const [severity, setSeverity] = useState<CooSeverity | ''>('');
   const [status, setStatus] = useState<CooFindingStatus | ''>('');
+  const [findingsOffset, setFindingsOffset] = useState(0);
   const [runningAnalysis, setRunningAnalysis] = useState(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
 
@@ -112,18 +125,29 @@ export function CooSurface() {
       canRead ? fetchCooMetrics(projectId, { days }) : Promise.resolve(emptyMetrics(projectId)),
     [projectId, days, canRead],
   );
+  const health = useResource<BoardHealthResponse | null>(
+    () => (canRead && projectId ? fetchCooHealth(projectId) : Promise.resolve(null)),
+    [projectId, canRead],
+  );
   const findings = useResource(
     () =>
       canRead
-        ? fetchCooFindings(projectId, { kind, severity, status })
+        ? fetchCooFindings(projectId, {
+            kind,
+            severity,
+            status,
+            limit: FINDINGS_PAGE_SIZE,
+            offset: findingsOffset,
+          })
         : Promise.resolve({ project_id: projectId, findings: [] }),
-    [projectId, kind, severity, status, canRead],
+    [projectId, kind, severity, status, findingsOffset, canRead],
   );
 
   const reloadAll = useCallback(() => {
     void metrics.reload();
+    void health.reload();
     void findings.reload();
-  }, [metrics, findings]);
+  }, [metrics, health, findings]);
 
   const handleEvent = useCallback(
     (event: SurfaceStreamEvent) => {
@@ -202,7 +226,7 @@ export function CooSurface() {
             {windowRange ? (
               <span className="bd-mono">{windowRange}</span>
             ) : (
-              <span>закрытые сутки (текущие в ответ не входят)</span>
+              <span>скользящее окно (включая текущие сутки)</span>
             )}
             {metrics.data?.base_seq ? (
               <span className="bd-mono">seq #{metrics.data.base_seq}</span>
@@ -297,7 +321,7 @@ export function CooSurface() {
             </select>
           </div>
           <span className="coo-window-bar__hint">
-            Закрытые сутки: текущие сутки в агрегацию не входят.
+            Скользящее окно ({days} суток, включая текущие события в реальном времени).
           </span>
         </div>
       ) : null}
@@ -309,6 +333,32 @@ export function CooSurface() {
             по позиции {metrics.data?.base_seq ?? 0}. Выводы нужно перепроверить.
           </span>
         </Alert>
+      ) : null}
+
+      {canRead && health.data ? (
+        <section className="bd-section" aria-label="Здоровье доски" data-testid="coo-health">
+          <SectionHeading title="Здоровье доски (детерминированный монитор)" />
+          <div className="coo-kpi-grid">
+            <div className="bd-metric coo-kpi">
+              <div className="bd-metric__label">Зависшие задачи</div>
+              <div className="bd-metric__value bd-num" data-testid="coo-health-tasks">
+                {health.data.stalled_tasks.length}
+              </div>
+            </div>
+            <div className="bd-metric coo-kpi">
+              <div className="bd-metric__label">Зависшие прогоны</div>
+              <div className="bd-metric__value bd-num" data-testid="coo-health-runs">
+                {health.data.stalled_runs.length}
+              </div>
+            </div>
+            <div className="bd-metric coo-kpi">
+              <div className="bd-metric__label">Просроченный триаж IMP</div>
+              <div className="bd-metric__value bd-num" data-testid="coo-health-imps">
+                {health.data.stalled_imp_triage.length}
+              </div>
+            </div>
+          </div>
+        </section>
       ) : null}
 
       {canRead && kpis.length > 0 ? (
@@ -336,7 +386,7 @@ export function CooSurface() {
 
         {blocks.length === 0 && !metrics.loading ? (
           <SurfaceEmpty glyph="chart" title="Метрик пока нет">
-            Числа появятся, как только проекция соберёт закрытые сутки работы проекта.
+            Числа появятся, как только проекция соберёт первые наблюдения по работе проекта.
           </SurfaceEmpty>
         ) : null}
 
@@ -371,7 +421,10 @@ export function CooSurface() {
             id="coo-finding-kind"
             label="Вид"
             value={kind}
-            onChange={(value) => setKind(value as CooFindingKind | '')}
+            onChange={(value) => {
+              setKind(value as CooFindingKind | '');
+              setFindingsOffset(0);
+            }}
             options={FINDING_KIND_OPTIONS}
             placeholder="Все виды"
           />
@@ -379,7 +432,10 @@ export function CooSurface() {
             id="coo-finding-severity"
             label="Серьёзность"
             value={severity}
-            onChange={(value) => setSeverity(value as CooSeverity | '')}
+            onChange={(value) => {
+              setSeverity(value as CooSeverity | '');
+              setFindingsOffset(0);
+            }}
             options={SEVERITY_OPTIONS}
             placeholder="Все уровни"
           />
@@ -387,7 +443,10 @@ export function CooSurface() {
             id="coo-finding-status"
             label="Статус"
             value={status}
-            onChange={(value) => setStatus(value as CooFindingStatus | '')}
+            onChange={(value) => {
+              setStatus(value as CooFindingStatus | '');
+              setFindingsOffset(0);
+            }}
             options={FINDING_STATUS_OPTIONS}
             placeholder="Все статусы"
           />
@@ -402,17 +461,39 @@ export function CooSurface() {
         ) : null}
 
         {items.length > 0 ? (
-          <ul className="coo-finding-list">
-            {items.map((finding) => (
-              <FindingRow
-                key={finding.id}
-                finding={finding}
-                workspaceId={workspaceId}
-                projectId={projectId}
-                improvementsPath={improvementsPath}
-              />
-            ))}
-          </ul>
+          <>
+            <ul className="coo-finding-list">
+              {items.map((finding) => (
+                <FindingRow
+                  key={finding.id}
+                  finding={finding}
+                  workspaceId={workspaceId}
+                  projectId={projectId}
+                  improvementsPath={improvementsPath}
+                />
+              ))}
+            </ul>
+            <div className="bd-row" data-testid="coo-findings-pagination">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={findingsOffset === 0}
+                onClick={() =>
+                  setFindingsOffset((current) => Math.max(0, current - FINDINGS_PAGE_SIZE))
+                }
+              >
+                Предыдущая
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={items.length < FINDINGS_PAGE_SIZE}
+                onClick={() => setFindingsOffset((current) => current + FINDINGS_PAGE_SIZE)}
+              >
+                Следующая
+              </Button>
+            </div>
+          </>
         ) : null}
       </section>
     </div>
@@ -473,7 +554,7 @@ function MetricBlockCard({
             >
               <div className="coo-bar-row__top">
                 <span className="coo-bar-row__name" title={row.dimension || undefined}>
-                  {block.key === 'task_cost' ? (
+                  {block.key === 'task_cost' && UUID_RE.test(row.dimension) ? (
                     <Link
                       className="coo-bar-row__link bd-mono"
                       to={`/workspaces/${workspaceId}/projects/${projectId}/tasks/${row.dimension}`}
@@ -481,7 +562,7 @@ function MetricBlockCard({
                       {row.dimension}
                     </Link>
                   ) : (
-                    row.dimension || 'окно целиком'
+                    row.dimension || 'Итого по проекту'
                   )}
                 </span>
                 <span className="coo-bar-row__val bd-mono bd-num" data-testid="coo-metric-value">
@@ -550,9 +631,9 @@ function FindingRow({
   const taskUrl = finding.task_id
     ? `/workspaces/${workspaceId}/projects/${projectId}/tasks/${finding.task_id}`
     : null;
-  const observed = formatFindingMetric(finding.observed_value, finding.metric_key);
-  const threshold = formatFindingMetric(finding.threshold, finding.metric_key);
-  const baseline = formatFindingMetric(finding.baseline_value, finding.metric_key);
+  const observed = formatFindingMetric(finding.observed_value, finding.metric_key, finding.kind);
+  const threshold = formatFindingMetric(finding.threshold, finding.metric_key, finding.kind);
+  const baseline = formatFindingMetric(finding.baseline_value, finding.metric_key, finding.kind);
 
   return (
     <li className={`coo-finding coo-finding--${finding.severity}`} data-testid="coo-finding-row">
@@ -793,16 +874,20 @@ function formatMetricValue(block: CooMetricBlock, row: CooMetricRow): string {
   }
 }
 
-/** Форматирует числовое доказательство находки с учётом её метрики. */
-function formatFindingMetric(value: number | null, metricKey: string | null): string | null {
+/** Форматирует числовое доказательство находки с учётом её метрики и вида. */
+function formatFindingMetric(
+  value: number | null,
+  metricKey: string | null,
+  kind?: string,
+): string | null {
   if (value === null) {
     return null;
   }
-  if (metricKey === 'rework_rate') {
+  if (metricKey === 'rework_rate' || kind === 'rework_spike') {
     return `${(value * 100).toFixed(1).replace('.', ',')} %`;
   }
-  if (metricKey === 'task_cost') {
-    return formatCost(value, 'USD') ?? String(value);
+  if (metricKey === 'task_cost' || kind === 'cost_spike') {
+    return formatCost(value, 'USD') ?? `$${value.toFixed(2)}`;
   }
   if (metricKey === 'cycle_time' || metricKey === 'step_cycle_time' || metricKey === 'human_wait') {
     return formatSeconds(value);

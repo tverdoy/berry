@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent.models import (
     TURN_QUEUED,
     TURN_RUNNING,
+    TURN_SUCCEEDED,
     TURN_WAITING_HUMAN,
     AgentSession,
     AgentTurn,
@@ -21,7 +22,14 @@ from app.agent.stream import CLEANUP_STREAM_JOB, purge_expired
 from app.agent.turns import FINAL_STATUSES as TURN_FINAL_STATUSES
 from app.agent.turns import RESUME_TURN_JOB, RUN_TURN_JOB
 from app.bootstrap import turn_wiring
-from app.coo.analysis import ANALYSIS_JOB, analyze_projects
+from app.coo.analysis import (
+    ANALYSIS_JOB,
+    ANALYSIS_PROJECT_JOB,
+    enqueue_project_analyses,
+    finalize_analysis_by_turn,
+    run_analysis,
+)
+from app.coo.contracts import TRIGGER_PERIODIC
 from app.coo.projection import coo_metrics_projection
 from app.core.config import get_settings
 from app.core.db import get_session_factory
@@ -36,7 +44,7 @@ from app.events.projections import (
 )
 from app.events.retention import apply_retention
 from app.identity.rate_limit import cleanup_attempts
-from app.observability.metrics import record_migrations_pending
+from app.observability.metrics import record_migrations_pending, refresh_ops_metrics_from_db
 from app.office.approvals import cancel_pending_approvals
 from app.office.models import Approval
 from app.office.questions import cancel_pending_questions
@@ -190,6 +198,16 @@ async def run_turn_handler(session: AsyncSession, job: Job) -> None:
                     await finish_attempt_by_turn(sync_session, run=run, attempt=execution)
                     await enqueue_tick(sync_session, run=run, task_id=run.task_id)
                     await sync_session.commit()
+            # Асинхронное обновление статуса `CooAnalysis` по завершению хода ретроспективы (D12).
+            turn_row = await sync_session.get(AgentTurn, turn_id)
+            finalized = await finalize_analysis_by_turn(
+                sync_session,
+                turn_id=turn_id,
+                succeeded=(result == TURN_SUCCEEDED),
+                error_code=turn_row.error_code if turn_row is not None else None,
+            )
+            if finalized is not None:
+                await sync_session.commit()
 
 
 async def cleanup_stream_handler(session: AsyncSession, _: Job) -> None:
@@ -367,6 +385,12 @@ async def _dead_letter_turn_hook(session: AsyncSession, job: Job) -> None:
             session, workspace_id=agent_session.workspace_id, turn_id=turn.id, now=now
         )
         await cancel_pending_questions(session, turn_id=turn.id)
+    await finalize_analysis_by_turn(
+        session,
+        turn_id=turn.id,
+        succeeded=False,
+        error_code="dead_letter",
+    )
 
 
 async def _dead_letter_workflow_node_hook(session: AsyncSession, job: Job) -> None:
@@ -435,6 +459,7 @@ async def migration_check_handler(session: AsyncSession, _: Job) -> None:
         log.exception("worker.migration_check_failed")
         return
     record_migrations_pending(pending)
+    await refresh_ops_metrics_from_db(session)
 
 
 async def cancel_lost_turn_calls(session: AsyncSession, *, now: datetime) -> int:
@@ -496,19 +521,33 @@ async def _lost_turn_ids(session: AsyncSession, *, now: datetime) -> list[uuid.U
 
 
 async def coo_analyze_handler(session: AsyncSession, _: Job) -> None:
-    """Периодический анализ COO по проектам с работой в окне (D11).
+    """Периодический планировщик анализа: ставит отдельные задачи `coo.analyze_project` (D12)."""
 
-    Задача периодическая (раз в `BERRY_COO_ANALYSIS_INTERVAL_SECONDS`): COO работает сам,
-    без запроса человека. Транзакцию коммитит обработчик: состояние анализов, находки и
-    события журнала публикуются вместе.
-    """
+    queued = await enqueue_project_analyses(session)
+    await session.commit()
+    log.info("coo.analyze_dispatch_job", projects_queued=queued)
 
-    outcomes = await analyze_projects(session)
+
+async def coo_analyze_project_handler(session: AsyncSession, job: Job) -> None:
+    """Анализ одного проекта в отдельной изолированной фоновой задаче (v2, D12)."""
+
+    workspace_id = uuid.UUID(str(job.payload["workspace_id"]))
+    project_id = uuid.UUID(str(job.payload["project_id"]))
+    trigger = str(job.payload.get("trigger") or TRIGGER_PERIODIC)
+    outcome = await run_analysis(
+        session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        trigger=trigger,
+    )
     await session.commit()
     log.info(
-        "coo.analyze_job",
-        analyses=len(outcomes),
-        findings=sum(len(outcome.findings) for outcome in outcomes),
+        "coo.analyze_project_job",
+        project_id=str(project_id),
+        analysis_id=str(outcome.analysis.id),
+        status=outcome.analysis.status,
+        findings=len(outcome.findings),
+        blocked_by_lag=outcome.blocked_by_lag,
     )
 
 
@@ -535,6 +574,7 @@ register_handler(LEGACY_WORKFLOW_ADVANCE_JOB, execution_tick_handler)
 register_handler(EXECUTION_CANCEL_JOB, execution_cancel_handler)
 register_handler(LEGACY_WORKFLOW_CANCEL_JOB, execution_cancel_handler)
 register_handler(ANALYSIS_JOB, coo_analyze_handler)
+register_handler(ANALYSIS_PROJECT_JOB, coo_analyze_project_handler)
 register_dead_letter_hook(RUN_TURN_JOB, _dead_letter_turn_hook)
 register_dead_letter_hook(RESUME_TURN_JOB, _dead_letter_turn_hook)
 register_dead_letter_hook(EXECUTION_RUN_NODE_JOB, _dead_letter_workflow_node_hook)

@@ -1,72 +1,84 @@
-"""Проекция метрик COO: суточные корзины из журнала событий (D2, D3).
+"""Проекция телеметрии Engineering Ops (`coo_observations`) из журнала событий (v2, D12).
 
-Источник метрик — журнал: завершённые попытки нод, прогоны, шаги задач и ожидание человека.
-Таблицы состояния читаются только там, где в журнале нет факта: проект события без
-`project_id` определяется по задаче, а стоимость задачи без прогона считает читатель метрик.
+Источник фактов — события классов `metrics` и `audit`:
+- `workflow.node_finished` (каноническое v2) и `workflow.attempt_finished` (совместимость);
+- `workflow.run_finished` и `workflow.run_cancelled` (отмены учитываются отдельно от ошибок);
+- `question.answered`, `question.expired`, `approval.approved`, `approval.denied`,
+  `approval.expired` (включая истёкшие ожидания человека);
+- `agent.usage_recorded` (стоимость и токены по модели без деления по полуночи).
 
-Приватные тексты задач, вопросов, ответов, значения payload handoff и содержимое планов не
-читаются: из payload берутся только идентификаторы, виды, исходы, коды отказа, длительности
-и суммы.
+Проекция идемпотентна (`ON CONFLICT (event_seq, kind) DO NOTHING`), не хранит текстов задач
+и секретов, а снапшот содержит только водяной знак `(txid, seq)` без OOM-сериализации строк.
 """
 
 from __future__ import annotations
 
 import uuid
 from bisect import bisect_left
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, tuple_
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent.models import AgentSession
 from app.coo.contracts import (
-    METRIC_CYCLE_TIME,
-    METRIC_FAILURE_REASON,
-    METRIC_HUMAN_WAIT,
-    METRIC_REWORK_RATE,
-    METRIC_STEP_CYCLE_TIME,
-    METRIC_TASK_COST,
+    OBS_KIND_HUMAN_WAIT,
+    OBS_KIND_NODE,
+    OBS_KIND_RUN,
+    OBS_KIND_RUN_CANCELLED,
+    OBS_KIND_USAGE,
     WAIT_KIND_PLAN_CHANGE,
     WAIT_KIND_QUESTION,
     WAIT_KIND_TASK_ACCEPTANCE,
 )
-from app.coo.models import CooMetricBucket
+from app.coo.models import CooMetricBucket, CooObservation
 from app.core.logging import get_logger
 from app.events.models import Event
-from app.events.projections import Projection
+from app.events.projections import Freshness, Projection, get_checkpoint_cursor
+from app.events.reader import get_head_cursor
 from app.office.models import Task
 
 log = get_logger(__name__)
 
-# Типы событий-источников. Имена совпадают с реестром журнала; совпадение проверяет
-# tests/unit/test_coo_projection.py, чтобы переименование типа не прошло незаметно.
+# Типы событий-источников (классы `metrics` и `audit`).
+EVENT_WORKFLOW_NODE_FINISHED = "workflow.node_finished"
 EVENT_WORKFLOW_ATTEMPT_FINISHED = "workflow.attempt_finished"
 EVENT_WORKFLOW_RUN_FINISHED = "workflow.run_finished"
+EVENT_WORKFLOW_RUN_CANCELLED = "workflow.run_cancelled"
 EVENT_TASK_STEP_FINISHED = "task.step_finished"
 EVENT_QUESTION_ASKED = "question.asked"
 EVENT_QUESTION_ANSWERED = "question.answered"
+EVENT_QUESTION_EXPIRED = "question.expired"
 EVENT_APPROVAL_REQUESTED = "approval.requested"
 EVENT_APPROVAL_APPROVED = "approval.approved"
 EVENT_APPROVAL_DENIED = "approval.denied"
+EVENT_APPROVAL_EXPIRED = "approval.expired"
+EVENT_AGENT_USAGE_RECORDED = "agent.usage_recorded"
 
 SOURCE_EVENT_TYPES = frozenset(
     {
+        EVENT_WORKFLOW_NODE_FINISHED,
         EVENT_WORKFLOW_ATTEMPT_FINISHED,
         EVENT_WORKFLOW_RUN_FINISHED,
+        EVENT_WORKFLOW_RUN_CANCELLED,
         EVENT_TASK_STEP_FINISHED,
         EVENT_QUESTION_ANSWERED,
+        EVENT_QUESTION_EXPIRED,
         EVENT_APPROVAL_APPROVED,
         EVENT_APPROVAL_DENIED,
+        EVENT_APPROVAL_EXPIRED,
+        EVENT_AGENT_USAGE_RECORDED,
     }
 )
 
-# Исходы попытки, которые считаются возвратом на доработку (D2).
+# Исходы узла, считающиеся возвратом на доработку (rework).
 REWORK_OUTCOMES = frozenset({"rework", "human_reject"})
-# Ожидание подтверждения вызова тулза в метрике человека не учитывается (A8).
+# Ожидание подтверждения вызова тулза в метрике ожидания человека не учитывается (A8).
 WAIT_KINDS = frozenset({WAIT_KIND_QUESTION, WAIT_KIND_TASK_ACCEPTANCE, WAIT_KIND_PLAN_CHANGE})
 
-# Фиксированные границы гистограмм: длительности в секундах, стоимость в долларах.
+# Границы гистограмм сохранены для обратной совместимости вспомогательных функций и тестов.
 DURATION_BOUNDS: tuple[float, ...] = (
     1.0,
     5.0,
@@ -100,16 +112,13 @@ COST_BOUNDS: tuple[float, ...] = (
 
 
 def empty_histogram(bounds: tuple[float, ...]) -> dict[str, Any]:
-    """Пустая гистограмма: `counts` на один элемент длиннее `bounds` (последний — хвост)."""
+    """Пустая гистограмма: `counts` на один элемент длиннее `bounds`."""
 
     return {"bounds": list(bounds), "counts": [0] * (len(bounds) + 1)}
 
 
 def observe(histogram: dict[str, Any], value: float) -> dict[str, Any]:
-    """Возвращает гистограмму с добавленным наблюдением.
-
-    `counts[i]` — число значений не выше `bounds[i]`; последний элемент — хвост за границами.
-    """
+    """Добавляет наблюдение в гистограмму с фиксированными границами."""
 
     bounds = [float(bound) for bound in histogram.get("bounds", [])]
     counts = [int(count) for count in histogram.get("counts", [])]
@@ -120,25 +129,15 @@ def observe(histogram: dict[str, Any], value: float) -> dict[str, Any]:
 
 
 def bucket_start(moment: datetime) -> datetime:
-    """Начало суток UTC для момента события: окно метрики — полностью завершённые сутки."""
+    """Начало суток UTC для момента события."""
 
     utc = moment.astimezone(UTC)
     return datetime(utc.year, utc.month, utc.day, tzinfo=UTC)
 
 
-@dataclass(frozen=True, slots=True)
-class Contribution:
-    """Вклад одного события в корзину метрики."""
-
-    metric_key: str
-    dimension: str = ""
-    count: int = 1
-    sum_value: float = 0.0
-    observed: float | None = None
-    bounds: tuple[float, ...] | None = None
-
-
 def _uuid_or_none(raw: Any) -> uuid.UUID | None:
+    if isinstance(raw, uuid.UUID):
+        return raw
     if not isinstance(raw, str):
         return None
     try:
@@ -147,17 +146,70 @@ def _uuid_or_none(raw: Any) -> uuid.UUID | None:
         return None
 
 
-async def _project_id(session: AsyncSession, payload: dict[str, Any]) -> uuid.UUID | None:
-    """Проект события: по `project_id`, а при его отсутствии — по задаче (A7)."""
-
-    project_id = _uuid_or_none(payload.get("project_id"))
-    if project_id is not None:
-        return project_id
-    task_id = _uuid_or_none(payload.get("task_id"))
-    if task_id is None:
+def _float_or_none(raw: Any) -> float | None:
+    if raw is None or isinstance(raw, bool):
         return None
-    stmt = select(Task.project_id).where(Task.id == task_id)
-    return (await session.execute(stmt)).scalar_one_or_none()
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _int_or_none(raw: Any) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _str_or_none(raw: Any, *, max_length: int = 128) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    return cleaned[:max_length]
+
+
+async def _resolve_project_and_task(
+    session: AsyncSession, event: Event
+) -> tuple[uuid.UUID | None, uuid.UUID | None, str | None]:
+    """Определяет `(project_id, task_id, role_key)` без чтения текстов задач."""
+
+    payload = event.payload
+    project_id = event.project_id or _uuid_or_none(payload.get("project_id"))
+    task_id = event.task_id or _uuid_or_none(payload.get("task_id"))
+    role_key = _str_or_none(payload.get("profile_key") or payload.get("role_key"), max_length=64)
+
+    if project_id is None and task_id is not None:
+        project_id = (
+            await session.execute(select(Task.project_id).where(Task.id == task_id))
+        ).scalar_one_or_none()
+
+    if project_id is None or (event.type == EVENT_AGENT_USAGE_RECORDED and task_id is None):
+        session_id = _uuid_or_none(payload.get("session_id"))
+        if session_id is not None:
+            row = (
+                await session.execute(
+                    select(
+                        AgentSession.project_id,
+                        AgentSession.task_id,
+                        AgentSession.role_key,
+                    ).where(AgentSession.id == session_id)
+                )
+            ).first()
+            if row is not None:
+                if project_id is None:
+                    project_id = row[0]
+                if task_id is None:
+                    task_id = row[1]
+                if role_key is None and isinstance(row[2], str):
+                    role_key = row[2][:64]
+    return project_id, task_id, role_key
 
 
 async def _asked_at(
@@ -168,7 +220,7 @@ async def _asked_at(
     entity_id: str,
     before_seq: int,
 ) -> datetime | None:
-    """Момент постановки вопроса или подтверждения: последнее событие до ответа (A4)."""
+    """Момент создания вопроса или подтверждения до его закрытия."""
 
     stmt = (
         select(Event.occurred_at)
@@ -178,117 +230,236 @@ async def _asked_at(
             Event.payload["entity_id"].astext == entity_id,
             Event.seq < before_seq,
         )
-        .order_by(Event.seq.desc())
+        .order_by(Event.txid.desc(), Event.seq.desc())
         .limit(1)
     )
     return (await session.execute(stmt)).scalar_one_or_none()
 
 
+def build_node_observation_values(
+    *,
+    event: Event,
+    project_id: uuid.UUID,
+    task_id: uuid.UUID | None,
+    role_key: str | None,
+) -> dict[str, Any]:
+    """Чистая сборка записи наблюдения для завершения узла/шага (без двойного счёта отказов)."""
+
+    payload = event.payload
+    status = _str_or_none(payload.get("status"), max_length=32)
+    outcome = _str_or_none(payload.get("outcome"), max_length=32)
+    # Отмены не считаются ошибками: error_code обнуляется при status == 'cancelled'.
+    error_code = (
+        None if status == "cancelled" else _str_or_none(payload.get("error_code"), max_length=64)
+    )
+    if outcome is None and status in ("failed", "cancelled", "succeeded"):
+        outcome = status
+    duration_ms = _int_or_none(payload.get("duration_ms"))
+    if duration_ms is not None and duration_ms < 0:
+        duration_ms = 0
+    return {
+        "id": uuid.uuid4(),
+        "workspace_id": event.workspace_id,
+        "project_id": project_id,
+        "event_seq": event.seq,
+        "event_txid": int(event.txid or 0),
+        "occurred_at": event.occurred_at,
+        "kind": OBS_KIND_NODE,
+        "task_id": task_id,
+        "run_id": _uuid_or_none(payload.get("run_id")),
+        "role_key": role_key,
+        "node_key": _str_or_none(payload.get("node_key"), max_length=128),
+        "node_type": _str_or_none(payload.get("node_type"), max_length=32),
+        "model_id": _str_or_none(payload.get("model_id"), max_length=128),
+        "outcome": outcome,
+        "error_code": error_code,
+        "wait_kind": None,
+        "active_duration_ms": duration_ms,
+        "wall_duration_ms": duration_ms,
+        "cost_usd": None,
+        "tokens": None,
+    }
+
+
+def build_run_observation_values(
+    *,
+    event: Event,
+    project_id: uuid.UUID,
+    task_id: uuid.UUID | None,
+) -> dict[str, Any]:
+    """Чистая сборка наблюдения завершения/отмены прогона."""
+
+    payload = event.payload
+    is_cancelled = (
+        event.type == EVENT_WORKFLOW_RUN_CANCELLED or payload.get("status") == "cancelled"
+    )
+    cost = _float_or_none(payload.get("spent_cost_usd"))
+    tokens = _int_or_none(payload.get("spent_tokens"))
+    status = _str_or_none(payload.get("status"), max_length=32) or (
+        "cancelled" if is_cancelled else "succeeded"
+    )
+    # Отмена — отдельный kind `run_cancelled`, а не ошибка; error_code прогона не дублирует
+    # отказ узла, если не задан явно для самого прогона (например budget_exhausted).
+    error_code = None if is_cancelled else _str_or_none(payload.get("error_code"), max_length=64)
+    return {
+        "id": uuid.uuid4(),
+        "workspace_id": event.workspace_id,
+        "project_id": project_id,
+        "event_seq": event.seq,
+        "event_txid": int(event.txid or 0),
+        "occurred_at": event.occurred_at,
+        "kind": OBS_KIND_RUN_CANCELLED if is_cancelled else OBS_KIND_RUN,
+        "task_id": task_id,
+        "run_id": _uuid_or_none(payload.get("run_id") or payload.get("entity_id")),
+        "role_key": None,
+        "node_key": None,
+        "node_type": None,
+        "model_id": None,
+        "outcome": status,
+        "error_code": error_code,
+        "wait_kind": None,
+        "active_duration_ms": None,
+        "wall_duration_ms": None,
+        "cost_usd": cost if (cost is not None and cost >= 0) else None,
+        "tokens": tokens if (tokens is not None and tokens >= 0) else None,
+    }
+
+
+def build_usage_observation_values(
+    *,
+    event: Event,
+    project_id: uuid.UUID,
+    task_id: uuid.UUID | None,
+    role_key: str | None,
+) -> dict[str, Any]:
+    """Чистая сборка наблюдения расхода `agent.usage_recorded` по модели."""
+
+    payload = event.payload
+    cost = _float_or_none(payload.get("cost"))
+    input_tokens = _int_or_none(payload.get("input_tokens")) or 0
+    output_tokens = _int_or_none(payload.get("output_tokens")) or 0
+    reasoning_tokens = _int_or_none(payload.get("reasoning_tokens")) or 0
+    total_tokens = max(input_tokens + output_tokens + reasoning_tokens, 0)
+    model_id = _str_or_none(
+        payload.get("served_model_identifier")
+        or payload.get("model_identifier")
+        or payload.get("model_id"),
+        max_length=128,
+    )
+    return {
+        "id": uuid.uuid4(),
+        "workspace_id": event.workspace_id,
+        "project_id": project_id,
+        "event_seq": event.seq,
+        "event_txid": int(event.txid or 0),
+        "occurred_at": event.occurred_at,
+        "kind": OBS_KIND_USAGE,
+        "task_id": task_id,
+        "run_id": _uuid_or_none(payload.get("run_id")),
+        "role_key": role_key,
+        "node_key": None,
+        "node_type": None,
+        "model_id": model_id,
+        "outcome": _str_or_none(payload.get("purpose"), max_length=32),
+        "error_code": None,
+        "wait_kind": None,
+        "active_duration_ms": None,
+        "wall_duration_ms": None,
+        "cost_usd": cost if (cost is not None and cost >= 0) else 0.0,
+        "tokens": total_tokens,
+    }
+
+
 class CooMetricsProjection(Projection):
-    """Суточные корзины метрик офиса: пересобираются с начала журнала с тем же результатом."""
+    """Идемпотентная проекция событий классов `metrics` и `audit` в `coo_observations`."""
 
     name = "coo_metrics"
 
     async def apply(self, session: AsyncSession, event: Event) -> None:
         if event.type not in SOURCE_EVENT_TYPES or event.workspace_id is None:
             return
-        project_id = await _project_id(session, event.payload)
+        project_id, task_id, role_key = await _resolve_project_and_task(session, event)
         if project_id is None:
-            # Событие непригодно для метрик по проекту: фиксируется пропуск без содержимого (A7).
             log.info("coo.projection_event_skipped", event_type=event.type, reason="no_project")
             return
-        start = bucket_start(event.occurred_at)
-        for contribution in await self._contributions(session, event):
-            await self._add(
-                session,
-                workspace_id=event.workspace_id,
+
+        values = await self._build_observation(
+            session, event=event, project_id=project_id, task_id=task_id, role_key=role_key
+        )
+        if values is None:
+            return
+        stmt = (
+            pg_insert(CooObservation)
+            .values(**values)
+            .on_conflict_do_nothing(constraint="uq_coo_observations_event_kind")
+        )
+        await session.execute(stmt)
+
+    async def _build_observation(
+        self,
+        session: AsyncSession,
+        *,
+        event: Event,
+        project_id: uuid.UUID,
+        task_id: uuid.UUID | None,
+        role_key: str | None,
+    ) -> dict[str, Any] | None:
+        if event.type in (
+            EVENT_WORKFLOW_NODE_FINISHED,
+            EVENT_WORKFLOW_ATTEMPT_FINISHED,
+            EVENT_TASK_STEP_FINISHED,
+        ):
+            return build_node_observation_values(
+                event=event,
                 project_id=project_id,
-                start=start,
-                contribution=contribution,
+                task_id=task_id,
+                role_key=role_key,
             )
-
-    async def _contributions(self, session: AsyncSession, event: Event) -> list[Contribution]:
-        payload = event.payload
-        if event.type == EVENT_WORKFLOW_ATTEMPT_FINISHED:
-            return self._attempt_contributions(payload)
-        if event.type == EVENT_WORKFLOW_RUN_FINISHED:
-            return self._run_contributions(payload)
-        if event.type == EVENT_TASK_STEP_FINISHED:
-            return self._step_contributions(payload)
-        return await self._wait_contributions(session, event)
-
-    def _attempt_contributions(self, payload: dict[str, Any]) -> list[Contribution]:
-        # Доля rework считается как отношение sum_value к count: sum_value — число попыток
-        # с исходом rework или human_reject, count — число всех попыток окна.
-        result = [
-            Contribution(
-                METRIC_REWORK_RATE,
-                sum_value=1.0 if payload.get("outcome") in REWORK_OUTCOMES else 0.0,
+        if event.type in (EVENT_WORKFLOW_RUN_FINISHED, EVENT_WORKFLOW_RUN_CANCELLED):
+            return build_run_observation_values(
+                event=event,
+                project_id=project_id,
+                task_id=task_id,
             )
-        ]
-        node_type = payload.get("node_type")
-        duration_ms = payload.get("duration_ms")
-        if isinstance(node_type, str) and node_type and isinstance(duration_ms, int):
-            result.append(
-                Contribution(
-                    METRIC_CYCLE_TIME,
-                    node_type,
-                    sum_value=duration_ms / 1000,
-                    observed=duration_ms / 1000,
-                    bounds=DURATION_BOUNDS,
-                )
+        if event.type == EVENT_AGENT_USAGE_RECORDED:
+            return build_usage_observation_values(
+                event=event,
+                project_id=project_id,
+                task_id=task_id,
+                role_key=role_key,
             )
-        error_code = payload.get("error_code")
-        if isinstance(error_code, str) and error_code:
-            result.append(Contribution(METRIC_FAILURE_REASON, error_code))
-        return result
+        return await self._build_wait_observation(
+            session, event=event, project_id=project_id, task_id=task_id
+        )
 
-    def _run_contributions(self, payload: dict[str, Any]) -> list[Contribution]:
-        cost = payload.get("spent_cost_usd")
-        if not isinstance(cost, int | float):
-            return []
-        return [
-            Contribution(
-                METRIC_TASK_COST,
-                sum_value=float(cost),
-                observed=float(cost),
-                bounds=COST_BOUNDS,
-            )
-        ]
-
-    def _step_contributions(self, payload: dict[str, Any]) -> list[Contribution]:
-        result: list[Contribution] = []
-        role_key = payload.get("role_key")
-        duration_ms = payload.get("duration_ms")
-        if isinstance(role_key, str) and role_key and isinstance(duration_ms, int):
-            result.append(
-                Contribution(
-                    METRIC_STEP_CYCLE_TIME,
-                    role_key,
-                    sum_value=duration_ms / 1000,
-                    observed=duration_ms / 1000,
-                    bounds=DURATION_BOUNDS,
-                )
-            )
-        error_code = payload.get("error_code")
-        if isinstance(error_code, str) and error_code:
-            result.append(Contribution(METRIC_FAILURE_REASON, error_code))
-        return result
-
-    async def _wait_contributions(self, session: AsyncSession, event: Event) -> list[Contribution]:
+    async def _build_wait_observation(
+        self,
+        session: AsyncSession,
+        *,
+        event: Event,
+        project_id: uuid.UUID,
+        task_id: uuid.UUID | None,
+    ) -> dict[str, Any] | None:
         payload = event.payload
         entity_id = payload.get("entity_id")
         if not isinstance(entity_id, str) or not entity_id or event.workspace_id is None:
-            return []
-        if event.type == EVENT_QUESTION_ANSWERED:
+            return None
+        if event.type in (EVENT_QUESTION_ANSWERED, EVENT_QUESTION_EXPIRED):
             asked_type = EVENT_QUESTION_ASKED
-            dimension = WAIT_KIND_QUESTION
+            wait_kind = WAIT_KIND_QUESTION
+            outcome = "expired" if event.type == EVENT_QUESTION_EXPIRED else "answered"
         else:
             kind = payload.get("kind")
             if not isinstance(kind, str) or kind not in WAIT_KINDS:
-                return []
+                return None
             asked_type = EVENT_APPROVAL_REQUESTED
-            dimension = kind
+            wait_kind = kind
+            if event.type == EVENT_APPROVAL_EXPIRED:
+                outcome = "expired"
+            elif event.type == EVENT_APPROVAL_DENIED:
+                outcome = "denied"
+            else:
+                outcome = "approved"
         asked_at = await _asked_at(
             session,
             workspace_id=event.workspace_id,
@@ -297,97 +468,56 @@ class CooMetricsProjection(Projection):
             before_seq=event.seq,
         )
         if asked_at is None:
-            return []
-        seconds = (event.occurred_at - asked_at).total_seconds()
-        if seconds < 0:
-            return []
-        return [
-            Contribution(
-                METRIC_HUMAN_WAIT,
-                dimension,
-                sum_value=seconds,
-                observed=seconds,
-                bounds=DURATION_BOUNDS,
-            )
-        ]
-
-    async def _add(
-        self,
-        session: AsyncSession,
-        *,
-        workspace_id: uuid.UUID,
-        project_id: uuid.UUID,
-        start: datetime,
-        contribution: Contribution,
-    ) -> None:
-        stmt = select(CooMetricBucket).where(
-            CooMetricBucket.workspace_id == workspace_id,
-            CooMetricBucket.project_id == project_id,
-            CooMetricBucket.bucket_start == start,
-            CooMetricBucket.metric_key == contribution.metric_key,
-            CooMetricBucket.dimension == contribution.dimension,
-        )
-        bucket = (await session.execute(stmt)).scalar_one_or_none()
-        if bucket is None:
-            bucket = CooMetricBucket(
-                workspace_id=workspace_id,
-                project_id=project_id,
-                bucket_start=start,
-                metric_key=contribution.metric_key,
-                dimension=contribution.dimension,
-                count=0,
-                sum_value=0.0,
-                histogram=(
-                    empty_histogram(contribution.bounds)
-                    if contribution.bounds is not None
-                    else {"bounds": [], "counts": []}
-                ),
-            )
-            session.add(bucket)
-        bucket.count += contribution.count
-        bucket.sum_value += contribution.sum_value
-        if contribution.observed is not None and contribution.bounds is not None:
-            bucket.histogram = observe(bucket.histogram, contribution.observed)
-        bucket.updated_at = datetime.now(UTC)
-        await session.flush()
+            return None
+        wait_ms = int((event.occurred_at - asked_at).total_seconds() * 1000)
+        if wait_ms < 0:
+            return None
+        return {
+            "id": uuid.uuid4(),
+            "workspace_id": event.workspace_id,
+            "project_id": project_id,
+            "event_seq": event.seq,
+            "event_txid": int(event.txid or 0),
+            "occurred_at": event.occurred_at,
+            "kind": OBS_KIND_HUMAN_WAIT,
+            "task_id": task_id,
+            "run_id": _uuid_or_none(payload.get("run_id")),
+            "role_key": None,
+            "node_key": None,
+            "node_type": None,
+            "model_id": None,
+            "outcome": outcome,
+            "error_code": "human_wait_expired" if outcome == "expired" else None,
+            "wait_kind": wait_kind,
+            "active_duration_ms": wait_ms,
+            "wall_duration_ms": wait_ms,
+            "cost_usd": None,
+            "tokens": None,
+        }
 
     async def reset(self, session: AsyncSession) -> None:
+        await session.execute(delete(CooObservation))
         await session.execute(delete(CooMetricBucket))
 
     async def snapshot(self, session: AsyncSession) -> dict[str, Any]:
-        rows = (
-            (
-                await session.execute(
-                    select(CooMetricBucket).order_by(
-                        CooMetricBucket.workspace_id,
-                        CooMetricBucket.project_id,
-                        CooMetricBucket.bucket_start,
-                        CooMetricBucket.metric_key,
-                        CooMetricBucket.dimension,
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
+        """Watermark-only снимок: не сериализует строки `coo_observations` в JSONB (без OOM)."""
+
+        cursor = await get_checkpoint_cursor(session, self.name)
         return {
-            "rows": [
-                {
-                    "workspace_id": str(row.workspace_id),
-                    "project_id": str(row.project_id),
-                    "bucket_start": row.bucket_start.isoformat(),
-                    "metric_key": row.metric_key,
-                    "dimension": row.dimension,
-                    "count": row.count,
-                    "sum_value": row.sum_value,
-                    "histogram": row.histogram,
-                }
-                for row in rows
-            ]
+            "watermark_only": True,
+            "version": 2,
+            "last_txid": cursor.txid,
+            "last_seq": cursor.seq,
         }
 
     async def restore(self, session: AsyncSession, state: dict[str, Any]) -> None:
-        rows = state.get("rows", [])
+        """Восстановление watermark-only снимка: строки пересобираются из журнала без OOM."""
+
+        if state.get("watermark_only"):
+            return
+        rows = state.get("rows")
+        if rows is None:
+            return
         if not isinstance(rows, list):
             raise ValueError("Снапшот проекции метрик повреждён: ожидается список строк")
         for row in rows:
@@ -404,6 +534,40 @@ class CooMetricsProjection(Projection):
                 )
             )
         await session.flush()
+
+
+async def project_freshness(
+    session: AsyncSession,
+    *,
+    project_id: uuid.UUID | None = None,
+    workspace_id: uuid.UUID | None = None,
+) -> Freshness:
+    """Точная свежесть проекции: `lag_events` считается только по релевантным событиям проекта."""
+
+    cursor = await get_checkpoint_cursor(session, coo_metrics_projection.name)
+    head = await get_head_cursor(session)
+    stmt = (
+        select(func.count())
+        .select_from(Event)
+        .where(
+            tuple_(Event.txid, Event.seq) > (cursor.txid, cursor.seq),
+            Event.type.in_(SOURCE_EVENT_TYPES),
+        )
+    )
+    if workspace_id is not None:
+        stmt = stmt.where(Event.workspace_id == workspace_id)
+    if project_id is not None:
+        stmt = stmt.where(Event.project_id == project_id)
+    lag = int((await session.execute(stmt)).scalar_one())
+    return Freshness(
+        projection=coo_metrics_projection.name,
+        last_txid=cursor.txid,
+        last_seq=cursor.seq,
+        head_txid=head.txid,
+        head_seq=head.seq,
+        lag_events=lag,
+        eventual=lag > 0,
+    )
 
 
 coo_metrics_projection = CooMetricsProjection()

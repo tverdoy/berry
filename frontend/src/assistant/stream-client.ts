@@ -20,6 +20,8 @@ export interface StreamClientOptions {
   /** Курсор истёк: клиент перечитывает историю и начинает поток заново. */
   onCursorExpired: () => void;
   onError: (message: string) => void;
+  /** Вызывается при терминальном статусе 401/403/404. */
+  onTerminalStatus?: (status: number) => void;
   /** Задержка первой попытки переподключения. */
   baseDelayMs?: number;
   /** Верхняя граница задержки переподключения. */
@@ -37,7 +39,9 @@ export interface StreamClient {
 
 const DEFAULT_BASE_DELAY_MS = 500;
 const DEFAULT_MAX_DELAY_MS = 8000;
-const FRAME_SEPARATOR = '\n\n';
+const TERMINAL_HTTP_STATUSES = new Set([401, 403, 404]);
+const FRAME_SPLIT_RE = /\r?\n\r?\n/;
+const LINE_SPLIT_RE = /\r?\n/;
 
 /**
  * Клиент потока сессии поверх fetch.
@@ -87,6 +91,13 @@ export function createStreamClient(options: StreamClientOptions): StreamClient {
           signal: controller.signal,
         });
 
+        if (TERMINAL_HTTP_STATUSES.has(response.status)) {
+          stopped = true;
+          options.onStatus('stopped');
+          options.onError(`Поток недоступен: HTTP ${response.status}`);
+          options.onTerminalStatus?.(response.status);
+          return;
+        }
         if (response.status === 409) {
           const code = await readErrorCode(response);
           if (code === 'stream_cursor_expired') {
@@ -102,7 +113,11 @@ export function createStreamClient(options: StreamClientOptions): StreamClient {
         attempt = 0;
         options.onStatus('live');
         await readFrames(response.body, (frame) => {
-          cursor = Math.max(cursor, frame.seq);
+          // Скалярная дедупликация для per-session потока `/agent-sessions/{id}/stream` (D13).
+          if (frame.seq <= cursor) {
+            return;
+          }
+          cursor = frame.seq;
           options.onFrame(frame);
         });
         if (stopped || current !== generation) {
@@ -110,7 +125,7 @@ export function createStreamClient(options: StreamClientOptions): StreamClient {
         }
         // Сервер закрыл соединение: подключаемся снова с того же курсора.
         options.onStatus('recovering');
-        await delay(baseDelay);
+        await delay(baseDelay, controller.signal);
         attempt += 1;
       } catch (cause) {
         if (stopped || current !== generation) {
@@ -118,7 +133,7 @@ export function createStreamClient(options: StreamClientOptions): StreamClient {
         }
         options.onStatus('recovering');
         options.onError(errorText(cause));
-        await delay(backoff(attempt, baseDelay, maxDelay));
+        await delay(backoff(attempt, baseDelay, maxDelay), controller.signal);
         attempt += 1;
       }
     }
@@ -135,14 +150,28 @@ function streamUrl(path: string, cursor: number): string {
   return `/api${path}?after_seq=${cursor}`;
 }
 
-/** Экспоненциальная задержка переподключения с верхней границей. */
+/** Экспоненциальная задержка переподключения с верхней границей и jitter. */
 function backoff(attempt: number, baseDelay: number, maxDelay: number): number {
-  return Math.min(baseDelay * 2 ** attempt, maxDelay);
+  const exp = Math.min(baseDelay * 2 ** attempt, maxDelay);
+  const jitter = Math.floor(Math.random() * Math.max(1, exp * 0.25));
+  return Math.min(exp + jitter, maxDelay);
 }
 
-function delay(ms: number): Promise<void> {
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
-    setTimeout(resolve, ms);
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 
@@ -178,15 +207,15 @@ async function readFrames(
         break;
       }
       buffer += decoder.decode(value, { stream: true });
-      let boundary = buffer.indexOf(FRAME_SEPARATOR);
-      while (boundary !== -1) {
-        const raw = buffer.slice(0, boundary);
-        buffer = buffer.slice(boundary + FRAME_SEPARATOR.length);
+      let match = FRAME_SPLIT_RE.exec(buffer);
+      while (match !== null) {
+        const raw = buffer.slice(0, match.index);
+        buffer = buffer.slice(match.index + match[0].length);
         const frame = parseFrame(raw);
         if (frame) {
           onFrame(frame);
         }
-        boundary = buffer.indexOf(FRAME_SEPARATOR);
+        match = FRAME_SPLIT_RE.exec(buffer);
       }
     }
     buffer += decoder.decode();
@@ -205,7 +234,7 @@ function parseFrame(raw: string): AgentStreamFrame | null {
   let event: string | null = null;
   const data: string[] = [];
 
-  for (const line of raw.split('\n')) {
+  for (const line of raw.split(LINE_SPLIT_RE)) {
     if (!line || line.startsWith(':')) {
       continue;
     }

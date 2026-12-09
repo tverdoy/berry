@@ -81,7 +81,7 @@ export function TaskStepsCard({ steps, handoffs }: TaskStepsCardProps) {
                   ) : null}
                 </dl>
 
-                {Object.keys(step.input_payload).length > 0 ? (
+                {step.input_payload && Object.keys(step.input_payload).length > 0 ? (
                   <details className="task-step__payload">
                     <summary>Входной payload</summary>
                     <pre className="task-payload bd-mono" data-testid="task-step-payload">

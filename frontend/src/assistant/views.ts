@@ -115,8 +115,8 @@ export function mergeApprovalViews(
 
   // Решение приходит событием потока: оно главнее состояния из списка запросов.
   for (const [id, event] of events) {
-    // Подтверждение версии плана — не вызов тулза: у него своя карточка (D7).
-    if (event.kind === 'plan_change') {
+    // Подтверждение версии плана и приёмка задачи — отдельные карточки, не tool_call (D6, D7).
+    if (event.kind === 'plan_change' || event.kind === 'task_acceptance') {
       continue;
     }
     const current = views.get(id);
