@@ -2,7 +2,7 @@ import { Fragment, useLayoutEffect, useRef } from 'react';
 
 import type { AgentMessage, AgentUsage } from '../api/types';
 import { formatCost, formatDateTime, formatTokens } from '../app/format';
-import { Glyph } from '../design/components';
+import { Glyph, MarkdownView } from '../design/components';
 import { AcceptanceCard } from './AcceptanceCard';
 import { ApprovalCard } from './ApprovalCard';
 import { PlanVersionCard } from './PlanVersionCard';
@@ -158,6 +158,7 @@ export function MessageThread({
     }
   }, [
     messages,
+    streaming,
     toolCalls,
     approvals,
     subagents,
@@ -319,9 +320,15 @@ export function MessageThread({
                   {formatDateTime(message.created_at)}
                 </span>
               </header>
-              <p className="assistant-message__text" data-testid="message-text">
-                {message.content}
-              </p>
+              {message.role === 'assistant' || message.role === 'summary' ? (
+                <div className="assistant-message__text" data-testid="message-text">
+                  <MarkdownView content={message.content} />
+                </div>
+              ) : (
+                <p className="assistant-message__text" data-testid="message-text">
+                  {message.content}
+                </p>
+              )}
               {usage ? <MessageUsage usage={usage} /> : null}
               {outcome && message.role === 'assistant' ? (
                 <p
@@ -351,9 +358,9 @@ export function MessageThread({
             <span className="assistant-message__time">ответ формируется…</span>
           </header>
           <div className="assistant-message__stream">
-            <p className="assistant-message__text" data-testid="stream-text">
-              {streaming.text}
-            </p>
+            <div className="assistant-message__text" data-testid="stream-text">
+              <MarkdownView content={streaming.text} />
+            </div>
             <Glyph name="caret" size="sm" className="assistant-message__caret" />
           </div>
         </article>
@@ -473,12 +480,30 @@ function buildTimeline(
     });
   }
 
-  // Ссылки на поверхности приходят событиями потока: порядок — по времени события.
+  // Ссылки на поверхности привязываются к seq своего хода (turn_id), если ход найден.
+  const turnSeq = new Map<string, number>();
+  for (const message of messages) {
+    if (message.turn_id) {
+      const prev = turnSeq.get(message.turn_id);
+      if (prev === undefined || message.seq > prev) {
+        turnSeq.set(message.turn_id, message.seq);
+      }
+    }
+  }
+  for (const call of toolCalls) {
+    if (call.turn_id && call.seq !== null) {
+      const prev = turnSeq.get(call.turn_id);
+      if (prev === undefined || call.seq > prev) {
+        turnSeq.set(call.turn_id, call.seq);
+      }
+    }
+  }
   for (const link of surfaceLinks) {
+    const seq = (link.turn_id ? turnSeq.get(link.turn_id) : undefined) ?? Number.MAX_SAFE_INTEGER;
     items.push({
       kind: 'surface',
       key: 'surface-' + link.key,
-      seq: Number.MAX_SAFE_INTEGER,
+      seq,
       link,
     });
   }

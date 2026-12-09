@@ -198,12 +198,15 @@ export type AgentStreamEventType =
   | 'surface_open';
 export type AgentUsagePurpose = 'turn' | 'compaction';
 
+export type AssistantMode = 'coordinator' | 'pair';
+
 export interface AgentSession {
   id: string;
   workspace_id: string;
   project_id: string;
   title: string;
   status: AgentSessionStatus;
+  assistant_mode?: AssistantMode;
   created_by: string | null;
   created_at: string;
   updated_at: string;

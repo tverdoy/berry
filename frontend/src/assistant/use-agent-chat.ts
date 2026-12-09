@@ -330,42 +330,54 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
     }
   }, [workspaceId, projectId, sessionId]);
 
-  const loadSession = useCallback(async (): Promise<void> => {
-    if (!sessionId) {
-      return;
-    }
-    try {
-      const [detail, page, usageRows, sessionTotals] = await Promise.all([
-        fetchSession(workspaceId, projectId, sessionId),
-        fetchMessages(workspaceId, projectId, sessionId, { limit: MESSAGE_PAGE_SIZE }),
-        fetchUsage(workspaceId, projectId, sessionId),
-        fetchTotals(workspaceId, projectId, sessionId),
-      ]);
-      setMessages((current) => mergeMessages(current, page.messages));
-      setActiveTurn(detail.active_turn);
-      setUsage(usageRows);
-      setTotals(sessionTotals);
-      setHasMoreHistory(page.has_more);
-      setNextBeforeSeq(page.next_before_seq);
-      markCompletedTurns(page.messages);
-      setLoaded(true);
-      setError(null);
-    } catch (cause) {
-      setError(errorMessage(cause));
-    }
-    // Вызовы тулзов и подтверждения читаются отдельно: их отсутствие не ломает переписку.
-    void loadToolCalls();
-    void loadApprovals();
-    void loadSandbox();
-  }, [
-    workspaceId,
-    projectId,
-    sessionId,
-    markCompletedTurns,
-    loadToolCalls,
-    loadApprovals,
-    loadSandbox,
-  ]);
+  const loadSession = useCallback(
+    async (signal?: AbortSignal): Promise<void> => {
+      if (!sessionId) {
+        return;
+      }
+      try {
+        const [detail, page, usageRows, sessionTotals] = await Promise.all([
+          fetchSession(workspaceId, projectId, sessionId, signal),
+          fetchMessages(workspaceId, projectId, sessionId, { limit: MESSAGE_PAGE_SIZE, signal }),
+          fetchUsage(workspaceId, projectId, sessionId, signal),
+          fetchTotals(workspaceId, projectId, sessionId, signal),
+        ]);
+        if (signal?.aborted) {
+          return;
+        }
+        setMessages((current) => mergeMessages(current, page.messages));
+        setActiveTurn(detail.active_turn);
+        setUsage(usageRows);
+        setTotals(sessionTotals);
+        setHasMoreHistory(page.has_more);
+        setNextBeforeSeq(page.next_before_seq);
+        markCompletedTurns(page.messages);
+        setLoaded(true);
+        setError(null);
+      } catch (cause) {
+        if (signal?.aborted || isAbortError(cause)) {
+          return;
+        }
+        setError(errorMessage(cause));
+      }
+      if (signal?.aborted) {
+        return;
+      }
+      // Вызовы тулзов и подтверждения читаются отдельно: их отсутствие не ломает переписку.
+      void loadToolCalls();
+      void loadApprovals();
+      void loadSandbox();
+    },
+    [
+      workspaceId,
+      projectId,
+      sessionId,
+      markCompletedTurns,
+      loadToolCalls,
+      loadApprovals,
+      loadSandbox,
+    ],
+  );
 
   const refreshActiveTurn = useCallback(async (): Promise<void> => {
     if (!sessionId) {
@@ -448,7 +460,7 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
       if (frame.type === 'surface_open') {
         const event = parseSurfaceOpenEvent(frame.data);
         if (event) {
-          const link = toSurfaceLinkView(String(frame.seq), event);
+          const link = toSurfaceLinkView(String(frame.seq), event, frame.turnId);
           setSurfaceLinks((current) =>
             current.some((item) => item.key === link.key) ? current : [...current, link],
           );
@@ -575,9 +587,13 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
     completedTurnsRef.current = new Set();
     setLoaded(false);
     if (!sessionId) {
-      return;
+      return undefined;
     }
-    void loadSession();
+    const controller = new AbortController();
+    void loadSession(controller.signal);
+    return () => {
+      controller.abort();
+    };
   }, [sessionId, loadSession]);
 
   // Поток сессии: курсор, переподключение и восстановление по истёкшему курсору.
@@ -907,6 +923,11 @@ function toApprovalView(approval: ApprovalQueueItem): ApprovalView {
     decided_by: approval.decided_by,
     comment: approval.comment,
   };
+}
+
+/** Проверка отмены запроса через AbortController. */
+function isAbortError(cause: unknown): boolean {
+  return cause instanceof DOMException && cause.name === 'AbortError';
 }
 
 /** Клиентский идентификатор сообщения: повторная отправка не создаёт дубль. */
