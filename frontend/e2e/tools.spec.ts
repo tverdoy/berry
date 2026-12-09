@@ -245,9 +245,19 @@ test('владелец настраивает репозиторий и MCP, п�
     const sessionId = await createAgentSession(api, csrf, workspaceId, projectId, 'Сессия тулзов');
 
     await signInOwner(page);
+    // Устаревший маршрут `/tools` перенаправляет в раздел тулзов поверхности настроек.
     await page.goto(projectUrl(workspaceId, projectId, 'tools'));
+    await expect(page).toHaveURL(/\/settings\?section=tools$/);
+
+    // Политика: опасные тулзы нельзя перевести в режим «разрешён».
+    for (const name of ['shell_exec', 'git_push', 'git_open_pr']) {
+      const row = policyRow(page, name);
+      await expect(row.locator('select')).toHaveValue('approval_required');
+      await expect(row.locator('option[value="allowed"]')).toHaveAttribute('disabled', '');
+    }
 
     // Репозиторий: локальный bare-репозиторий воркера, ветка и токен.
+    await page.getByRole('tab', { name: 'Репозиторий' }).click();
     await page.getByLabel('Адрес репозитория', { exact: true }).fill(repository.url);
     await page.getByLabel('Ветка по умолчанию', { exact: true }).fill('main');
     await page.getByLabel('Токен', { exact: true }).fill(REPOSITORY_TOKEN);
@@ -269,14 +279,8 @@ test('владелец настраивает репозиторий и MCP, п�
     expect(JSON.stringify(repositoryBody)).not.toContain(REPOSITORY_TOKEN);
     await expect(page.getByText(REPOSITORY_TOKEN)).toHaveCount(0);
 
-    // Политика: опасные тулзы нельзя перевести в режим «разрешён».
-    for (const name of ['shell_exec', 'git_push', 'git_open_pr']) {
-      const row = policyRow(page, name);
-      await expect(row.locator('select')).toHaveValue('approval_required');
-      await expect(row.locator('option[value="allowed"]')).toHaveAttribute('disabled', '');
-    }
-
     // MCP-сервер: транспорт http, проверка подключения и список тулзов.
+    await page.getByRole('tab', { name: 'MCP-серверы' }).click();
     await page.getByRole('button', { name: 'Добавить сервер' }).click();
     await page.getByLabel('Название', { exact: true }).fill(serverName);
     await page.getByLabel('Адрес', { exact: true }).fill(FAKE_MCP_URL);
@@ -302,10 +306,15 @@ test('владелец настраивает репозиторий и MCP, п�
     expect(server?.url).toBe(FAKE_MCP_URL);
     expect(server?.requires_approval).toBe(true);
 
-    // Ход: запись файла, команда, коммит, PR и тулз MCP-сервера.
+    // Ход в режиме Direct Pair Mode: запись файла, команда, коммит, PR и тулз MCP-сервера.
     await page.goto(projectUrl(workspaceId, projectId, 'board'));
     await expect(assistantPanel(page).getByTestId('session-item')).toHaveCount(1);
     await expect(assistantPanel(page).getByTestId('empty-thread')).toBeVisible();
+    await assistantPanel(page).getByTestId('assistant-mode-pair').click();
+    await expect(assistantPanel(page).getByTestId('assistant-mode-toggle')).toHaveAttribute(
+      'data-mode',
+      'pair',
+    );
 
     const input = assistantPanel(page).getByTestId('composer-input');
     await input.fill(
@@ -455,17 +464,22 @@ test('участник видит настройки только для чте�
       'Сессия участника',
     );
 
-    // Поверхность тулзов: каталог, политика и репозиторий видны, изменений нет.
+    // Поверхность настроек (редирект с /tools): каталог, политика, репозиторий и MCP только для чтения.
     await member.page.goto(projectUrl(workspaceId, projectId, 'tools'));
+    await expect(member.page).toHaveURL(/\/settings\?section=tools$/);
     await expect(member.page.getByTestId('office-surface').getByRole('alert')).toContainText(
       'Только чтение',
     );
-    await expect(member.page.getByRole('button', { name: 'Настроить репозиторий' })).toHaveCount(0);
-    await expect(member.page.getByRole('button', { name: 'Добавить сервер' })).toHaveCount(0);
     await expect(member.page.locator('[data-testid="tool-policy-row"]').first()).toBeVisible();
     await expect(member.page.locator('select[id^="tool-mode-"]')).toHaveCount(0);
     await expect(policyRow(member.page, 'shell_exec')).toContainText('требует подтверждения');
+
+    await member.page.getByRole('tab', { name: 'Репозиторий' }).click();
+    await expect(member.page.getByRole('button', { name: 'Настроить репозиторий' })).toHaveCount(0);
     await expect(member.page.getByText('Репозиторий настроен')).toBeVisible();
+
+    await member.page.getByRole('tab', { name: 'MCP-серверы' }).click();
+    await expect(member.page.getByRole('button', { name: 'Добавить сервер' })).toHaveCount(0);
 
     // Принудительные изменения отклоняются сервером: решение о доступе принимает backend.
     const memberCsrf = await csrfToken(member.context);
@@ -491,9 +505,14 @@ test('участник видит настройки только для чте�
     });
     expect(serverResponse.status()).toBe(403);
 
-    // Ход участника: опасный вызов ждёт решения, кнопок у участника нет.
+    // Ход участника в Direct Pair Mode: опасный вызов ждёт решения, кнопок у участника нет.
     await member.page.goto(projectUrl(workspaceId, projectId, 'board'));
     await expect(assistantPanel(member.page).getByTestId('session-item')).toHaveCount(1);
+    await assistantPanel(member.page).getByTestId('assistant-mode-pair').click();
+    await expect(assistantPanel(member.page).getByTestId('assistant-mode-toggle')).toHaveAttribute(
+      'data-mode',
+      'pair',
+    );
     const input = assistantPanel(member.page).getByTestId('composer-input');
     await input.fill(toolScenario([{ name: 'shell_exec', arguments: { command: 'uname -a' } }]));
     await input.press('Enter');
@@ -574,7 +593,7 @@ test('форма репозитория не показывается до от�
     });
 
     await signInOwner(page);
-    await page.goto(projectUrl(workspaceId, projectId, 'tools'));
+    await page.goto(projectUrl(workspaceId, projectId, 'settings?section=repository'));
 
     await expect(page.getByText('Загрузка настроек репозитория')).toBeVisible();
     await expect(page.getByLabel('Адрес репозитория', { exact: true })).toHaveCount(0);
@@ -606,7 +625,7 @@ test('ввод в форме репозитория переживает пер�
     const repository = seedLocalRepository(repositoryName());
 
     await signInOwner(page);
-    await page.goto(projectUrl(workspaceId, projectId, 'tools'));
+    await page.goto(projectUrl(workspaceId, projectId, 'settings?section=repository'));
 
     const urlField = page.getByLabel('Адрес репозитория', { exact: true });
     await expect(urlField).toBeVisible();
@@ -626,8 +645,8 @@ test('ввод в форме репозитория переживает пер�
       await route.continue();
     });
 
-    // Смена режима тулза перечитывает все настройки проекта.
-    await policyRow(page, 'fs_read').locator('select').selectOption('approval_required');
+    // Кнопка «Обновить» перечитывает настройки проекта.
+    await page.getByRole('button', { name: 'Обновить' }).click();
     await expect(page.getByText('Загрузка настроек репозитория')).toBeVisible();
 
     release();

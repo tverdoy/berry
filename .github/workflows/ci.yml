@@ -202,6 +202,9 @@ jobs:
       BERRY_E2E_FAKE_MCP_URL: http://127.0.0.1:8003/mcp
       # Локальный репозиторий e2e-сценария: вне production он разрешён (D6).
       BERRY_GIT_ALLOW_LOCAL_REPOS: "true"
+      # Сценарий COO включён в CI с укороченным порогом застревания задачи (10.6).
+      BERRY_E2E_COO_SCENARIO: "1"
+      BERRY_COO_STUCK_TASK_SECONDS: "1"
       # Песочница e2e: образ из CI и каталог рабочих копий (D18).
       BERRY_SANDBOX_IMAGE: alpine:3.20
       BERRY_SANDBOX_ROOT: /tmp/berry-sandbox

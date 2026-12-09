@@ -22,7 +22,7 @@ import {
 import { useProject } from '../../app/use-project';
 import { useResource } from '../../app/use-resource';
 import { useWorkspaceRole } from '../../app/use-workspace-role';
-import { Badge, Button, Card, Glyph, SurfaceHeader, Tabs } from '../../design/components';
+import { Alert, Badge, Button, Card, Glyph, SurfaceHeader, Tabs } from '../../design/components';
 import type { TabItem } from '../../design/components';
 import { McpServersCard } from '../project-tools/McpServersCard';
 import { RepositoryCard } from '../project-tools/RepositoryCard';
@@ -155,6 +155,11 @@ export function ProjectSettingsSurface() {
 
   const toolsPanel = (
     <div className="ps-stack" data-testid="settings-tools">
+      {!manageTools ? (
+        <Alert variant="info" title="Только чтение" role="alert">
+          Изменение политик тулзов доступно только owner и admin.
+        </Alert>
+      ) : null}
       {catalog.error ? (
         <SurfaceError
           title="Не удалось загрузить каталог тулзов"

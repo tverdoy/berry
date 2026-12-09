@@ -68,9 +68,12 @@ test('оболочка проекта: две панели, редирект а�
     await expect(page.getByTestId('board-surface')).toBeVisible();
     await expect(page.getByTestId('office-assistant')).toBeVisible();
 
-    // Поверхность тулзов открывается справа, ассистент остаётся слева.
+    // Устаревший маршрут тулзов перенаправляет в объединённые настройки, ассистент остаётся слева.
     await page.goto(`${projectUrl}/tools`);
-    await expect(page.getByTestId('office-surface')).toContainText('Тулзы и песочница');
+    await expect(page).toHaveURL(
+      new RegExp(`/workspaces/${workspaceId}/projects/${projectId}/settings\\?section=tools$`),
+    );
+    await expect(page.getByTestId('settings-tools')).toBeVisible();
     await expect(page.getByTestId('office-assistant')).toBeVisible();
   } finally {
     await api.dispose();

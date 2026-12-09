@@ -301,20 +301,20 @@ test('недоступная задача в уведомлении: понят�
 });
 
 /**
- * Счётчик непрочитанных обновляется опросом API раз в 30 секунд (D10).
- *
- * Ожидание 30 реальных секунд делает сценарий медленным, а простое ожидание
- * второго запроса ничего не доказывает: в dev-режиме StrictMode вызывает
- * эффект дважды, поэтому первый же запрос удовлетворяет условию. Поэтому время
- * в странице подменяется фейковыми часами Playwright: часы замораживаются, а
- * таймер двигается только через fastForward — так проверяется сам интервал.
+ * В v2 уведомления обновляются через единый SSE (`WorkspaceStreamProvider`) и React Query
+ * без фонового 30-секундного polling, а выпадающий список закрывается по `Escape`.
  */
-test('счётчик непрочитанных обновляется опросом API раз в 30 секунд', async ({ page }) => {
+test('уведомления: нет фонового 30с polling и список закрывается по Escape', async ({ page }) => {
   test.setTimeout(90_000);
   const { api, workspaceId, csrf } = await setupWorkspace();
   try {
-    const projectId = await createProject(api, csrf, workspaceId, uniqueName('Проект опроса'));
-    const task = await createTask(api, csrf, projectId, 'Задача для опроса');
+    const projectId = await createProject(
+      api,
+      csrf,
+      workspaceId,
+      uniqueName('Проект уведомлений v2'),
+    );
+    const task = await createTask(api, csrf, projectId, 'Задача для проверки уведомлений');
 
     const mock = await mockNotifications(page, [
       {
@@ -328,25 +328,26 @@ test('счётчик непрочитанных обновляется опро�
 
     await signInOwner(page);
 
-    // Фейковые часы: в странице время стоит, таймер опроса двигается вручную.
+    // Фейковые часы подтверждают отсутствие старого 30-секундного таймера опроса.
     await page.clock.install({ time: new Date() });
     await page.clock.pauseAt(new Date());
 
     await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/board`);
 
-    // Первый запрос счётчика — сразу после монтирования шапки.
+    // Первичная загрузка счётчика через React Query.
     await expect(page.getByTestId('notifications-unread-count')).toHaveText('1');
-    const before = await waitStablePollCount(mock);
+    const initialFetches = await waitStablePollCount(mock);
 
-    // До 30 секунд следующего опроса нет: запрос мог бы прийти уже после
-    // fastForward, поэтому ждём реальное время и только потом сверяем счётчик.
-    await page.clock.fastForward(20_000);
-    await delay(500);
-    expect(mock.polls).toBe(before);
+    // За 65 секунд периодических опросов быть не должно: обновления идут через единый SSE.
+    await page.clock.fastForward(65_000);
+    await delay(300);
+    expect(mock.polls).toBe(initialFetches);
 
-    // На 30-й секунде таймер срабатывает ровно один раз.
-    await page.clock.fastForward(20_000);
-    await expect.poll(() => mock.polls).toBe(before + 1);
+    // Поповер уведомлений открывается по клику и закрывается клавишей Escape.
+    await page.getByTestId('notifications-trigger').click();
+    await expect(page.getByTestId('notifications-list')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('notifications-list')).toHaveCount(0);
   } finally {
     await api.dispose();
   }

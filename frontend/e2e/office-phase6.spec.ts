@@ -174,13 +174,15 @@ test('сценарий Phase 6: задача от CEO, живой граф, от
     await expect(nodes.nth(1)).toHaveAttribute('data-node-key', 'accept');
     await expect(nodes.nth(1)).toHaveAttribute('data-node-type', 'human_approval');
 
-    // Рёбра плана: условия перехода и обходные маршруты цикла.
-    const edges = graph.getByTestId('workflow-graph-edge');
+    // Рёбра плана на холсте @xyflow/react: условия перехода и петли доработки/возврата.
+    const canvas = graph.getByTestId('workflow-graph-canvas');
+    await expect(canvas).toBeVisible();
+    const edges = canvas.locator('.react-flow__edge');
     await expect(edges).toHaveCount(3);
-    await expect(graph.locator('[data-bypass="true"]')).toHaveCount(2);
-    await expect(edges.filter({ hasText: 'успех' })).toHaveCount(1);
-    await expect(edges.filter({ hasText: 'доработка' })).toHaveCount(1);
-    await expect(edges.filter({ hasText: 'отклонение человеком' })).toHaveCount(1);
+    await expect(canvas.locator('.wf-flow-edge--rework')).toHaveCount(2);
+    await expect(canvas).toContainText('успех');
+    await expect(canvas).toContainText('доработка');
+    await expect(canvas).toContainText('отклонение человеком');
 
     // Переход к попытке: выбор ноды открывает её попытку.
     await nodes.nth(0).click();
