@@ -30,12 +30,12 @@
 }
 
 .af-stat--added {
-  color: var(--color-success);
+  color: var(--color-diff-add);
   font-weight: var(--font-weight-semibold);
 }
 
 .af-stat--removed {
-  color: var(--color-danger);
+  color: var(--color-diff-remove);
   font-weight: var(--font-weight-semibold);
 }
 
@@ -151,30 +151,30 @@
 }
 
 .af-diff__line--added {
-  background: var(--color-success-soft);
+  background: var(--color-diff-add-bg);
 }
 
 .af-diff__line--added .af-diff__gutter {
-  background: var(--color-success-soft);
-  color: var(--color-success);
+  background: var(--color-diff-add-bg);
+  color: var(--color-diff-add);
 }
 
 .af-diff__line--added .af-diff__prefix {
-  color: var(--color-success);
+  color: var(--color-diff-add);
   font-weight: var(--font-weight-bold);
 }
 
 .af-diff__line--removed {
-  background: var(--color-danger-soft);
+  background: var(--color-diff-remove-bg);
 }
 
 .af-diff__line--removed .af-diff__gutter {
-  background: var(--color-danger-soft);
-  color: var(--color-danger);
+  background: var(--color-diff-remove-bg);
+  color: var(--color-diff-remove);
 }
 
 .af-diff__line--removed .af-diff__prefix {
-  color: var(--color-danger);
+  color: var(--color-diff-remove);
   font-weight: var(--font-weight-bold);
 }
 
