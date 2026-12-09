@@ -83,6 +83,13 @@ export function DitherArt({ className }: DitherArtProps) {
       const ly = -0.55 + Math.sin(t * 0.35) * 0.25;
       const lz = 0.6;
       const llen = Math.hypot(lx, ly, lz);
+      // В тёмной теме фон — уголь, светлые блики — мел; в светлой — бумага и чернила.
+      const paperLuma = paper[0] * 0.299 + paper[1] * 0.587 + paper[2] * 0.114;
+      const inkLuma = ink[0] * 0.299 + ink[1] * 0.587 + ink[2] * 0.114;
+      const isDark = paperLuma < inkLuma;
+      const bright = isDark ? ink : paper;
+      const dark = isDark ? paper : ink;
+
       for (let y = 0; y < height; y += 1) {
         for (let x = 0; x < width; x += 1) {
           const index = (y * width + x) * 4;
@@ -101,16 +108,18 @@ export function DitherArt({ className }: DitherArtProps) {
             const rim = 1 - dz;
             accent = rim > 0.78 && lambert < 0.12 && threshold < 0.55;
           } else {
-            // Поле: медленные волны и падение к низу кадра.
+            // Поле: медленные волны; в тёмной теме фон спокойный угольный с мягким свечением.
             const wave =
               Math.sin(x * 0.045 + t * 0.6) * Math.cos(y * 0.05 - t * 0.4) * 0.5 +
               Math.sin((x + y) * 0.02 - t * 0.3) * 0.5;
             const fall = y / height;
             const shadow = Math.max(0, 1 - Math.hypot(dx - 0.25, dy - 1.25) * 0.9);
-            value = 0.98 - fall * 0.32 - (wave + 1) * 0.08 - shadow * 0.5;
+            value = isDark
+              ? 0.06 + (1 - fall) * 0.22 + (wave + 1) * 0.06 - shadow * 0.14
+              : 0.98 - fall * 0.32 - (wave + 1) * 0.08 - shadow * 0.5;
           }
           const lit = value > threshold;
-          const color = accent ? signal : lit ? paper : ink;
+          const color = accent ? signal : lit ? bright : dark;
           data[index] = color[0];
           data[index + 1] = color[1];
           data[index + 2] = color[2];

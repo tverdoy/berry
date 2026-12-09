@@ -105,7 +105,7 @@ body[data-resizing] {
 .office-layout__surface > .page,
 .office-layout__surface .page {
   max-width: none;
-  padding: var(--space-5) var(--space-6) var(--space-8);
+  padding: var(--space-5) var(--space-5) var(--space-8);
 }
 
 .office-layout__surface .page + .page {

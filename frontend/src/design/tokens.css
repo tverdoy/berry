@@ -226,8 +226,8 @@
   --split-stack-max: 50vh;
 
   /* Размеры раскладки поверхностей: колонки, поля и прокрутка. */
-  --size-board-column-min: 16rem;
-  --size-board-column-max: 20rem;
+  --size-board-column-min: 15rem;
+  --size-board-column-max: 18.5rem;
   --size-card-grid-min: 9rem;
   --size-grid-min: 14rem;
   --size-grid-min-wide: 18rem;

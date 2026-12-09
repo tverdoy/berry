@@ -11,7 +11,7 @@ import {
 } from '../../api/office';
 import { NOTIFICATION_KIND_LABELS } from '../../api/types';
 import type { Notification, Role } from '../../api/types';
-import { formatDateTime } from '../format';
+import { formatDateTime, formatRelative } from '../format';
 import { canReadNotifications, canWriteNotifications } from '../permissions';
 import { Badge, Button, Glyph } from '../../design/components';
 import { getImprovement } from '../../surfaces/improvements/api';
@@ -297,8 +297,11 @@ export function NotificationsMenu({ role }: NotificationsMenuProps) {
                   <span className="notifications__item-kind">
                     {NOTIFICATION_KIND_LABELS[item.kind]}
                   </span>
-                  <span className="notifications__item-time">
-                    {formatDateTime(item.created_at)}
+                  <span
+                    className="notifications__item-time"
+                    title={formatDateTime(item.created_at)}
+                  >
+                    {formatRelative(item.created_at)}
                   </span>
                   <Badge variant={item.read_at ? 'neutral' : 'warning'} glyph={null}>
                     {item.read_at ? 'Прочитано' : 'Новое'}

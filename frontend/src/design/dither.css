@@ -14,7 +14,7 @@
  *  - `bd-dither-fill` — сплошной дизер-блок для полос прогресса и баров.
  */
 
-.bd-dither {
+:where(.bd-dither) {
   position: relative;
   isolation: isolate;
 }
@@ -64,7 +64,7 @@
 }
 
 /* Дизерная тень: тень-полутон со смещением вниз-вправо (только снаружи рамки). */
-.bd-dither-shadow {
+:where(.bd-dither-shadow) {
   position: relative;
   isolation: isolate;
 }
@@ -134,10 +134,10 @@
   mask-size: var(--dither-tile) var(--dither-tile);
 }
 
-/* Мигание сигнального пикселя: шагами, без плавности. */
+/* Мигание сигнального пикселя: шагами, оставаясь заметным в обеих фазах. */
 @keyframes bd-blink {
   50% {
-    opacity: 0;
+    opacity: 0.25;
   }
 }
 

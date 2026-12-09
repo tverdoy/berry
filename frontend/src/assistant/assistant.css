@@ -124,17 +124,22 @@
 
 .assistant-sessions__list {
   display: flex;
+  flex: 1 1 auto;
   gap: var(--space-1);
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
 }
 
+.assistant-sessions__list > li {
+  flex: 0 0 auto;
+}
+
 .assistant-sessions__item {
   display: inline-flex;
   align-items: baseline;
   gap: var(--space-2);
-  max-width: var(--size-grid-min);
+  max-width: var(--size-grid-min-wide);
   height: var(--control-height-xs);
   padding: 0 var(--space-2);
   border: var(--border-width) solid var(--color-border);

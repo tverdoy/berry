@@ -3,7 +3,7 @@ import { useParams } from 'react-router-dom';
 
 import { errorMessage } from '../api/client';
 import type { AgentSession, AgentSessionTotals, SandboxRun } from '../api/types';
-import { formatCost, formatDateTime, formatTokens } from '../app/format';
+import { formatCost, formatDateTime, formatRelative, formatTokens } from '../app/format';
 import {
   canAnswerQuestions,
   canDecideApprovals,
@@ -152,7 +152,7 @@ export function AssistantPage({ onCollapse }: { onCollapse?: () => void } = {}) 
                   >
                     <span className="assistant-sessions__name">{session.title}</span>
                     <span className="assistant-sessions__date">
-                      {formatDateTime(session.created_at)}
+                      {formatRelative(session.created_at)}
                     </span>
                   </button>
                 </li>
@@ -161,7 +161,7 @@ export function AssistantPage({ onCollapse }: { onCollapse?: () => void } = {}) 
           )}
           {canWrite ? (
             <Button
-              variant="ghost"
+              variant="secondary"
               size="sm"
               className="assistant-sessions__new"
               loading={creating}
