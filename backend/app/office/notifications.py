@@ -31,6 +31,7 @@ from app.core.errors import NotFoundError, ValidationError
 from app.events.publisher import publish
 from app.office.contracts import (
     NOTIFICATION_ACCEPTANCE_REQUESTED,
+    NOTIFICATION_APPROVAL_REQUESTED,
     NOTIFICATION_IMP_PROPOSED,
     NOTIFICATION_KINDS,
     NOTIFICATION_QUESTION_ASKED,
@@ -52,6 +53,7 @@ ACTION_IMP_TRIAGE = "imp.triage"
 KIND_ACTIONS: dict[str, str] = {
     NOTIFICATION_QUESTION_ASKED: ACTION_QUESTION_ANSWER,
     NOTIFICATION_ACCEPTANCE_REQUESTED: ACTION_APPROVAL_DECIDE,
+    NOTIFICATION_APPROVAL_REQUESTED: ACTION_APPROVAL_DECIDE,
     NOTIFICATION_TASK_BLOCKED: ACTION_TASK_WRITE,
     NOTIFICATION_TASK_DONE: ACTION_TASK_WRITE,
     NOTIFICATION_IMP_PROPOSED: ACTION_IMP_TRIAGE,
@@ -163,6 +165,7 @@ async def create_notifications(
             payload={
                 "entity_id": str(notification.id),
                 "workspace_id": str(workspace_id),
+                "project_id": str(project_id),
                 "user_id": str(user_id),
                 "kind": kind,
                 "task_id": str(task_id) if task_id is not None else None,
@@ -172,6 +175,8 @@ async def create_notifications(
             },
             idempotency_key=f"notification:{notification.id}:created",
             workspace_id=workspace_id,
+            project_id=project_id,
+            task_id=task_id,
             actor=actor,
         )
         created.append(notification)

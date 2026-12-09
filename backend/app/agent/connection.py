@@ -1,18 +1,16 @@
-"""Проверка подключения к провайдеру без вызова модели.
-
-Результат — успех или код причины отказа: значение ключа не попадает ни в ответ, ни в логи.
-Адрес проверяется перед запросом: пользовательский base URL не должен уводить сервер
-во внутреннюю сеть (D9).
-"""
+"""Проверка подключения к провайдеру без вызова модели (v2, D8, D9)."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import httpx
 
+from app.agent.adapters.anthropic import anthropic_endpoint
+from app.agent.adapters.base import FORBIDDEN_PROVIDER_HEADERS
 from app.agent.errors import ProviderErrorCode, error_code_for_status
-from app.agent.urls import validate_provider_base_url
+from app.agent.urls import PinnedSSRFTransport, validate_provider_base_url
 from app.core.config import get_settings
 from app.core.logging import get_logger
 
@@ -30,17 +28,33 @@ class ConnectionCheck:
 
 
 def _models_endpoint(provider_type: str, base_url: str) -> str:
-    """Адрес списка моделей: без вызова модели и без расхода токенов."""
+    """Адрес списка моделей с нормализацией `/v1` для Anthropic."""
 
     if provider_type == "anthropic":
-        return f"{base_url}/v1/models"
-    return f"{base_url}/models"
+        return anthropic_endpoint(base_url, "models")
+    return f"{base_url.rstrip('/')}/models"
 
 
-def _headers(provider_type: str, api_key: str) -> dict[str, str]:
-    if provider_type == "anthropic":
-        return {"x-api-key": api_key, "anthropic-version": ANTHROPIC_VERSION}
-    return {"Authorization": f"Bearer {api_key}"}
+def _headers(
+    provider_type: str,
+    api_key: str,
+    *,
+    extra_headers: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    headers = (
+        {"x-api-key": api_key, "anthropic-version": ANTHROPIC_VERSION}
+        if provider_type == "anthropic"
+        else {"Authorization": f"Bearer {api_key}"}
+    )
+    for k, v in (extra_headers or {}).items():
+        key = str(k).strip()
+        val = str(v)
+        if not key or key.lower() in FORBIDDEN_PROVIDER_HEADERS:
+            continue
+        if "\r" in key or "\n" in key or "\r" in val or "\n" in val:
+            continue
+        headers[key] = val
+    return headers
 
 
 async def check_connection(
@@ -48,18 +62,35 @@ async def check_connection(
     provider_type: str,
     base_url: str,
     api_key: str,
+    extra_headers: Mapping[str, str] | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> ConnectionCheck:
-    """Проверяет доступность провайдера и ключ вызовом списка моделей."""
+    """Проверяет доступность провайдера и ключ через `PinnedSSRFTransport`."""
 
     url = await validate_provider_base_url(base_url)
     endpoint = _models_endpoint(provider_type, url)
     settings = get_settings()
+    effective_transport = (
+        transport
+        if transport is not None
+        else PinnedSSRFTransport(allow_private=settings.agent_allow_private_provider_urls)
+    )
     try:
         async with httpx.AsyncClient(
-            timeout=settings.agent_provider_timeout_seconds, transport=transport
+            timeout=httpx.Timeout(
+                connect=settings.agent_provider_connect_timeout_seconds,
+                read=settings.agent_provider_timeout_seconds,
+                write=settings.agent_provider_write_timeout_seconds,
+                pool=settings.agent_provider_connect_timeout_seconds,
+            ),
+            transport=effective_transport,
+            follow_redirects=False,
+            trust_env=False,
         ) as client:
-            response = await client.get(endpoint, headers=_headers(provider_type, api_key))
+            response = await client.get(
+                endpoint,
+                headers=_headers(provider_type, api_key, extra_headers=extra_headers),
+            )
     except httpx.TimeoutException:
         return _failure(provider_type, ProviderErrorCode.TIMEOUT)
     except httpx.HTTPError:

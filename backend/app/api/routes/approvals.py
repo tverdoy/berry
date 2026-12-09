@@ -35,6 +35,8 @@ from app.api.routes.queues import workflow_run_status
 from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
 from app.core.errors import ConflictError, NotFoundError, ValidationError
+from app.core.redaction import redact
+from app.events.reader import get_head_cursor
 from app.identity.models import Membership, Project
 from app.identity.policy import Action, ActorContext, authorize
 from app.identity.roles import Role
@@ -43,6 +45,7 @@ from app.office.approvals import DECISIONS, decide_approval
 from app.office.contracts import (
     APPROVAL_EXPIRED,
     APPROVAL_KIND_PLAN_CHANGE,
+    APPROVAL_KIND_TASK_ACCEPTANCE,
     APPROVAL_KINDS,
     APPROVAL_STATUSES,
 )
@@ -72,6 +75,7 @@ class ApprovalQueueItem(BaseModel):
     summary: str | None
     task_id: uuid.UUID | None
     step_id: uuid.UUID | None
+    node_execution_id: uuid.UUID | None = None
     requested_at: datetime
     expires_at: datetime
     decided_at: datetime | None
@@ -92,6 +96,7 @@ class ApprovalListResponse(BaseModel):
     """Очередь подтверждений участника."""
 
     approvals: list[ApprovalQueueItem]
+    head_cursor: str = "0:0"
 
 
 class EntityStatus(BaseModel):
@@ -119,6 +124,11 @@ class ApprovalDecisionRequest(BaseModel):
 def _queue_item(approval: Approval, *, project_id: uuid.UUID) -> ApprovalQueueItem:
     """Подтверждение в ответе API: поля вида зависят от `kind` (D6)."""
 
+    safe_args = (
+        approval.arguments_redacted
+        if approval.arguments_redacted is not None
+        else (redact(approval.arguments) if approval.arguments is not None else None)
+    )
     return ApprovalQueueItem(
         id=approval.id,
         kind=approval.kind,
@@ -127,6 +137,7 @@ def _queue_item(approval: Approval, *, project_id: uuid.UUID) -> ApprovalQueueIt
         summary=approval.summary,
         task_id=approval.task_id,
         step_id=approval.step_id,
+        node_execution_id=approval.node_execution_id,
         requested_at=approval.requested_at,
         expires_at=approval.expires_at,
         decided_at=approval.decided_at,
@@ -136,8 +147,8 @@ def _queue_item(approval: Approval, *, project_id: uuid.UUID) -> ApprovalQueueIt
         session_id=approval.session_id,
         turn_id=approval.turn_id,
         tool_call_id=approval.tool_call_id,
-        arguments=approval.arguments,
-        run_id=approval.run_id,
+        arguments=safe_args if isinstance(safe_args, dict) else None,
+        run_id=approval.execution_run_id or approval.run_id,
         plan_version_id=approval.plan_version_id,
     )
 
@@ -280,8 +291,10 @@ async def list_approvals_endpoint(
         stmt = stmt.where(Approval.kind == kind)
     result = await session.execute(stmt.order_by(Approval.requested_at).limit(limit))
     rows = result.all()
+    head = await get_head_cursor(session)
     return ApprovalListResponse(
-        approvals=[_queue_item(approval, project_id=project) for approval, project in rows]
+        approvals=[_queue_item(approval, project_id=project) for approval, project in rows],
+        head_cursor=head.format(),
     )
 
 
@@ -304,10 +317,16 @@ async def decide_approval_endpoint(
     """
 
     approval, workspace_id, project_id = await _approval_context(session, approval_id=approval_id)
+    if approval.kind == APPROVAL_KIND_PLAN_CHANGE:
+        decide_action = Action.APPROVAL_DECIDE_PLAN
+    elif approval.kind == APPROVAL_KIND_TASK_ACCEPTANCE:
+        decide_action = Action.APPROVAL_DECIDE_ACCEPTANCE
+    else:
+        decide_action = Action.APPROVAL_DECIDE_TOOL
     await authorize(
         session,
         actor,
-        Action.APPROVAL_DECIDE,
+        decide_action,
         workspace_id=workspace_id,
         project_id=project_id,
     )

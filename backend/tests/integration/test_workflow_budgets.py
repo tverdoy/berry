@@ -26,7 +26,7 @@ from app.workflow.contracts import (
     OUTCOME_REWORK,
     RUN_FAILED,
 )
-from app.workflow.models import NodeAttempt, WorkflowVersion
+from app.workflow.models import NodeExecution, WorkflowVersion
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -99,7 +99,7 @@ async def _run(
     project_id: uuid.UUID,
     definition: dict[str, Any] | None = None,
     node_key: str = "analyst",
-) -> tuple[Any, NodeAttempt]:
+) -> tuple[Any, NodeExecution]:
     """Прогон на активной версии плана и попытка указанной ноды."""
 
     task = await _task(db_session, workspace_id, project_id)
@@ -132,7 +132,7 @@ async def _usage(
     workspace_id: uuid.UUID,
     project_id: uuid.UUID,
     *,
-    attempt: NodeAttempt,
+    attempt: NodeExecution,
     cost: Decimal,
     input_tokens: int,
     output_tokens: int,
@@ -576,7 +576,7 @@ async def test_circuit_breaker_opens_after_threshold(
     for number in range(1, threshold + 1):
         if number > 1:
             attempt = await attempts.create_attempt(
-                db_session, run=run, node=node, attempt_number=number
+                db_session, run=run, node=node, visit_seq=number
             )
         await attempts.finish_attempt(
             db_session,
@@ -616,7 +616,7 @@ async def test_circuit_breaker_resets_after_success(
         outcome=OUTCOME_FAILURE,
         error_code=ERROR_TURN_TIMEOUT,
     )
-    second = await attempts.create_attempt(db_session, run=run, node=node, attempt_number=2)
+    second = await attempts.create_attempt(db_session, run=run, node=node, visit_seq=2)
     await attempts.finish_attempt(
         db_session, attempt=second, status=ATTEMPT_SUCCEEDED, outcome="success"
     )

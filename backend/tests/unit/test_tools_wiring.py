@@ -1,84 +1,50 @@
-"""Сборка хода: состав встроенных тулзов, роль сессии и границы маршрутизации (D3, D4, D9)."""
+"""Сборка хода: состав встроенных тулзов, режимы ассистента и границы маршрутизации (v2, D1, D7)."""
 
 from __future__ import annotations
 
 import uuid
 from typing import Any
 
-from app.agent.models import SESSION_ACTIVE, AgentSession
+from app.agent.models import ASSISTANT_MODE_COORDINATOR, ASSISTANT_MODE_PAIR
+from app.bootstrap import all_builtin_tools, all_tool_specs
+from app.office.context import assistant_system_prompt
 from app.office.prompts import TASK_HEADING
-from app.office.roles import ROLE_CEO, ROLE_DEVELOPER
-from app.office.runner import assistant_system_prompt
-from app.tools.catalog import BUILTIN_SPECS
+from app.office.roles import PAIR_MODE_TOOLS, pair_mode_role_context
 from app.tools.contracts import ToolBinding, ToolRunContext, ToolServices, ToolSpec
-from app.tools.wiring import (
-    _turn_role,
-    _TurnMcp,
-    _TurnSandbox,
-    builtin_tools,
-)
+from app.tools.wiring import _TurnMcp, _TurnSandbox
 
 
 def test_builtin_tools_cover_catalog() -> None:
-    """У каждого тулза каталога есть реализация с той же спецификацией (D3).
+    """У каждого тулза каталога есть реализация с той же спецификацией."""
 
-    Тулзы офиса добавлены в каталог задачей 2.3 change `office-core`; их реализации
-    подключены задачами 3.4, 5.2, 6.1, 7.1 и 8.3, поэтому состав реализаций совпадает
-    с каталогом целиком.
-    """
-
-    tools = builtin_tools()
-    catalog = {spec.name: spec for spec in BUILTIN_SPECS}
+    tools = all_builtin_tools()
+    catalog = {spec.name: spec for spec in all_tool_specs()}
 
     assert set(tools) == set(catalog)
     for name, tool in tools.items():
         assert tool.spec is catalog[name]
 
 
-def _agent_session(*, role_key: str | None) -> AgentSession:
-    """Сессия агента под тест: основная или сессия роли офиса."""
+def test_assistant_prompt_coordinator_has_no_task_block() -> None:
+    """Промпт основной сессии в режиме `coordinator`: роль Координатора без блока задачи."""
 
-    return AgentSession(
-        workspace_id=uuid.uuid4(),
-        project_id=uuid.uuid4(),
-        title="Диалог",
-        status=SESSION_ACTIVE,
-        role_key=role_key,
-    )
+    prompt = assistant_system_prompt(assistant_mode=ASSISTANT_MODE_COORDINATOR)
+
+    assert "Координатор" in prompt
+    assert TASK_HEADING not in prompt
 
 
-def test_main_session_runs_as_assistant_role() -> None:
-    """Основная сессия проекта исполняется в роли ceo (D4, «Роль ассистента»)."""
+def test_assistant_prompt_pair_mode_exposes_coding_tools() -> None:
+    """В режиме `Direct Pair Mode` ассистент получает полный кодовый набор тулзов."""
 
-    role = _turn_role(_agent_session(role_key=None))
+    ctx = pair_mode_role_context()
+    assert ctx.role_key == "coordinator"
+    assert "edit_file" in ctx.tool_names
+    assert "shell_exec" in ctx.tool_names
+    assert ctx.tool_names == PAIR_MODE_TOOLS
 
-    assert role is not None
-    assert role.role_key == ROLE_CEO
-
-
-def test_role_session_keeps_own_role() -> None:
-    """Сессия роли офиса: реестр хода собирается по набору своей роли (D2, D4)."""
-
-    role = _turn_role(_agent_session(role_key=ROLE_DEVELOPER))
-
-    assert role is not None
-    assert role.role_key == ROLE_DEVELOPER
-
-
-def test_unknown_role_key_leaves_session_without_role() -> None:
-    """Неизвестный ключ роли: роль не определяется, ход остаётся без роли (D2)."""
-
-    role = _turn_role(_agent_session(role_key="marketing"))
-
-    assert role is None
-
-
-def test_assistant_prompt_has_no_task_block() -> None:
-    """Промпт основной сессии: инструкция CEO и нет блока задачи (D4)."""
-
-    prompt = assistant_system_prompt()
-
-    assert "Ты — CEO команды" in prompt
+    prompt = assistant_system_prompt(assistant_mode=ASSISTANT_MODE_PAIR)
+    assert "Direct Pair Mode" in prompt
     assert TASK_HEADING not in prompt
 
 

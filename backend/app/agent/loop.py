@@ -1,14 +1,19 @@
-"""Вызов модели с fallback-цепочкой, попытками и наблюдаемостью (D6, D12).
+"""Вызов модели с fallback-цепочкой, попытками и наблюдаемостью v2 (D6, D8, D12).
 
-Fallback срабатывает только до первого фрагмента: после него смена модели дала бы клиенту
-смешанный вывод двух моделей. Попытки и причины отказа возвращаются через `on_attempt`,
-метрики и span `model.call` пишутся на каждый вызов модели.
+Ключевые свойства v2:
+- Пробрасывает per-provider `extra_headers` и диалект модели (`max_tokens_param`,
+  `supports_temperature`, `supports_stream_options`, `supports_extended_thinking`).
+- Не делает слепой fallback на `400 BAD_REQUEST` (ошибка запроса клиента), зато корректно
+  переключается при `RATE_LIMITED`/`UNAVAILABLE`/`TIMEOUT`/`AUTH`/`CONTEXT_TOO_LARGE`/
+  `INCOMPLETE_STREAM` до первого отданного фрагмента (`TextDelta | ThinkingDelta | ToolCall`).
+- При переключении на модель с меньшим окном контекста опционально пересчитывает сообщения
+  через callback `prepare_messages`.
 """
 
 from __future__ import annotations
 
 import time
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -21,13 +26,14 @@ from app.agent.adapters import (
     ModelRequest,
     ServedModel,
     TextDelta,
+    ThinkingDelta,
     ToolCall,
     ToolDefinition,
     Usage,
     create_adapter,
 )
 from app.agent.assignments import ResolvedModel
-from app.agent.errors import ModelNotConfiguredError, ProviderError
+from app.agent.errors import ModelNotConfiguredError, ProviderError, ProviderErrorCode
 from app.agent.models import ProviderModel
 from app.agent.providers import provider_api_key
 from app.agent.tools import EMPTY_TOOL_REGISTRY, ToolRegistry
@@ -43,6 +49,11 @@ from app.observability.tracing import start_span
 
 RESULT_SUCCESS = "success"
 RESULT_ERROR = "error"
+
+# Ошибки запроса клиента, на которых слепое переключение на следующую модель запрещено.
+_NON_FALLBACK_CODES = frozenset({ProviderErrorCode.BAD_REQUEST})
+
+PrepareMessagesFn = Callable[[ResolvedModel, tuple[Message, ...]], Awaitable[tuple[Message, ...]]]
 
 
 class AdapterFactory(Protocol):
@@ -82,10 +93,9 @@ def build_adapter(
 ) -> BaseAdapter:
     """Адаптер модели: ключ расшифровывается на время вызова и в объектах не остаётся (D8)."""
 
+    settings = get_settings()
     timeout = (
-        timeout_seconds
-        if timeout_seconds is not None
-        else get_settings().agent_provider_timeout_seconds
+        timeout_seconds if timeout_seconds is not None else settings.agent_provider_timeout_seconds
     )
     if factory is not None:
         return factory(
@@ -99,6 +109,10 @@ def build_adapter(
         base_url=resolved.provider.base_url,
         api_key=provider_api_key(resolved.provider),
         timeout_seconds=timeout,
+        connect_timeout_seconds=settings.agent_provider_connect_timeout_seconds,
+        write_timeout_seconds=settings.agent_provider_write_timeout_seconds,
+        max_retries=settings.agent_provider_max_retries,
+        extra_headers=dict(resolved.provider.extra_headers or {}),
     )
 
 
@@ -109,7 +123,7 @@ def build_request(
     *,
     session_id: str | None = None,
 ) -> ModelRequest:
-    """Запрос к модели с учётом её capability-флагов и идентификатора диалога."""
+    """Запрос к модели с учётом её capability-флагов, диалекта и идентификатора диалога."""
 
     return ModelRequest(
         model=model.model_id,
@@ -119,6 +133,10 @@ def build_request(
         tools=tools if model.supports_tools else (),
         prompt_caching=model.supports_prompt_caching,
         session_id=session_id,
+        max_tokens_param=model.max_tokens_param,
+        supports_temperature=model.supports_temperature,
+        supports_stream_options=model.supports_stream_options,
+        extended_thinking=model.supports_extended_thinking,
     )
 
 
@@ -130,19 +148,24 @@ async def call_model(
     on_attempt: Callable[[Attempt], None] | None = None,
     factory: AdapterFactory | None = None,
     session_id: str | None = None,
+    prepare_messages: PrepareMessagesFn | None = None,
 ) -> AsyncGenerator[ModelEvent, None]:
     """События первого успешного вызова модели.
 
-    Отказ до первого фрагмента переводит ход на следующую модель цепочки, после первого
-    фрагмента отказ поднимается наружу. Исчерпание цепочки поднимает отказ последней модели.
+    Отказ до первого фрагмента (кроме `400 BAD_REQUEST`) переводит ход на следующую модель
+    цепочки с перепроверкой бюджета её окна контекста; после первого фрагмента отказ
+    поднимается наружу. Исчерпание цепочки поднимает отказ последней модели.
     """
 
     if not chain:
         raise ModelNotConfiguredError("Для проекта не назначена ни одна включённая модель")
 
     tools = registry.definitions()
+    current_messages = messages
     for index, resolved in enumerate(chain):
-        request = build_request(resolved.model, messages, tools, session_id=session_id)
+        if index > 0 and prepare_messages is not None:
+            current_messages = await prepare_messages(resolved, current_messages)
+        request = build_request(resolved.model, current_messages, tools, session_id=session_id)
         adapter = build_adapter(resolved, factory=factory)
         started = time.monotonic()
         emitted = False
@@ -164,7 +187,7 @@ async def call_model(
                         usage = event
                     if isinstance(event, ServedModel):
                         served_model = event.model
-                    if isinstance(event, TextDelta | ToolCall):
+                    if isinstance(event, TextDelta | ThinkingDelta | ToolCall):
                         emitted = True
                     yield event
             except ProviderError as exc:
@@ -194,7 +217,7 @@ async def call_model(
             return
         if attempt_error is None:
             return
-        if emitted:
+        if emitted or attempt_error.code in _NON_FALLBACK_CODES:
             raise attempt_error
         if index + 1 < len(chain):
             record_fallback(
@@ -234,6 +257,10 @@ def _record_attempt(
     span.set_attribute("input_tokens", usage.input_tokens)
     span.set_attribute("output_tokens", usage.output_tokens)
     span.set_attribute("cached_tokens", usage.cached_tokens)
+    if usage.cache_creation_tokens:
+        span.set_attribute("cache_creation_tokens", usage.cache_creation_tokens)
+    if usage.reasoning_tokens:
+        span.set_attribute("reasoning_tokens", usage.reasoning_tokens)
     cost = calculate_cost(resolved.model, usage)
     if cost is not None:
         record_model_cost(

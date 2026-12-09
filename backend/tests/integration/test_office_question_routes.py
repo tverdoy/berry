@@ -61,6 +61,7 @@ QUESTION_FIELDS = {
     "id",
     "task_id",
     "step_id",
+    "node_execution_id",
     "status",
     "question",
     "context",

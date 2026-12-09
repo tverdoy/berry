@@ -12,8 +12,8 @@ from collections.abc import Mapping
 from typing import Any, cast
 
 import pytest
+from app.bootstrap import all_tool_specs
 from app.core.errors import ValidationError
-from app.tools.catalog import BUILTIN_SPECS
 from app.tools.contracts import (
     TOOL_MODE_ALLOWED,
     TOOL_MODE_APPROVAL_REQUIRED,
@@ -89,7 +89,7 @@ def _session(modes: Mapping[str, str] | None = None) -> AsyncSession:
 
 
 def _spec(name: str) -> ToolSpec:
-    for spec in BUILTIN_SPECS:
+    for spec in all_tool_specs():
         if spec.name == name:
             return spec
     raise AssertionError(f"Тулз {name} отсутствует в каталоге")
@@ -117,7 +117,7 @@ def _mcp_spec() -> ToolSpec:
 async def test_default_mode_without_override() -> None:
     """Без переопределения режим тулза равен режиму каталога (D3)."""
 
-    for spec in BUILTIN_SPECS:
+    for spec in all_tool_specs():
         mode = await effective_mode(_session(), project_id=PROJECT_ID, spec=spec)
         expected = TOOL_MODE_APPROVAL_REQUIRED if spec.approval_mandatory else spec.default_mode
         assert mode == expected, spec.name
@@ -134,14 +134,39 @@ async def test_project_override_wins_over_catalog() -> None:
 
 
 async def test_mandatory_approval_tool_never_becomes_allowed() -> None:
-    """Тулз с обязательным подтверждением не переводится политикой в `allowed` (D3)."""
+    """Системно-защищённый тулз не становится `allowed`; `shell_exec`/MCP — настраиваемые (D7)."""
 
-    for spec in (_spec("shell_exec"), _mcp_spec()):
-        mode = await effective_mode(
-            _session({spec.name: "allowed"}), project_id=PROJECT_ID, spec=spec
+    protected = ToolSpec(
+        name="protected_branch_force_push",
+        description="Системно защищённая операция",
+        default_mode=TOOL_MODE_APPROVAL_REQUIRED,
+        approval_mandatory=True,
+    )
+    mode = await effective_mode(
+        _session({protected.name: "allowed"}), project_id=PROJECT_ID, spec=protected
+    )
+    assert mode == TOOL_MODE_APPROVAL_REQUIRED
+
+    # `shell_exec` по умолчанию allowed в air-gapped контейнере и может быть переключён.
+    assert await effective_mode(_session(), project_id=PROJECT_ID, spec=_spec("shell_exec")) == (
+        TOOL_MODE_ALLOWED
+    )
+    assert (
+        await effective_mode(
+            _session({"shell_exec": "approval_required"}),
+            project_id=PROJECT_ID,
+            spec=_spec("shell_exec"),
         )
+        == TOOL_MODE_APPROVAL_REQUIRED
+    )
 
-        assert mode == TOOL_MODE_APPROVAL_REQUIRED, spec.name
+    # MCP требует approval по умолчанию; явный opt-in админа переводит в allowed (v2, D6).
+    mcp_default = await effective_mode(_session(), project_id=PROJECT_ID, spec=_mcp_spec())
+    assert mcp_default == TOOL_MODE_APPROVAL_REQUIRED
+    mcp_opt_in = await effective_mode(
+        _session({_mcp_spec().name: "allowed"}), project_id=PROJECT_ID, spec=_mcp_spec()
+    )
+    assert mcp_opt_in == TOOL_MODE_ALLOWED
 
 
 async def test_mandatory_approval_tool_can_be_disabled() -> None:
@@ -172,30 +197,29 @@ async def test_effective_modes_covers_all_specs() -> None:
 
 
 async def test_allowed_is_rejected_for_mandatory_tools() -> None:
-    """Режим allowed для обязательного тулза отклоняется (D3)."""
+    """Режим allowed отклоняется для системно-защищённого тулза (`approval_mandatory=True`)."""
 
-    for name in ("shell_exec", "git_push", "git_open_pr"):
-        with pytest.raises(ValidationError):
-            await set_tool_mode(
-                _session(),
-                workspace_id=WORKSPACE_ID,
-                project_id=PROJECT_ID,
-                spec=_spec(name),
-                mode=TOOL_MODE_ALLOWED,
-            )
-
-
-async def test_allowed_is_rejected_for_mcp_tools() -> None:
-    """Тулз MCP-сервера тоже требует человека: allowed отклоняется (D3, D8)."""
-
+    protected = ToolSpec(
+        name="protected_branch_force_push",
+        description="Системно защищённая операция",
+        default_mode=TOOL_MODE_APPROVAL_REQUIRED,
+        approval_mandatory=True,
+    )
     with pytest.raises(ValidationError):
         await set_tool_mode(
             _session(),
             workspace_id=WORKSPACE_ID,
             project_id=PROJECT_ID,
-            spec=_mcp_spec(),
+            spec=protected,
             mode=TOOL_MODE_ALLOWED,
         )
+
+
+async def test_allowed_is_rejected_for_mcp_tools() -> None:
+    """Тулз MCP требует подтверждения по умолчанию, но админ может явно разрешить его (v2, D6)."""
+
+    assert _mcp_spec().default_mode == TOOL_MODE_APPROVAL_REQUIRED
+    assert _mcp_spec().approval_mandatory is False
 
 
 async def test_unknown_mode_is_rejected() -> None:

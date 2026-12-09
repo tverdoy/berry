@@ -1,15 +1,4 @@
-"""Планы задач и их версии: сохранение валидной версии, статусы и чтение истории (D2, D7).
-
-План принадлежит задаче; версия неизменяема — изменение плана создаёт новую версию.
-Содержимое плана в события не попадает: публикуются идентификаторы, номер версии, статус
-и размер плана (D14). Версия без активного прогона становится `active`, прежняя активная
-уходит в `superseded`; версия во время прогона ждёт подтверждения человека (D7).
-
-Подтверждение версии создаётся здесь же, в той же транзакции: его вид — `plan_change`,
-срок — `BERRY_WORKFLOW_PLAN_APPROVAL_TIMEOUT_SECONDS`, а решение человека переводит
-версию в `active` или `rejected` и публикует `workflow.version_approved` или
-`workflow.version_rejected`. Переход прогона на новую версию делает движок.
-"""
+"""Планы задач и версии: валидация с `loc`, `plan_change` и атомарная подмена (v2, D2, D7)."""
 
 from __future__ import annotations
 
@@ -32,25 +21,46 @@ from app.office.contracts import APPROVAL_KIND_PLAN_CHANGE, NOTIFICATION_ACCEPTA
 from app.office.models import Approval, Task
 from app.office.notifications import create_notifications, get_recipient_resolver
 from app.office.workflow_signals import signal_advance
+from app.tools.models import ProjectToolPolicy
+from app.workflow.catalog import PlanDefinition
 from app.workflow.contracts import (
+    ATTEMPT_ACTIVE_STATUSES,
     ERROR_INVALID_PLAN,
+    ERROR_PLAN_CHANGE_CONFLICT,
     RUN_ACTIVE_STATUSES,
     VERSION_ACTIVE,
+    VERSION_EXPIRED,
     VERSION_PENDING_APPROVAL,
     VERSION_REJECTED,
     VERSION_SUPERSEDED,
 )
-from app.workflow.events import PLAN_CREATED, VERSION_CREATED
-from app.workflow.events import VERSION_APPROVED as EVENT_VERSION_APPROVED
-from app.workflow.events import VERSION_REJECTED as EVENT_VERSION_REJECTED
-from app.workflow.models import WorkflowPlan, WorkflowRun, WorkflowVersion
-from app.workflow.validation import PlanProblem, validate_plan
+from app.workflow.events import (
+    PLAN_CREATED,
+    PLAN_VERSION_ACTIVATED,
+    VERSION_CREATED,
+)
+from app.workflow.events import (
+    VERSION_APPROVED as EVENT_VERSION_APPROVED,
+)
+from app.workflow.events import (
+    VERSION_EXPIRED as EVENT_VERSION_EXPIRED,
+)
+from app.workflow.events import (
+    VERSION_REJECTED as EVENT_VERSION_REJECTED,
+)
+from app.workflow.models import ExecutionRun, NodeExecution, WorkflowPlan, WorkflowVersion
+from app.workflow.validation import (
+    PlanProblem,
+    has_command_gate,
+    validate_plan,
+    validate_plan_change,
+)
 
 log = get_logger(__name__)
 
 
 class InvalidPlanError(AppError):
-    """План не прошёл валидацию: код `invalid_plan` и список проблем для модели."""
+    """План не прошёл валидацию: код `invalid_plan` и список проблем с точными `loc`."""
 
     status_code = 400
     code = ERROR_INVALID_PLAN
@@ -60,12 +70,31 @@ class InvalidPlanError(AppError):
         super().__init__(
             details={
                 "problems": [
-                    {"code": problem.code, "message": problem.message, "node_key": problem.node_key}
+                    {
+                        "code": problem.code,
+                        "message": problem.message,
+                        "node_key": problem.node_key,
+                        "loc": list(problem.loc),
+                    }
                     for problem in problems
                 ]
             }
         )
         self.problems = problems
+
+
+class PlanChangeConflictError(ConflictError):
+    """Новая версия плана конфликтует с выполняемыми узлами активного прогона (409)."""
+
+    code = ERROR_PLAN_CHANGE_CONFLICT
+    message = "Новая версия плана удаляет или меняет тип активных узлов прогона"
+
+    def __init__(self, conflicting_node_keys: tuple[str, ...]) -> None:
+        super().__init__(
+            self.message,
+            details={"conflicting_node_keys": list(conflicting_node_keys)},
+        )
+        self.conflicting_node_keys = conflicting_node_keys
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,8 +113,6 @@ async def _task(
     task_id: uuid.UUID,
     for_update: bool = False,
 ) -> Task:
-    """Задача workspace; задача чужого workspace не раскрывается."""
-
     statement = select(Task).where(Task.id == task_id, Task.workspace_id == workspace_id)
     if for_update:
         statement = statement.with_for_update()
@@ -95,17 +122,26 @@ async def _task(
     return task
 
 
+async def _project_shell_exec_mode(session: AsyncSession, *, project_id: uuid.UUID) -> str | None:
+    """Эффективный режим `shell_exec` в проекте (если настроен в `project_tool_policies`)."""
+
+    mode = (
+        await session.execute(
+            select(ProjectToolPolicy.mode).where(
+                ProjectToolPolicy.project_id == project_id,
+                ProjectToolPolicy.tool_name == "shell_exec",
+            )
+        )
+    ).scalar_one_or_none()
+    return str(mode) if mode is not None else None
+
+
 async def get_plan(
     session: AsyncSession,
     *,
     workspace_id: uuid.UUID,
     task_id: uuid.UUID,
 ) -> TaskPlan:
-    """План задачи с активной версией и историей версий.
-
-    У задачи без плана и у задачи чужого workspace — 404: чужой план не раскрывается.
-    """
-
     task = await _task(session, workspace_id=workspace_id, task_id=task_id)
     plan = (
         await session.execute(select(WorkflowPlan).where(WorkflowPlan.task_id == task.id))
@@ -133,8 +169,6 @@ async def get_active_version(
     *,
     plan_id: uuid.UUID,
 ) -> WorkflowVersion | None:
-    """Активная версия плана; None, если активной версии нет."""
-
     return (
         await session.execute(
             select(WorkflowVersion).where(
@@ -146,18 +180,15 @@ async def get_active_version(
 
 
 async def _supersede_active(session: AsyncSession, *, plan_id: uuid.UUID) -> uuid.UUID | None:
-    """Прежняя активная версия уходит в историю: активной остаётся одна (D7).
-
-    Возврат — идентификатор прежней активной версии: он попадает в событие решения.
-    """
-
     previous = (
         (
             await session.execute(
-                select(WorkflowVersion).where(
+                select(WorkflowVersion)
+                .where(
                     WorkflowVersion.plan_id == plan_id,
                     WorkflowVersion.status == VERSION_ACTIVE,
                 )
+                .with_for_update()
             )
         )
         .scalars()
@@ -171,6 +202,52 @@ async def _supersede_active(session: AsyncSession, *, plan_id: uuid.UUID) -> uui
     return previous_id
 
 
+async def _active_run_for_task(
+    session: AsyncSession, *, task_id: uuid.UUID, for_update: bool = False
+) -> ExecutionRun | None:
+    stmt = select(ExecutionRun).where(
+        ExecutionRun.task_id == task_id,
+        ExecutionRun.status.in_(RUN_ACTIVE_STATUSES),
+    )
+    if for_update:
+        stmt = stmt.with_for_update()
+    return (await session.execute(stmt.limit(1))).scalar_one_or_none()
+
+
+async def _active_node_keys(session: AsyncSession, *, run_id: uuid.UUID) -> list[str]:
+    result = await session.execute(
+        select(NodeExecution.node_key).where(
+            NodeExecution.run_id == run_id,
+            NodeExecution.status.in_(ATTEMPT_ACTIVE_STATUSES),
+        )
+    )
+    return [str(row[0]) for row in result.all()]
+
+
+async def _check_plan_change_compatibility(
+    session: AsyncSession,
+    *,
+    active_run: ExecutionRun,
+    new_plan: PlanDefinition,
+) -> None:
+    """Проверяет совместимость версии с активными узлами `ExecutionRun` (409 при конфликте)."""
+
+    current_version = await session.get(WorkflowVersion, active_run.version_id)
+    if current_version is None:
+        return
+    active_keys = await _active_node_keys(session, run_id=active_run.id)
+    if not active_keys:
+        return
+    current_plan = PlanDefinition.model_validate(current_version.definition)
+    conflicts = validate_plan_change(
+        current_plan=current_plan,
+        new_plan=new_plan,
+        active_node_keys=active_keys,
+    )
+    if conflicts:
+        raise PlanChangeConflictError(conflicts)
+
+
 async def save_version(
     session: AsyncSession,
     *,
@@ -179,27 +256,32 @@ async def save_version(
     definition: Mapping[str, Any],
     known_roles: Collection[str],
     created_by_step_id: uuid.UUID | None = None,
+    created_by_execution_id: uuid.UUID | None = None,
     created_by_user_id: uuid.UUID | None = None,
     summary: str | None = None,
     settings: Settings | None = None,
+    from_approved_playbook: bool = False,
 ) -> WorkflowVersion:
-    """Сохраняет новую версию плана задачи: валидную, пронумерованную и неизменяемую (D2, D7).
-
-    Невалидный план не создаёт версию: вызывающий получает `InvalidPlanError` со списком
-    проблем. Первая версия и версия без активного прогона становятся `active`; версия при
-    активном прогоне получает `pending_approval`, подтверждение вида `plan_change` и ждёт
-    решения человека. Описание изменений (`summary`) хранится в подтверждении и в журнал
-    событий не попадает (D14).
-    """
+    """Сохраняет валидную версию DAG-плана, проверяя совместимость с активным прогоном."""
 
     config = settings or get_settings()
-    # Блокировка задачи сериализует параллельные сохранения: номер версии и смена активной
-    # версии считаются под одной блокировкой.
     task = await _task(session, workspace_id=workspace_id, task_id=task_id, for_update=True)
+    shell_mode = await _project_shell_exec_mode(session, project_id=task.project_id)
 
-    validation = validate_plan(definition, known_roles=frozenset(known_roles), settings=config)
+    validation = validate_plan(
+        definition,
+        known_roles=frozenset(known_roles),
+        settings=config,
+        shell_exec_mode=shell_mode,
+    )
     if validation.plan is None or validation.problems:
         raise InvalidPlanError(validation.problems)
+
+    active_run = await _active_run_for_task(session, task_id=task.id, for_update=True)
+    if active_run is not None:
+        await _check_plan_change_compatibility(
+            session, active_run=active_run, new_plan=validation.plan
+        )
 
     plan = (
         await session.execute(select(WorkflowPlan).where(WorkflowPlan.task_id == task.id))
@@ -233,18 +315,17 @@ async def save_version(
             select(func.max(WorkflowVersion.version)).where(WorkflowVersion.plan_id == plan.id)
         )
     ).scalar_one()
-    active_run = (
-        await session.execute(
-            select(WorkflowRun.id)
-            .where(
-                WorkflowRun.task_id == task.id,
-                WorkflowRun.status.in_(RUN_ACTIVE_STATUSES),
-            )
-            .limit(1)
-        )
-    ).scalar_one_or_none()
 
-    status = VERSION_PENDING_APPROVAL if active_run is not None else VERSION_ACTIVE
+    # Политика command_gate: если shell_exec = approval_required и план предложил агент
+    # вне утверждённого плейбука, версия не становится активной без одобрения администратора.
+    command_gate_needs_approval = (
+        has_command_gate(validation.plan)
+        and shell_mode == "approval_required"
+        and created_by_user_id is None
+        and not from_approved_playbook
+    )
+    needs_approval = active_run is not None or command_gate_needs_approval
+    status = VERSION_PENDING_APPROVAL if needs_approval else VERSION_ACTIVE
     if status == VERSION_ACTIVE:
         await _supersede_active(session, plan_id=plan.id)
 
@@ -252,9 +333,9 @@ async def save_version(
         plan_id=plan.id,
         version=(last_version or 0) + 1,
         status=status,
-        # В таблицу попадает нормализованный план: он прошёл схему и проверки.
         definition=validation.plan.model_dump(mode="json"),
         created_by_step_id=created_by_step_id,
+        created_by_execution_id=created_by_execution_id,
         created_by_user_id=created_by_user_id,
     )
     session.add(version)
@@ -285,7 +366,7 @@ async def save_version(
             project_id=task.project_id,
             task=task,
             version=version,
-            run_id=active_run,
+            execution_run_id=active_run.id,
             summary=summary,
             settings=config,
         )
@@ -299,24 +380,17 @@ async def _request_version_approval(
     project_id: uuid.UUID,
     task: Task,
     version: WorkflowVersion,
-    run_id: uuid.UUID,
+    execution_run_id: uuid.UUID,
     summary: str | None,
     settings: Settings,
 ) -> Approval:
-    """Создаёт подтверждение версии плана: версия ждёт решения человека (D7).
-
-    Подтверждение ссылается на задачу, прогон и версию, его срок —
-    `BERRY_WORKFLOW_PLAN_APPROVAL_TIMEOUT_SECONDS`. Описание изменений хранится в
-    подтверждении, но в события не попадает (D14).
-    """
-
     approval = await create_approval(
         session,
         workspace_id=workspace_id,
         kind=APPROVAL_KIND_PLAN_CHANGE,
         task_id=task.id,
         plan_version_id=version.id,
-        run_id=run_id,
+        execution_run_id=execution_run_id,
         project_id=project_id,
         summary=summary,
         timeout_seconds=settings.workflow_plan_approval_timeout_seconds,
@@ -341,13 +415,6 @@ async def _notify_version_deciders(
     task: Task,
     approval_id: uuid.UUID,
 ) -> None:
-    """Уведомляет участников с правом решения о новой версии плана (D7, D10).
-
-    Получатели — участники проекта с правом `approval.decide`. Без зарегистрированного
-    резолвера уведомление не создаётся, а подтверждение версии остаётся: откат из-за
-    отсутствия резолвера сорвал бы прогон.
-    """
-
     if get_recipient_resolver() is None:
         log.warning(
             "workflow.notification_resolver_missing",
@@ -376,55 +443,89 @@ async def decide_version(
     decided_by: uuid.UUID | None = None,
     now: datetime | None = None,
 ) -> WorkflowVersion:
-    """Решение человека по версии плана: подтверждение или отклонение (D7).
-
-    Подтверждение переводит версию в `active`, а прежнюю активную — в `superseded`;
-    отклонение переводит версию в `rejected`. Оба исхода публикуют событие в той же
-    транзакции: `workflow.version_approved` или `workflow.version_rejected`.
-    """
+    """Решение по версии плана: при одобрении атомарно переключает `ExecutionRun.version_id`."""
 
     if decision not in (DECISION_APPROVE, DECISION_DENY):
         raise ValidationError(f"Недопустимое решение по версии плана: {decision}")
     moment = now or datetime.now(UTC)
-    plan = await session.get(WorkflowPlan, version.plan_id)
+
+    locked_version = (
+        await session.execute(
+            select(WorkflowVersion).where(WorkflowVersion.id == version.id).with_for_update()
+        )
+    ).scalar_one_or_none()
+    if locked_version is None:
+        raise NotFoundError("Версия плана не найдена")
+    plan = await session.get(WorkflowPlan, locked_version.plan_id)
     if plan is None:
         raise NotFoundError("План не найден")
 
+    active_run = await _active_run_for_task(session, task_id=plan.task_id, for_update=True)
     previous_version_id: uuid.UUID | None = None
     if decision == DECISION_APPROVE:
-        # Прежняя активная версия уходит в историю до новой: активной остаётся одна (D7).
+        new_plan = PlanDefinition.model_validate(locked_version.definition)
+        if active_run is not None:
+            await _check_plan_change_compatibility(
+                session, active_run=active_run, new_plan=new_plan
+            )
         previous_version_id = await _supersede_active(session, plan_id=plan.id)
-        version.status = VERSION_ACTIVE
+        locked_version.status = VERSION_ACTIVE
         event_type = EVENT_VERSION_APPROVED
     else:
-        version.status = VERSION_REJECTED
+        locked_version.status = VERSION_REJECTED
         event_type = EVENT_VERSION_REJECTED
-    version.decided_by = decided_by
-    version.decided_at = moment
+
+    locked_version.decided_by = decided_by
+    locked_version.decided_at = moment
     await session.flush()
+
     await publish(
         session,
         event_type=event_type,
         payload={
-            "entity_id": str(version.id),
+            "entity_id": str(locked_version.id),
             "workspace_id": str(workspace_id),
             "project_id": str(plan.project_id),
             "task_id": str(plan.task_id),
             "plan_id": str(plan.id),
-            "version": version.version,
-            "status": version.status,
-            "approval_id": str(version.approval_id) if version.approval_id else None,
+            "version": locked_version.version,
+            "status": locked_version.status,
+            "approval_id": str(locked_version.approval_id) if locked_version.approval_id else None,
             "decided_by": str(decided_by) if decided_by is not None else None,
             "previous_version_id": (
                 str(previous_version_id) if previous_version_id is not None else None
             ),
         },
-        idempotency_key=f"workflow_version:{version.id}:{version.status}",
+        idempotency_key=f"workflow_version:{locked_version.id}:{locked_version.status}",
         workspace_id=workspace_id,
     )
-    # Решение по версии возвращает прогон в работу: сигнал движку (D10).
+
+    if decision == DECISION_APPROVE and active_run is not None:
+        # Атомарное переключение активного прогона на новую версию (уже запущенные узлы
+        # сохраняют свой `plan_version_id`).
+        prev_run_version = active_run.version_id
+        active_run.version_id = locked_version.id
+        await session.flush()
+        await publish(
+            session,
+            event_type=PLAN_VERSION_ACTIVATED,
+            payload={
+                "entity_id": str(active_run.id),
+                "workspace_id": str(workspace_id),
+                "project_id": str(plan.project_id),
+                "task_id": str(plan.task_id),
+                "run_id": str(active_run.id),
+                "plan_id": str(plan.id),
+                "previous_version_id": str(prev_run_version),
+                "version_id": str(locked_version.id),
+                "version": locked_version.version,
+            },
+            idempotency_key=f"execution_run:{active_run.id}:version:{locked_version.id}",
+            workspace_id=workspace_id,
+        )
+
     await signal_advance(session, task_id=plan.task_id)
-    return version
+    return locked_version
 
 
 async def expire_version(
@@ -434,16 +535,42 @@ async def expire_version(
     version: WorkflowVersion,
     now: datetime | None = None,
 ) -> WorkflowVersion:
-    """Истечение срока подтверждения: версия плана отклоняется (D7).
+    """Истечение срока подтверждения версии: переводит версию в `expired` (v2, D7)."""
 
-    Прогон продолжает исполнять прежнюю версию: переход прогона делает движок.
-    """
+    moment = now or datetime.now(UTC)
+    locked = (
+        await session.execute(
+            select(WorkflowVersion).where(WorkflowVersion.id == version.id).with_for_update()
+        )
+    ).scalar_one_or_none()
+    if locked is None:
+        raise NotFoundError("Версия плана не найдена")
+    if locked.status != VERSION_PENDING_APPROVAL:
+        return locked
+    plan = await session.get(WorkflowPlan, locked.plan_id)
+    if plan is None:
+        raise NotFoundError("План не найден")
 
-    return await decide_version(
+    locked.status = VERSION_EXPIRED
+    locked.decided_by = None
+    locked.decided_at = moment
+    await session.flush()
+    await publish(
         session,
+        event_type=EVENT_VERSION_EXPIRED,
+        payload={
+            "entity_id": str(locked.id),
+            "workspace_id": str(workspace_id),
+            "project_id": str(plan.project_id),
+            "task_id": str(plan.task_id),
+            "plan_id": str(plan.id),
+            "version": locked.version,
+            "status": locked.status,
+            "approval_id": str(locked.approval_id) if locked.approval_id else None,
+            "decided_by": None,
+            "previous_version_id": None,
+        },
+        idempotency_key=f"workflow_version:{locked.id}:{VERSION_EXPIRED}",
         workspace_id=workspace_id,
-        version=version,
-        decision=DECISION_DENY,
-        decided_by=None,
-        now=now,
     )
+    return locked

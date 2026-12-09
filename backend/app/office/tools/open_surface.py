@@ -17,6 +17,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.models import STREAM_SURFACE_OPEN, AgentSession
@@ -26,13 +27,14 @@ from app.office.models import Artifact, Task
 from app.office.notifications import RecipientResolver, get_recipient_resolver
 from app.office.surfaces import (
     ACTION_SURFACE_READ,
+    SETTINGS_SECTIONS,
     SurfaceDefinition,
     surface_definition,
     surface_path,
 )
 from app.office.tasks import OfficeError, OfficeValidationError
 from app.office.tools.base import office_session, parse_uuid, tool_failure, tool_success
-from app.tools.catalog import OPEN_SURFACE_SPEC
+from app.office.tools.specs import OPEN_SURFACE_SPEC
 from app.tools.contracts import ToolResult, ToolRunContext
 
 
@@ -71,6 +73,7 @@ class OpenSurfaceTool:
                     task_id=values.get("task_id"),
                     artifact_id=values.get("artifact_id"),
                     imp_id=values.get("imp_id"),
+                    section=values.get("section"),
                 )
                 if path is None:
                     raise OfficeValidationError(
@@ -109,7 +112,8 @@ async def _resolve_params(
     раскрываются.
     """
 
-    unknown = set(params) - set(definition.params)
+    allowed_params = set(definition.params) | set(definition.optional_params)
+    unknown = set(params) - allowed_params
     if unknown:
         raise OfficeValidationError(
             f"Неизвестные параметры поверхности: {', '.join(sorted(unknown))}",
@@ -124,6 +128,11 @@ async def _resolve_params(
                 f"Поверхность требует параметр {name}",
                 office_code=ERROR_INVALID_SURFACE,
             )
+        values[name] = await _resolve_param(session, ctx=ctx, name=name, raw=raw)
+    for name in definition.optional_params:
+        raw = params.get(name)
+        if raw in (None, ""):
+            continue
         values[name] = await _resolve_param(session, ctx=ctx, name=name, raw=raw)
     return values
 
@@ -150,21 +159,38 @@ async def _resolve_param(
             )
         return str(task.id)
 
-    if name == "imp_id":
-        # Локальный импорт: слой офиса не импортирует слой COO на уровне модуля.
-        from app.coo.models import Improvement
+    if name == "section":
+        section = str(raw).strip()
+        if section not in SETTINGS_SECTIONS:
+            raise OfficeValidationError(
+                f"Неизвестный раздел настроек: {section}",
+                office_code=ERROR_INVALID_SURFACE,
+            )
+        return section
 
-        improvement = await session.get(Improvement, parse_uuid(raw, field="imp_id"))
-        if (
-            improvement is None
-            or improvement.project_id != ctx.project_id
-            or improvement.workspace_id != ctx.workspace_id
-        ):
+    if name == "imp_id":
+        # Запрос без импорта `app.coo`: слой `app.office` полностью изолирован от `app.coo` (D7).
+        imp_uuid = parse_uuid(raw, field="imp_id")
+        row = (
+            await session.execute(
+                text(
+                    "SELECT id FROM improvements "
+                    "WHERE id = :imp_id AND project_id = :project_id "
+                    "AND workspace_id = :workspace_id"
+                ),
+                {
+                    "imp_id": imp_uuid,
+                    "project_id": ctx.project_id,
+                    "workspace_id": ctx.workspace_id,
+                },
+            )
+        ).first()
+        if row is None:
             raise OfficeValidationError(
                 "Предложение улучшения не найдено в проекте",
                 office_code=ERROR_INVALID_SURFACE,
             )
-        return str(improvement.id)
+        return str(imp_uuid)
 
     artifact = await session.get(Artifact, parse_uuid(raw, field="artifact_id"))
     if artifact is None or artifact.workspace_id != ctx.workspace_id:

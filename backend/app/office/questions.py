@@ -1,30 +1,15 @@
-"""Вопросы роли человеку: создание, ответ, ожидание в ходе, срок и отмена (D5, D11).
+"""Вопросы роли и безмодельных узлов `question` человеку (v2, D5, D11).
 
-Вопрос — "поднятая рука": роль спрашивает человека и ждёт ответа внутри хода. Пока
-ждём, ход опрашивает статус вопроса раз в `BERRY_OFFICE_QUESTION_POLL_SECONDS` и
-проверяет отмену хода; истёкший срок — не ошибка тулза, а отказ хода с кодом
-причины `question_timeout` (D5).
-
-Срок вопроса — минимум из `BERRY_OFFICE_QUESTION_TIMEOUT_SECONDS` и дедлайна хода:
-вопрос не живёт дольше хода, поэтому отказ с кодом `question_timeout` достижим всегда.
-В шаге не может быть двух ожидающих вопросов: частичный уникальный индекс базы —
-страховка от гонки, а проверка живёт в сервисе (D5).
-
-Событие журнала и поток различаются по составу. В журнал уходят только
-идентификаторы, статус, срок, кто ответил и длина ответа; текст вопроса, контекста и
-ответа в журнал, метрики, логи и спаны не попадают (D11). В потоке сессии текст
-вопроса и ответа есть: карточка вопроса в чате показывает его человеку, а ход
-получает ответ.
-
-Модуль импортирует `app.agent` (события потока, отмена хода) и `app.tools.contracts`
-(коды ожидания человека) — слой офиса не зависит от `app.identity` и не вызывает
-модели (D1).
+Polling-цикл `wait_for_answer` и `worker/pool.py` удалены:
+- в модельных ходах `ask_human` переводит ход в durable `waiting_human`, а `answer_question()`
+  атомарно ставит `agent.resume_turn`;
+- в безмодельных узлах `question` поля `step_id`, `session_id` и `turn_id` равны `None`,
+  а `answer_question()` ставит `execution.tick`;
+- при просроченном сроке `answer_question()` фиксирует `expired` в отдельной транзакции ДО 409.
 """
 
 from __future__ import annotations
 
-import asyncio
-import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -32,11 +17,16 @@ from typing import Any
 from sqlalchemy import select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.models import STREAM_QUESTION_ANSWERED, STREAM_QUESTION_ASKED
+from app.agent.models import (
+    STREAM_QUESTION_ANSWERED,
+    STREAM_QUESTION_ASKED,
+    TURN_WAITING_HUMAN,
+    AgentTurn,
+)
 from app.agent.stream import append_event, question_answered_data, question_asked_data
-from app.agent.turns import is_turn_cancelled
+from app.agent.turns import enqueue_resume_turn
 from app.core.config import get_settings
 from app.core.db import get_session_factory
 from app.core.errors import NotFoundError
@@ -71,27 +61,14 @@ from app.office.models import Question, Task, TaskStep
 from app.office.notifications import create_notifications, get_recipient_resolver
 from app.office.tasks import OfficeConflictError, OfficeValidationError, change_task_status
 from app.office.workflow_signals import signal_advance
-from app.tools.contracts import QuestionExpired, ToolCancelled
-from app.worker.pool import WAIT_KIND_QUESTION, waiting_slot
 
 log = get_logger(__name__)
 
-# Код ошибки слоя тулзов: аргументы вызова не проходят проверку.
-# Тот же код отдаёт `app/office/tools/base.py`; здесь он нужен сервису вопросов,
-# который проверяет текст вопроса.
 ERROR_INVALID_ARGUMENTS = "invalid_arguments"
-
-# Верхняя граница выборки вопросов за один запрос.
 MAX_QUESTIONS_LIMIT = 200
 
 
 def question_expiry(*, now: datetime, timeout_seconds: int, deadline: datetime | None) -> datetime:
-    """Срок ожидания ответа: минимум из настройки и дедлайна хода (D5).
-
-    Дедлайн ограничивает срок: вопрос не живёт дольше хода, поэтому отказ хода с
-    кодом `question_timeout` достижим всегда.
-    """
-
     expires = now + timedelta(seconds=timeout_seconds)
     if deadline is not None and deadline < expires:
         return deadline
@@ -103,32 +80,17 @@ async def create_question(
     *,
     workspace_id: uuid.UUID,
     task: Task,
-    step: TaskStep,
-    session_id: uuid.UUID,
-    turn_id: uuid.UUID,
+    step: TaskStep | None = None,
+    node_execution_id: uuid.UUID | None = None,
+    session_id: uuid.UUID | None = None,
+    turn_id: uuid.UUID | None = None,
     question: str,
     context: str | None = None,
     deadline: datetime | None = None,
     timeout_seconds: int | None = None,
     now: datetime | None = None,
 ) -> Question:
-    """Создаёт вопрос роли человеку и публикует события журнала и потока (D5).
-
-    Вопрос получает статус `pending`, срок ожидания и ссылки на задачу, шаг, сессию
-    и ход. Событие `question.asked` и событие потока `question_asked` публикуются
-    в той же транзакции, что и запись вопроса: откат отменяет и состояние, и журнал.
-
-    Ошибки (коды — из `app/office/contracts.py`, HTTP-код штатный):
-
-    | Ситуация | Ошибка | Код |
-    |---|---|---|
-    | пустой текст вопроса | `OfficeValidationError` | `invalid_arguments` |
-    | в шаге уже есть ожидающий вопрос | `OfficeConflictError` | `question_already_pending` |
-
-    Участникам проекта с правом ответа уходит уведомление: без резолвера
-    получателей вопрос создаётся, а в журнал уходит предупреждение — молча
-    пропущенное уведомление выглядит как "никто не ждёт" (D10).
-    """
+    """Создаёт вопрос человеку (модельный ход или безмодельный узел `question`)."""
 
     text = _question_text(question)
     settings = get_settings()
@@ -138,9 +100,18 @@ async def create_question(
     moment = now or datetime.now(UTC)
     expires_at = question_expiry(now=moment, timeout_seconds=timeout, deadline=deadline)
 
-    if await _pending_question(session, step_id=step.id) is not None:
+    if step is not None and await _pending_question_for_step(session, step_id=step.id) is not None:
         raise OfficeConflictError(
             "В шаге уже есть ожидающий вопрос",
+            office_code=ERROR_QUESTION_ALREADY_PENDING,
+        )
+    if (
+        node_execution_id is not None
+        and await _pending_question_for_node(session, node_execution_id=node_execution_id)
+        is not None
+    ):
+        raise OfficeConflictError(
+            "В узле уже есть ожидающий вопрос",
             office_code=ERROR_QUESTION_ALREADY_PENDING,
         )
 
@@ -148,7 +119,8 @@ async def create_question(
         workspace_id=workspace_id,
         project_id=task.project_id,
         task_id=task.id,
-        step_id=step.id,
+        step_id=step.id if step is not None else None,
+        node_execution_id=node_execution_id,
         session_id=session_id,
         turn_id=turn_id,
         question=text,
@@ -161,10 +133,8 @@ async def create_question(
     try:
         await session.flush()
     except IntegrityError as exc:
-        # Страховка базы: частичный уникальный индекс не даёт второму ожидающему
-        # вопросу в шаге появиться при гонке.
         raise OfficeConflictError(
-            "В шаге уже есть ожидающий вопрос",
+            "Уже есть ожидающий вопрос",
             office_code=ERROR_QUESTION_ALREADY_PENDING,
         ) from exc
 
@@ -176,33 +146,35 @@ async def create_question(
             "workspace_id": str(workspace_id),
             "project_id": str(task.project_id),
             "task_id": str(task.id),
-            "step_id": str(step.id),
-            "session_id": str(session_id),
-            "turn_id": str(turn_id),
+            "step_id": str(step.id) if step is not None else None,
+            "node_execution_id": str(node_execution_id) if node_execution_id is not None else None,
+            "session_id": str(session_id) if session_id is not None else None,
+            "turn_id": str(turn_id) if turn_id is not None else None,
             "status": QUESTION_PENDING,
             "expires_at": expires_at.isoformat(),
         },
         idempotency_key=f"question:{record.id}:asked",
         workspace_id=workspace_id,
     )
-    await append_event(
-        session,
-        session_id=session_id,
-        turn_id=turn_id,
-        type=STREAM_QUESTION_ASKED,
-        data=dict(
-            question_asked_data(
-                question_id=record.id,
-                turn_id=turn_id,
-                task_id=task.id,
-                step_id=step.id,
-                question=text,
-                status=QUESTION_PENDING,
-                expires_at=expires_at.isoformat(),
-                context=context or None,
-            )
-        ),
-    )
+    if session_id is not None and turn_id is not None:
+        await append_event(
+            session,
+            session_id=session_id,
+            turn_id=turn_id,
+            type=STREAM_QUESTION_ASKED,
+            data=dict(
+                question_asked_data(
+                    question_id=record.id,
+                    turn_id=turn_id,
+                    task_id=task.id,
+                    step_id=step.id if step is not None else (node_execution_id or record.id),
+                    question=text,
+                    status=QUESTION_PENDING,
+                    expires_at=expires_at.isoformat(),
+                    context=context or None,
+                )
+            ),
+        )
     await _notify_answerers(
         session,
         workspace_id=workspace_id,
@@ -210,7 +182,15 @@ async def create_question(
         task_id=task.id,
         question_id=record.id,
     )
-    await _wait_for_human(session, workspace_id=workspace_id, task=task, step=step)
+    if step is not None:
+        await _wait_for_human_step(session, workspace_id=workspace_id, task=task, step=step)
+    elif task.status not in TASK_FINAL_STATUSES and task.status != TASK_AWAITING_ACCEPTANCE:
+        await change_task_status(
+            session,
+            workspace_id=workspace_id,
+            task=task,
+            new_status=TASK_BLOCKED_ON_HUMAN,
+        )
     return record
 
 
@@ -222,12 +202,7 @@ async def answer_question(
     answered_by: uuid.UUID | None = None,
     now: datetime | None = None,
 ) -> Question:
-    """Принимает ответ человека на ожидающий вопрос (D5).
-
-    Переход атомарный: статус меняется условным `UPDATE` из `pending`, поэтому
-    параллельный ответ не переписывает уже данный и получает конфликт (409).
-    Ответ сохраняется с автором и временем; в журнал уходит только его длина (D11).
-    """
+    """Принимает ответ на ожидающий вопрос; при просрочке фиксирует `expired` ДО 409."""
 
     text = (answer or "").strip()
     if not text:
@@ -236,6 +211,12 @@ async def answer_question(
             office_code=ERROR_INVALID_ARGUMENTS,
         )
     moment = now or datetime.now(UTC)
+    if question.status == QUESTION_PENDING and moment >= question.expires_at:
+        expired = await _expire_isolated(session, question=question)
+        if expired:
+            raise OfficeConflictError("Срок ожидания ответа на вопрос истёк")
+        raise OfficeConflictError("По вопросу уже дан ответ")
+
     result = await session.execute(
         update(Question)
         .where(Question.id == question.id, Question.status == QUESTION_PENDING)
@@ -248,8 +229,14 @@ async def answer_question(
         .execution_options(synchronize_session=False)
     )
     if not (isinstance(result, CursorResult) and result.rowcount > 0):
+        stored_existing = await _reload(session, question.id)
+        if stored_existing.status == QUESTION_EXPIRED:
+            raise OfficeConflictError("Срок ожидания ответа на вопрос истёк")
         raise OfficeConflictError("По вопросу уже дан ответ")
     stored = await _reload(session, question.id)
+
+    wait_seconds = max(0.0, (moment - stored.asked_at).total_seconds())
+    record_office_question(result=QUESTION_ANSWERED, wait_seconds=wait_seconds)
 
     await publish(
         session,
@@ -259,9 +246,12 @@ async def answer_question(
             "workspace_id": str(stored.workspace_id),
             "project_id": str(stored.project_id),
             "task_id": str(stored.task_id),
-            "step_id": str(stored.step_id),
-            "session_id": str(stored.session_id),
-            "turn_id": str(stored.turn_id),
+            "step_id": str(stored.step_id) if stored.step_id is not None else None,
+            "node_execution_id": (
+                str(stored.node_execution_id) if stored.node_execution_id is not None else None
+            ),
+            "session_id": str(stored.session_id) if stored.session_id is not None else None,
+            "turn_id": str(stored.turn_id) if stored.turn_id is not None else None,
             "status": QUESTION_ANSWERED,
             "answered_by": str(answered_by) if answered_by is not None else None,
             "answer_length": len(text),
@@ -269,39 +259,36 @@ async def answer_question(
         idempotency_key=f"question:{stored.id}:answered",
         workspace_id=stored.workspace_id,
     )
-    await append_event(
-        session,
-        session_id=stored.session_id,
-        turn_id=stored.turn_id,
-        type=STREAM_QUESTION_ANSWERED,
-        data=dict(
-            question_answered_data(
-                question_id=stored.id,
-                turn_id=stored.turn_id,
-                task_id=stored.task_id,
-                step_id=stored.step_id,
-                answer=text,
-                status=QUESTION_ANSWERED,
-                answered_by=str(answered_by) if answered_by is not None else None,
-                answered_at=moment.isoformat(),
-            )
-        ),
-    )
+    if stored.session_id is not None and stored.turn_id is not None:
+        await append_event(
+            session,
+            session_id=stored.session_id,
+            turn_id=stored.turn_id,
+            type=STREAM_QUESTION_ANSWERED,
+            data=dict(
+                question_answered_data(
+                    question_id=stored.id,
+                    turn_id=stored.turn_id,
+                    task_id=stored.task_id,
+                    step_id=stored.step_id or stored.node_execution_id or stored.id,
+                    answer=text,
+                    status=QUESTION_ANSWERED,
+                    answered_by=str(answered_by) if answered_by is not None else None,
+                    answered_at=moment.isoformat(),
+                )
+            ),
+        )
+        turn = await session.get(AgentTurn, stored.turn_id)
+        if turn is not None and turn.status == TURN_WAITING_HUMAN:
+            await enqueue_resume_turn(session, turn=turn)
+
     await signal_advance(session, task_id=stored.task_id)
-    await _resume_step(session, workspace_id=stored.workspace_id, step_id=stored.step_id)
+    if stored.step_id is not None:
+        await _resume_step(session, workspace_id=stored.workspace_id, step_id=stored.step_id)
     return stored
 
 
-async def expire_question(
-    session: AsyncSession,
-    *,
-    question: Question,
-) -> Question:
-    """Переводит вопрос в `expired`: срок ожидания истёк (D5).
-
-    Переход атомарный: ответ, уже данный человеком, отменой не переписывается.
-    """
-
+async def expire_question(session: AsyncSession, *, question: Question) -> Question:
     return await _close(
         session,
         question=question,
@@ -310,16 +297,7 @@ async def expire_question(
     )
 
 
-async def cancel_question(
-    session: AsyncSession,
-    *,
-    question: Question,
-) -> Question:
-    """Переводит question в `cancelled`: ход завершился или отменён (D5).
-
-    Переход атомарный: ответ, уже данный человеком, отменой не переписывается.
-    """
-
+async def cancel_question(session: AsyncSession, *, question: Question) -> Question:
     return await _close(
         session,
         question=question,
@@ -328,19 +306,28 @@ async def cancel_question(
     )
 
 
-async def cancel_pending_questions(
-    session: AsyncSession,
-    *,
-    turn_id: uuid.UUID,
-) -> int:
-    """Отменяет ожидающие вопросы хода: он завершился в любом исходе (D5, D17).
-
-    Возвращает число отменённых вопросов: уже отвеченные и истёкшие не меняются.
-    """
-
+async def cancel_pending_questions(session: AsyncSession, *, turn_id: uuid.UUID) -> int:
     result = await session.execute(
         select(Question).where(
             Question.turn_id == turn_id,
+            Question.status == QUESTION_PENDING,
+        )
+    )
+    questions = list(result.scalars().all())
+    cancelled = 0
+    for question in questions:
+        stored = await cancel_question(session, question=question)
+        if stored.status == QUESTION_CANCELLED:
+            cancelled += 1
+    return cancelled
+
+
+async def cancel_node_questions(session: AsyncSession, *, node_execution_id: uuid.UUID) -> int:
+    """Отменяет ожидающие вопросы конкретного `NodeExecution`."""
+
+    result = await session.execute(
+        select(Question).where(
+            Question.node_execution_id == node_execution_id,
             Question.status == QUESTION_PENDING,
         )
     )
@@ -361,11 +348,6 @@ async def list_project_questions(
     status: str | None = None,
     limit: int = 50,
 ) -> list[Question]:
-    """Вопросы проекта: от свежих к старым, с фильтром по статусу и лимитом.
-
-    Чужой workspace не раскрывается: выборка идёт по workspace и проекту.
-    """
-
     if status is not None and status not in QUESTION_STATUSES:
         raise OfficeValidationError(
             f"Недопустимый статус вопроса: {status}",
@@ -383,80 +365,27 @@ async def list_project_questions(
     return list((await session.execute(stmt)).scalars().all())
 
 
-async def wait_for_answer(
-    *,
-    question_id: uuid.UUID,
-    turn_id: uuid.UUID,
-    workspace_id: uuid.UUID,
-    session_factory: async_sessionmaker[AsyncSession] | None = None,
-    poll_seconds: float | None = None,
-) -> Question:
-    """Ждёт ответа человека: опрос, срок ожидания и отмена хода (D5).
-
-    Возвращает отвеченный вопрос. Истечение срока поднимает `QuestionExpired` — ход
-    отказывает с кодом причины `question_timeout`; отмена хода — `ToolCancelled`.
-    Оба поднимаются сервисом ожидания: исполнитель и рантайм сами переводят ход в
-    отказ или отмену, поэтому тулз их не перехватывает (D5).
-
-    Пока ход ждёт ответа, он не держит слот активного пула воркера: ход занимает слот
-    пула ожидания и возвращается в активный пул после ответа (D8).
-    """
-
-    factory = session_factory or get_session_factory()
-    settings = get_settings()
-    interval = poll_seconds if poll_seconds is not None else settings.office_question_poll_seconds
-    started = time.monotonic()
-    question = await _load(factory, question_id, workspace_id=workspace_id)
-    async with waiting_slot(turn_id=turn_id, kind=WAIT_KIND_QUESTION):
-        while True:
-            if question.status == QUESTION_ANSWERED:
-                record_office_question(
-                    result=QUESTION_ANSWERED, wait_seconds=time.monotonic() - started
-                )
-                return question
-            if question.status == QUESTION_EXPIRED:
-                record_office_question(
-                    result=QUESTION_EXPIRED, wait_seconds=time.monotonic() - started
-                )
-                raise QuestionExpired("Срок ожидания ответа на вопрос истёк")
-            if question.status == QUESTION_CANCELLED:
-                record_office_question(
-                    result=QUESTION_CANCELLED, wait_seconds=time.monotonic() - started
-                )
-                raise ToolCancelled("Вопрос отменён")
-            now = datetime.now(UTC)
-            if now >= question.expires_at:
-                expired = await _expire_in_own_transaction(factory, question_id=question_id)
-                if not expired:
-                    # Ответ или отмена пришли раньше истечения срока: возвращаем их, а не отказ.
-                    current = await _load(factory, question_id, workspace_id=workspace_id)
-                    if current.status == QUESTION_ANSWERED:
-                        record_office_question(
-                            result=QUESTION_ANSWERED, wait_seconds=time.monotonic() - started
-                        )
-                        return current
-                    if current.status == QUESTION_CANCELLED:
-                        record_office_question(
-                            result=QUESTION_CANCELLED, wait_seconds=time.monotonic() - started
-                        )
-                        raise ToolCancelled("Вопрос отменён")
-                record_office_question(
-                    result=QUESTION_EXPIRED, wait_seconds=time.monotonic() - started
-                )
-                raise QuestionExpired("Срок ожидания ответа на вопрос истёк")
-            if await _turn_cancelled(factory, turn_id):
-                await _cancel_in_own_transaction(factory, question_id=question_id)
-                record_office_question(
-                    result=QUESTION_CANCELLED, wait_seconds=time.monotonic() - started
-                )
-                raise ToolCancelled("Ход отменён во время ожидания ответа")
-            await asyncio.sleep(interval)
-            question = await _load(factory, question_id, workspace_id=workspace_id)
+async def _expire_isolated(session: AsyncSession, *, question: Question) -> bool:
+    factory = get_session_factory()
+    async with factory() as exp_session:
+        fresh = await exp_session.get(Question, question.id)
+        if fresh is not None:
+            stored = await expire_question(exp_session, question=fresh)
+            if stored.status == QUESTION_EXPIRED and stored.turn_id is not None:
+                turn = await exp_session.get(AgentTurn, stored.turn_id)
+                if turn is not None and turn.status == TURN_WAITING_HUMAN:
+                    await enqueue_resume_turn(exp_session, turn=turn)
+            await exp_session.commit()
+            await session.refresh(question)
+            return stored.status == QUESTION_EXPIRED
+    stored = await expire_question(session, question=question)
+    if stored.status == QUESTION_EXPIRED:
+        await session.commit()
+        return True
+    return False
 
 
 def _question_text(question: Any) -> str:
-    """Текст вопроса: непустой. Пустой вопрос — `invalid_arguments`."""
-
     if not isinstance(question, str):
         raise OfficeValidationError(
             "Текст вопроса должен быть строкой",
@@ -474,13 +403,6 @@ def _question_text(question: Any) -> str:
 async def _resume_step(
     session: AsyncSession, *, workspace_id: uuid.UUID, step_id: uuid.UUID
 ) -> None:
-    """Возвращает шаг вопроса в работу: `waiting_human` -> `running` (D5).
-
-    Шаг, который не ждёт человека, не меняется. Локальный импорт шагов: модуль шагов
-    импортирует задачи, а вопросы уже зависят от них — прямой импорт вверху создал бы
-    цикл при подключении ожидания человека к шагу.
-    """
-
     from app.office.steps import resume_step
 
     step = await session.get(TaskStep, step_id)
@@ -489,21 +411,13 @@ async def _resume_step(
     await resume_step(session, workspace_id=workspace_id, step=step)
 
 
-async def _wait_for_human(
+async def _wait_for_human_step(
     session: AsyncSession, *, workspace_id: uuid.UUID, task: Task, step: TaskStep
 ) -> None:
-    """Шаг ждёт человека: `waiting_human`, задача — `blocked_on_human` (D5).
-
-    Локальный импорт шагов: модуль шагов импортирует задачи, а вопросы уже зависят от
-    них — прямой импорт вверху создал бы цикл.
-    """
-
     from app.office.steps import STEP_REASON_QUESTION, wait_for_human
 
     await wait_for_human(session, workspace_id=workspace_id, step=step, reason=STEP_REASON_QUESTION)
     if task.status not in TASK_FINAL_STATUSES and task.status != TASK_AWAITING_ACCEPTANCE:
-        # Задача, уже ждущая приёмки, вопросом не переписывается: приёмку решает человек,
-        # и ответ на вопрос не должен снять её ожидание (D5).
         await change_task_status(
             session,
             workspace_id=workspace_id,
@@ -512,13 +426,24 @@ async def _wait_for_human(
         )
 
 
-async def _pending_question(session: AsyncSession, *, step_id: uuid.UUID) -> Question | None:
-    """Ожидающий вопрос шага: он один (D5)."""
+async def _pending_question_for_step(
+    session: AsyncSession, *, step_id: uuid.UUID
+) -> Question | None:
+    stmt = (
+        select(Question)
+        .where(Question.step_id == step_id, Question.status == QUESTION_PENDING)
+        .limit(1)
+    )
+    return (await session.execute(stmt)).scalars().first()
 
+
+async def _pending_question_for_node(
+    session: AsyncSession, *, node_execution_id: uuid.UUID
+) -> Question | None:
     stmt = (
         select(Question)
         .where(
-            Question.step_id == step_id,
+            Question.node_execution_id == node_execution_id,
             Question.status == QUESTION_PENDING,
         )
         .limit(1)
@@ -534,12 +459,6 @@ async def _notify_answerers(
     task_id: uuid.UUID,
     question_id: uuid.UUID,
 ) -> None:
-    """Создаёт уведомление участникам с правом ответа (D10).
-
-    Без зарегистрированного резолвера получателей уведомление не создаётся, а
-    вопрос остаётся: переход задачи не откатывается из-за отсутствия резолвера.
-    """
-
     if get_recipient_resolver() is None:
         log.warning(
             "office.notification_resolver_missing",
@@ -566,12 +485,6 @@ async def _close(
     status: str,
     event_type: str,
 ) -> Question:
-    """Закрывает вопрос условным переходом и публикует событие журнала (D5).
-
-    Переход атомарный: если ответ уже дан, статус не меняется и событие не
-    публикуется.
-    """
-
     result = await session.execute(
         update(Question)
         .where(Question.id == question.id, Question.status == QUESTION_PENDING)
@@ -589,9 +502,12 @@ async def _close(
             "workspace_id": str(stored.workspace_id),
             "project_id": str(stored.project_id),
             "task_id": str(stored.task_id),
-            "step_id": str(stored.step_id),
-            "session_id": str(stored.session_id),
-            "turn_id": str(stored.turn_id),
+            "step_id": str(stored.step_id) if stored.step_id is not None else None,
+            "node_execution_id": (
+                str(stored.node_execution_id) if stored.node_execution_id is not None else None
+            ),
+            "session_id": str(stored.session_id) if stored.session_id is not None else None,
+            "turn_id": str(stored.turn_id) if stored.turn_id is not None else None,
             "status": status,
         },
         idempotency_key=f"question:{stored.id}:{status}",
@@ -601,69 +517,7 @@ async def _close(
 
 
 async def _reload(session: AsyncSession, question_id: uuid.UUID) -> Question:
-    """Читает вопрос заново: статус мог изменить другой участник."""
-
     stored = await session.get(Question, question_id, populate_existing=True)
     if stored is None:
         raise NotFoundError("Вопрос не найден")
     return stored
-
-
-async def _load(
-    factory: async_sessionmaker[AsyncSession],
-    question_id: uuid.UUID,
-    *,
-    workspace_id: uuid.UUID,
-) -> Question:
-    """Читает вопрос заново: ответ мог прийти в другой сессии."""
-
-    async with factory() as session:
-        question = await session.get(Question, question_id)
-        if question is None or question.workspace_id != workspace_id:
-            raise NotFoundError("Вопрос не найден")
-        return question
-
-
-async def _turn_cancelled(factory: async_sessionmaker[AsyncSession], turn_id: uuid.UUID) -> bool:
-    async with factory() as session:
-        return await is_turn_cancelled(session, turn_id)
-
-
-async def _expire_in_own_transaction(
-    factory: async_sessionmaker[AsyncSession],
-    *,
-    question_id: uuid.UUID,
-) -> bool:
-    """Переводит вопрос в `expired` в отдельной транзакции.
-
-    Возврат — признак выполненного перехода: `False` означает, что ответ принят
-    раньше и переписывать его нельзя.
-    """
-
-    async with factory() as session:
-        question = await session.get(Question, question_id)
-        if question is None:
-            return False
-        stored = await expire_question(session, question=question)
-        await session.commit()
-        return stored.status == QUESTION_EXPIRED
-
-
-async def _cancel_in_own_transaction(
-    factory: async_sessionmaker[AsyncSession],
-    *,
-    question_id: uuid.UUID,
-) -> bool:
-    """Переводит вопрос в `cancelled` в отдельной транзакции.
-
-    Возврат — признак выполненного перехода: `False` означает, что ответ принят
-    раньше и переписывать его нельзя.
-    """
-
-    async with factory() as session:
-        question = await session.get(Question, question_id)
-        if question is None:
-            return False
-        stored = await cancel_question(session, question=question)
-        await session.commit()
-        return stored.status == QUESTION_CANCELLED

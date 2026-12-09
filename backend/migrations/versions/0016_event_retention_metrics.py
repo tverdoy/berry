@@ -42,7 +42,9 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     # События класса metrics в старой схеме не представимы: они переводятся в default,
-    # события классов default и audit сохраняются.
+    # события классов default и audit сохраняются. Триггер append-only временно снимается
+    # в рамках транзакции отката и восстанавливается сразу после обновления.
+    op.execute(sa.text("DROP TRIGGER IF EXISTS events_append_only ON events"))
     op.execute(
         sa.text("UPDATE events SET retention_class = 'default' WHERE retention_class = 'metrics'")
     )
@@ -51,4 +53,10 @@ def downgrade() -> None:
         op.f("ck_events_events_retention_class"),
         "events",
         _in_clause("retention_class", OLD_RETENTION_CLASSES),
+    )
+    op.execute(
+        sa.text(
+            "CREATE TRIGGER events_append_only BEFORE UPDATE OR DELETE ON events "
+            "FOR EACH ROW EXECUTE FUNCTION events_append_only()"
+        )
     )

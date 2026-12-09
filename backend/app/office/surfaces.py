@@ -50,16 +50,24 @@ PARAM_PLACEHOLDERS: dict[str, str] = {
     "imp_id": PLACEHOLDER_IMP,
 }
 
+# Допустимые разделы поверхности `settings` (`?section=...`, v2, D11).
+SETTINGS_SECTIONS: tuple[str, ...] = (
+    "general",
+    "tools",
+    "roles",
+    "playbooks",
+    "environment",
+    "repository",
+    "mcp",
+    "providers",
+)
+
 _PLACEHOLDER_PATTERN = re.compile(r"\{(\w+)\}")
 
 
 @dataclass(frozen=True, slots=True)
 class SurfaceDefinition:
-    """Описание одной поверхности интерфейса.
-
-    `route` — канонический адрес с плейсхолдерами, `shell_path` — путь внутри
-    оболочки проекта. Оба совпадают с клиентским реестром поверхностей (D11).
-    """
+    """Описание одной поверхности интерфейса."""
 
     key: str
     title: str
@@ -68,6 +76,7 @@ class SurfaceDefinition:
     shell_path: str
     read_permission: str
     params: tuple[str, ...]
+    optional_params: tuple[str, ...] = ()
 
 
 SURFACE_DEFINITIONS: tuple[SurfaceDefinition, ...] = (
@@ -133,6 +142,7 @@ SURFACE_DEFINITIONS: tuple[SurfaceDefinition, ...] = (
         shell_path="settings",
         read_permission=ACTION_TOOL_READ,
         params=(),
+        optional_params=("section",),
     ),
     SurfaceDefinition(
         key="coo",
@@ -200,12 +210,9 @@ def surface_path(
     task_id: str | None = None,
     artifact_id: str | None = None,
     imp_id: str | None = None,
+    section: str | None = None,
 ) -> str | None:
-    """Адрес поверхности по значениям параметров; неизвестная поверхность — `None`.
-
-    Это основа deep-link из ответа ассистента: адрес должен совпадать с маршрутом
-    клиентского реестра поверхностей (D11).
-    """
+    """Адрес поверхности по значениям параметров; неизвестная поверхность — `None`."""
 
     definition = surface_definition(key)
     if definition is None:
@@ -220,4 +227,7 @@ def surface_path(
         values[PLACEHOLDER_ARTIFACT] = artifact_id
     if imp_id is not None:
         values[PLACEHOLDER_IMP] = imp_id
-    return surface_route(definition, values)
+    path = surface_route(definition, values)
+    if key == "settings" and section:
+        path = f"{path}?section={section}"
+    return path

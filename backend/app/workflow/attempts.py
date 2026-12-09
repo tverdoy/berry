@@ -1,12 +1,4 @@
-"""Попытка ноды плана: создание, lease, heartbeat, срок, ретраи и идемпотентность (D8, D13).
-
-Попытка — единица исполнения ноды: у прогона не больше одной активной попытки, а номер
-попытки задаёт порядок повторов ноды. Исполнитель берёт попытку под lease, продлевает
-его heartbeat'ом и освобождает при завершении; истёкший lease означает потерю исполнителя.
-
-Содержимое payload попытки в события, метрики и спаны не попадает: публикуется только
-размер (D14). Все изменения идут в транзакции вызывающего: коммит — у вызывающего.
-"""
+"""Исполнения узлов DAG (`NodeExecution`): создание, lease, `visit_seq`/`retry_seq` (v2, D1, D3)."""
 
 from __future__ import annotations
 
@@ -28,7 +20,14 @@ from app.observability.metrics import record_workflow_node_attempt
 from app.tools.contracts import SANDBOX_STOPPED
 from app.tools.events import SANDBOX_RUN_STOPPED
 from app.tools.models import SandboxRun
-from app.workflow.budgets import BudgetExhaustedError, check_budget
+from app.workflow.budgets import (
+    BudgetExhaustedError,
+    CircuitBreakerOpenError,
+    IterationLimitReachedError,
+    check_budget,
+    check_limits,
+    circuit_breaker_status,
+)
 from app.workflow.catalog import AgentNode, PlanNode
 from app.workflow.contracts import (
     ATTEMPT_ACTIVE_STATUSES,
@@ -43,55 +42,77 @@ from app.workflow.contracts import (
     RETRYABLE_ATTEMPT_ERROR_CODES,
     RUN_ACTIVE_STATUSES,
 )
-from app.workflow.events import ATTEMPT_FINISHED, ATTEMPT_STARTED
-from app.workflow.models import NodeAttempt, WorkflowRun
+from app.workflow.events import NODE_FINISHED, NODE_STARTED
+from app.workflow.models import ExecutionRun, NodeExecution
 
-# Причина остановки песочницы хода по отмене или таймауту ноды (D8).
 REASON_CANCELLED = "cancelled"
 
 
 class AttemptConflictError(ConflictError):
-    """У прогона уже есть активная попытка или попытку взял другой исполнитель (D8)."""
+    """Узел уже активен или его взял другой исполнитель."""
 
 
-async def get_attempt(session: AsyncSession, *, attempt_id: uuid.UUID) -> NodeAttempt:
-    """Попытка по идентификатору; 404, если попытки нет."""
-
-    attempt = await session.get(NodeAttempt, attempt_id)
-    if attempt is None:
-        raise ConflictError(f"Попытка не найдена: {attempt_id}")
-    return attempt
+async def get_attempt(session: AsyncSession, *, attempt_id: uuid.UUID) -> NodeExecution:
+    execution = await session.get(NodeExecution, attempt_id)
+    if execution is None:
+        raise ConflictError(f"Узел исполнения не найден: {attempt_id}")
+    return execution
 
 
-async def active_attempt(session: AsyncSession, *, run: WorkflowRun) -> NodeAttempt | None:
-    """Активная попытка прогона; None, если её нет."""
-
-    stmt = select(NodeAttempt).where(
-        NodeAttempt.run_id == run.id,
-        NodeAttempt.status.in_(ATTEMPT_ACTIVE_STATUSES),
-    )
-    return (await session.execute(stmt)).scalar_one_or_none()
-
-
-async def list_attempts(session: AsyncSession, *, run: WorkflowRun) -> list[NodeAttempt]:
-    """Попытки прогона в порядке создания."""
+async def active_executions(session: AsyncSession, *, run: ExecutionRun) -> list[NodeExecution]:
+    """Все активные узлы прогона (может быть несколько при `parallel_fanout`)."""
 
     stmt = (
-        select(NodeAttempt)
-        .where(NodeAttempt.run_id == run.id)
-        .order_by(NodeAttempt.created_at, NodeAttempt.node_key, NodeAttempt.attempt)
+        select(NodeExecution)
+        .where(
+            NodeExecution.run_id == run.id,
+            NodeExecution.status.in_(ATTEMPT_ACTIVE_STATUSES),
+        )
+        .order_by(NodeExecution.created_at, NodeExecution.id)
     )
     return list((await session.execute(stmt)).scalars().all())
 
 
-async def next_attempt_number(session: AsyncSession, *, run: WorkflowRun, node_key: str) -> int:
-    """Следующий номер попытки ноды: число уже созданных попыток плюс один."""
+async def active_attempt(session: AsyncSession, *, run: ExecutionRun) -> NodeExecution | None:
+    """Первый активный узел прогона; None, если активных узлов нет."""
+
+    items = await active_executions(session, run=run)
+    return items[0] if items else None
+
+
+async def list_attempts(session: AsyncSession, *, run: ExecutionRun) -> list[NodeExecution]:
+    """Все узлы исполнения прогона в детерминированном порядке создания."""
+
+    stmt = (
+        select(NodeExecution)
+        .where(NodeExecution.run_id == run.id)
+        .order_by(NodeExecution.created_at, NodeExecution.node_key, NodeExecution.attempt)
+    )
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def next_visit_seq(session: AsyncSession, *, run: ExecutionRun, node_key: str) -> int:
+    """Следующий номер визита узла (`visit_seq`), растущий при rework."""
 
     current = (
         await session.execute(
-            select(func.coalesce(func.max(NodeAttempt.attempt), 0)).where(
-                NodeAttempt.run_id == run.id,
-                NodeAttempt.node_key == node_key,
+            select(func.coalesce(func.max(NodeExecution.visit_seq), 0)).where(
+                NodeExecution.run_id == run.id,
+                NodeExecution.node_key == node_key,
+            )
+        )
+    ).scalar_one()
+    return int(current) + 1
+
+
+async def next_attempt_number(session: AsyncSession, *, run: ExecutionRun, node_key: str) -> int:
+    """Монотонный номер исполнения узла в прогоне."""
+
+    current = (
+        await session.execute(
+            select(func.coalesce(func.max(NodeExecution.attempt), 0)).where(
+                NodeExecution.run_id == run.id,
+                NodeExecution.node_key == node_key,
             )
         )
     ).scalar_one()
@@ -101,99 +122,128 @@ async def next_attempt_number(session: AsyncSession, *, run: WorkflowRun, node_k
 async def create_attempt(
     session: AsyncSession,
     *,
-    run: WorkflowRun,
+    run: ExecutionRun,
     node: PlanNode,
     input_payload: Mapping[str, Any] | None = None,
-    attempt_number: int | None = None,
-) -> NodeAttempt:
-    """Создаёт попытку ноды плана и публикует `workflow.attempt_started` (D8).
-
-    Повторный вызов с тем же номером возвращает существующую попытку: запись и событие
-    не дублируются. Пока у прогона есть активная попытка, новая не создаётся.
-    Перед созданием проверяется бюджет прогона: при исчерпании попытка не создаётся.
-    """
+    visit_seq: int | None = None,
+    retry_seq: int = 0,
+    fanout_group_id: uuid.UUID | None = None,
+    parent_execution_id: uuid.UUID | None = None,
+    from_role: str | None = None,
+    source: str = "agent",
+    git_branch: str | None = None,
+    check_breaker: bool = True,
+) -> NodeExecution:
+    """Создаёт `NodeExecution` с проверкой бюджета, `max_iterations` и `circuit_breaker`."""
 
     if run.status not in RUN_ACTIVE_STATUSES:
-        raise AttemptConflictError("Прогон не активен: попытка не создаётся")
+        raise AttemptConflictError("Прогон не активен: узел не создаётся")
 
-    if attempt_number is not None:
-        existing = (
-            await session.execute(
-                select(NodeAttempt).where(
-                    NodeAttempt.run_id == run.id,
-                    NodeAttempt.node_key == node.key,
-                    NodeAttempt.attempt == attempt_number,
-                )
+    target_visit = (
+        visit_seq
+        if visit_seq is not None
+        else await next_visit_seq(session, run=run, node_key=node.key)
+    )
+    existing = (
+        await session.execute(
+            select(NodeExecution).where(
+                NodeExecution.run_id == run.id,
+                NodeExecution.node_key == node.key,
+                NodeExecution.visit_seq == target_visit,
+                NodeExecution.retry_seq == retry_seq,
             )
-        ).scalar_one_or_none()
-        if existing is not None:
-            return existing
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        return existing
+
+    # Проверка лимитов и circuit breaker выполняется на КАЖДОМ запуске узла, включая ретраи (D12).
+    limits = check_limits(run)
+    if limits.iteration_limit_reached:
+        raise IterationLimitReachedError()
+
+    if check_breaker:
+        breaker = await circuit_breaker_status(session, run=run)
+        if breaker.opened:
+            raise CircuitBreakerOpenError()
 
     budget = await check_budget(session, run=run)
     if budget.exhausted:
         raise BudgetExhaustedError()
 
-    if await active_attempt(session, run=run) is not None:
-        raise AttemptConflictError("У прогона уже есть активная попытка")
+    # Один и тот же node_key не может иметь два активных исполнения одновременно.
+    same_node_active = (
+        await session.execute(
+            select(NodeExecution.id).where(
+                NodeExecution.run_id == run.id,
+                NodeExecution.node_key == node.key,
+                NodeExecution.status.in_(ATTEMPT_ACTIVE_STATUSES),
+            )
+        )
+    ).scalar_one_or_none()
+    if same_node_active is not None:
+        raise AttemptConflictError(f"Узел {node.key} уже активен в прогоне")
 
-    number = (
-        attempt_number
-        if attempt_number is not None
-        else await next_attempt_number(session, run=run, node_key=node.key)
-    )
+    attempt_num = await next_attempt_number(session, run=run, node_key=node.key)
     payload = dict(input_payload or {})
-    attempt = NodeAttempt(
+    execution = NodeExecution(
         run_id=run.id,
         task_id=run.task_id,
+        plan_version_id=run.version_id,
         node_key=node.key,
         node_type=node.type,
         role_key=node.role if isinstance(node, AgentNode) else None,
-        attempt=number,
+        from_role=from_role,
+        source=source,
+        visit_seq=target_visit,
+        retry_seq=retry_seq,
+        attempt=attempt_num,
+        fanout_group_id=fanout_group_id,
+        parent_execution_id=parent_execution_id,
+        git_branch=git_branch,
         status=ATTEMPT_QUEUED,
         input_payload=payload,
     )
-    session.add(attempt)
+    session.add(execution)
     await session.flush()
 
     run.current_node_key = node.key
-    run.current_attempt_id = attempt.id
+    run.current_execution_id = execution.id
     run.iterations += 1
     await session.flush()
 
     await publish(
         session,
-        event_type=ATTEMPT_STARTED,
+        event_type=NODE_STARTED,
         payload={
-            "entity_id": str(attempt.id),
+            "entity_id": str(execution.id),
             "workspace_id": str(run.workspace_id),
             "project_id": str(run.project_id),
             "task_id": str(run.task_id),
             "run_id": str(run.id),
-            "node_key": attempt.node_key,
-            "node_type": attempt.node_type,
-            "role_key": attempt.role_key,
-            "attempt_number": attempt.attempt,
-            "status": attempt.status,
+            "node_key": execution.node_key,
+            "node_type": execution.node_type,
+            "profile_key": execution.role_key,
+            "visit_seq": execution.visit_seq,
+            "retry_seq": execution.retry_seq,
+            "fanout_group_id": str(fanout_group_id) if fanout_group_id is not None else None,
+            "status": execution.status,
             "payload_size": payload_size(payload),
         },
-        idempotency_key=f"node_attempt:{attempt.id}:started",
+        idempotency_key=f"node_execution:{execution.id}:started",
         workspace_id=run.workspace_id,
     )
-    return attempt
+    return execution
 
 
 async def claim_attempt(
     session: AsyncSession,
     *,
-    attempt: NodeAttempt,
+    attempt: NodeExecution,
     owner: str,
     lease_seconds: int | None = None,
-) -> NodeAttempt:
-    """Выдаёт попытку исполнителю под lease и переводит её в `running` (D8).
-
-    Выдача идёт под блокировкой строки с пропуском занятых строк: два исполнителя не
-    получат одну попытку. Вместе с lease задаётся срок ноды.
-    """
+) -> NodeExecution:
+    """Выдаёт узел исполнителю под lease и переводит его в `running` (FOR UPDATE SKIP LOCKED)."""
 
     settings = get_settings()
     lease = lease_seconds if lease_seconds is not None else int(settings.workflow_lease_seconds)
@@ -202,15 +252,15 @@ async def claim_attempt(
 
     row = (
         await session.execute(
-            select(NodeAttempt)
-            .where(NodeAttempt.id == attempt.id)
+            select(NodeExecution)
+            .where(NodeExecution.id == attempt.id)
             .with_for_update(skip_locked=True)
         )
     ).scalar_one_or_none()
     if row is None:
-        raise AttemptConflictError("Попытка занята другим исполнителем")
+        raise AttemptConflictError("Узел занят другим исполнителем")
     if row.status != ATTEMPT_QUEUED:
-        raise AttemptConflictError(f"Попытку нельзя взять в работу: статус {row.status}")
+        raise AttemptConflictError(f"Узел нельзя взять в работу: статус {row.status}")
 
     row.status = ATTEMPT_RUNNING
     row.lease_owner = owner
@@ -225,16 +275,16 @@ async def claim_attempt(
 async def heartbeat_attempt(
     session: AsyncSession,
     *,
-    attempt: NodeAttempt,
+    attempt: NodeExecution,
     lease_seconds: int | None = None,
-) -> NodeAttempt:
-    """Продлевает lease работающей попытки (D8)."""
+) -> NodeExecution:
+    """Продлевает lease работающего узла."""
 
     lease = (
         lease_seconds if lease_seconds is not None else int(get_settings().workflow_lease_seconds)
     )
     if attempt.status != ATTEMPT_RUNNING:
-        raise AttemptConflictError("Продлить lease можно только у работающей попытки")
+        raise AttemptConflictError("Продлить lease можно только у работающего узла")
     moment = _now()
     attempt.lease_expires_at = moment + timedelta(seconds=lease)
     attempt.heartbeat_at = moment
@@ -242,21 +292,14 @@ async def heartbeat_attempt(
     return attempt
 
 
-async def release_attempt(session: AsyncSession, *, attempt: NodeAttempt) -> NodeAttempt:
-    """Освобождает lease попытки: владелец больше не исполняет её."""
-
-    attempt.lease_owner = None
-    attempt.lease_expires_at = None
-    await session.flush()
-    return attempt
-
-
-async def mark_waiting_human(session: AsyncSession, *, attempt: NodeAttempt) -> NodeAttempt:
-    """Переводит попытку в ожидание человека (D9)."""
+async def mark_waiting_human(session: AsyncSession, *, attempt: NodeExecution) -> NodeExecution:
+    """Переводит узел в `waiting_human`, освобождая lease исполнителя."""
 
     if attempt.status in ATTEMPT_FINAL_STATUSES:
         return attempt
     attempt.status = ATTEMPT_WAITING_HUMAN
+    attempt.lease_owner = None
+    attempt.lease_expires_at = None
     await session.flush()
     return attempt
 
@@ -264,73 +307,82 @@ async def mark_waiting_human(session: AsyncSession, *, attempt: NodeAttempt) -> 
 async def finish_attempt(
     session: AsyncSession,
     *,
-    attempt: NodeAttempt,
+    attempt: NodeExecution,
     status: str,
     outcome: str | None = None,
     error_code: str | None = None,
     output_payload: Mapping[str, Any] | None = None,
-) -> NodeAttempt:
-    """Завершает попытку и публикует `workflow.attempt_finished` (D8).
+    head_commit_sha: str | None = None,
+) -> NodeExecution:
+    """Атомарно завершает `NodeExecution` под `FOR UPDATE` и публикует `workflow.node_finished`."""
 
-    Завершённая попытка не меняется: повторный вызов возвращает её без нового события.
-    """
-
-    if attempt.status in ATTEMPT_FINAL_STATUSES:
-        return attempt
     if status not in ATTEMPT_FINAL_STATUSES:
-        raise ValidationError(f"Неизвестный итоговый статус попытки: {status}")
+        raise ValidationError(f"Неизвестный итоговый статус узла: {status}")
+
+    locked = (
+        await session.execute(
+            select(NodeExecution).where(NodeExecution.id == attempt.id).with_for_update()
+        )
+    ).scalar_one_or_none()
+    target = locked if locked is not None else attempt
+    if target.status in ATTEMPT_FINAL_STATUSES:
+        return target
 
     moment = _now()
-    started = attempt.started_at or attempt.created_at
+    started = target.started_at or target.created_at
     duration = max(0.0, (moment - started).total_seconds())
 
-    attempt.status = status
-    attempt.outcome = outcome
-    attempt.error_code = error_code
+    target.status = status
+    target.outcome = outcome
+    target.error_code = error_code
     if output_payload is not None:
-        attempt.output_payload = dict(output_payload)
-    attempt.finished_at = moment
-    attempt.lease_owner = None
-    attempt.lease_expires_at = None
+        target.output_payload = dict(output_payload)
+    if head_commit_sha is not None:
+        target.head_commit_sha = head_commit_sha
+    target.finished_at = moment
+    target.lease_owner = None
+    target.lease_expires_at = None
     await session.flush()
 
-    run = await session.get(WorkflowRun, attempt.run_id)
+    run = await session.get(ExecutionRun, target.run_id)
     await publish(
         session,
-        event_type=ATTEMPT_FINISHED,
+        event_type=NODE_FINISHED,
         payload={
-            "entity_id": str(attempt.id),
+            "entity_id": str(target.id),
             "workspace_id": str(run.workspace_id) if run is not None else "",
             "project_id": str(run.project_id) if run is not None else "",
-            "task_id": str(attempt.task_id),
-            "run_id": str(attempt.run_id),
-            "node_key": attempt.node_key,
-            "node_type": attempt.node_type,
-            "attempt_number": attempt.attempt,
-            "status": attempt.status,
-            "outcome": attempt.outcome,
-            "error_code": attempt.error_code,
+            "task_id": str(target.task_id),
+            "run_id": str(target.run_id),
+            "node_key": target.node_key,
+            "node_type": target.node_type,
+            "profile_key": target.role_key,
+            "visit_seq": int(target.visit_seq),
+            "retry_seq": int(target.retry_seq),
+            "status": target.status,
+            "outcome": target.outcome,
+            "error_code": target.error_code,
             "duration_ms": int(duration * 1000),
-            "payload_size": payload_size(attempt.output_payload),
+            "payload_size": payload_size(target.output_payload),
         },
-        idempotency_key=f"node_attempt:{attempt.id}:finished",
+        idempotency_key=f"node_execution:{target.id}:finished",
         workspace_id=run.workspace_id if run is not None else None,
     )
     record_workflow_node_attempt(
-        node_type=attempt.node_type, result=attempt.status, duration=duration
+        node_type=target.node_type, result=target.status, duration=duration
     )
-    return attempt
+    return target
 
 
 async def cancel_attempt(
-    session: AsyncSession, *, attempt: NodeAttempt, error_code: str | None = None
-) -> NodeAttempt:
-    """Отменяет попытку: статус `cancelled`, ход получает запрос отмены (D10)."""
+    session: AsyncSession, *, attempt: NodeExecution, error_code: str | None = None
+) -> NodeExecution:
+    """Отменяет узел: статус `cancelled`, прерывает ход и помечает песочницу остановленной."""
 
     if attempt.status in ATTEMPT_FINAL_STATUSES:
         return attempt
     turn_id = attempt.turn_id
-    await finish_attempt(
+    finished = await finish_attempt(
         session,
         attempt=attempt,
         status=ATTEMPT_CANCELLED,
@@ -339,72 +391,72 @@ async def cancel_attempt(
     if turn_id is not None:
         await _request_turn_cancel(session, turn_id=turn_id)
         await _stop_turn_sandbox(session, turn_id=turn_id, reason=REASON_CANCELLED)
-    return attempt
+    return finished
 
 
-async def lose_executor(session: AsyncSession, *, attempt: NodeAttempt) -> NodeAttempt:
-    """Lease истёк, а попытка осталась работать: исполнитель потерян (D8)."""
+async def lose_executor(session: AsyncSession, *, attempt: NodeExecution) -> NodeExecution:
+    """Lease истёк: переводит узел в `failed` с кодом `executor_lost`."""
 
     if attempt.status in ATTEMPT_FINAL_STATUSES:
         return attempt
     turn_id = attempt.turn_id
-    await finish_attempt(
+    finished = await finish_attempt(
         session,
         attempt=attempt,
         status=ATTEMPT_FAILED,
+        outcome="failure",
         error_code=ERROR_EXECUTOR_LOST,
     )
     if turn_id is not None:
         await _request_turn_cancel(session, turn_id=turn_id)
         await _stop_turn_sandbox(session, turn_id=turn_id, reason=REASON_CANCELLED)
-    return attempt
+    return finished
 
 
-async def expire_attempt(session: AsyncSession, *, attempt: NodeAttempt) -> NodeAttempt:
-    """Срок ноды истёк: попытка отказывает с кодом `node_timeout` (D8)."""
+async def expire_attempt(session: AsyncSession, *, attempt: NodeExecution) -> NodeExecution:
+    """Срок узла истёк: переводит узел в `failed` с кодом `node_timeout`."""
 
     if attempt.status in ATTEMPT_FINAL_STATUSES:
         return attempt
     turn_id = attempt.turn_id
-    await finish_attempt(
+    finished = await finish_attempt(
         session,
         attempt=attempt,
         status=ATTEMPT_FAILED,
+        outcome="failure",
         error_code=ERROR_NODE_TIMEOUT,
     )
     if turn_id is not None:
         await _request_turn_cancel(session, turn_id=turn_id)
         await _stop_turn_sandbox(session, turn_id=turn_id, reason=REASON_CANCELLED)
-    return attempt
+    return finished
 
 
-def max_attempts_for(node: PlanNode) -> int:
-    """Предел попыток ноды: её собственное значение или настройка (D13)."""
+def max_retries_for(node: PlanNode) -> int:
+    """Предел транзиентных ретраев внутри одного визита узла (v2, D3)."""
 
+    if node.max_retries is not None:
+        return int(node.max_retries)
     if node.max_attempts is not None:
-        return int(node.max_attempts)
-    return int(get_settings().workflow_max_attempts)
+        return max(0, int(node.max_attempts) - 1)
+    return max(0, int(get_settings().workflow_max_attempts) - 1)
 
 
-def should_retry(*, attempt: NodeAttempt, node: PlanNode, error_code: str | None) -> bool:
-    """Повторяется ли нода: код повторяемый и число попыток меньше предела (D13)."""
+def should_retry(*, attempt: NodeExecution, node: PlanNode, error_code: str | None) -> bool:
+    """Повторяется ли узел в рамках текущего визита: сравнивает `retry_seq < max_retries`."""
 
     if error_code is None or error_code not in RETRYABLE_ATTEMPT_ERROR_CODES:
         return False
-    return int(attempt.attempt) < max_attempts_for(node)
+    return int(attempt.retry_seq) < max_retries_for(node)
 
 
 def payload_size(payload: Mapping[str, Any] | None) -> int:
-    """Размер payload в байтах: в журнал попадает только размер, не значения (D14)."""
-
     if not payload:
         return 0
     return len(json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8"))
 
 
 async def _request_turn_cancel(session: AsyncSession, *, turn_id: uuid.UUID) -> None:
-    """Просит отменить ход попытки: завершённый ход отменять нечего."""
-
     turn = await session.get(AgentTurn, turn_id)
     if turn is None:
         return
@@ -415,12 +467,6 @@ async def _request_turn_cancel(session: AsyncSession, *, turn_id: uuid.UUID) -> 
 
 
 async def _stop_turn_sandbox(session: AsyncSession, *, turn_id: uuid.UUID, reason: str) -> None:
-    """Останавливает песочницу хода: запись песочницы переходит в `stopped` (D8).
-
-    Контейнер останавливает воркер в уборке песочниц: публичного помощника "остановить
-    песочницу хода" в слое тулзов нет.
-    """
-
     run = (
         await session.execute(
             select(SandboxRun).where(SandboxRun.turn_id == turn_id).with_for_update()

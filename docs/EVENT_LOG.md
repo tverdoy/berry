@@ -4,32 +4,38 @@ Append-only журнал доменных событий — источник и
 метрик COO и восстановления состояния после сбоев. Требования — в
 `openspec/specs/event-log/spec.md` (после архивации change), решение — D3 в `design.md`.
 
-## Схема события
+## Схема события и 2-уровневое партиционирование (v2, D10)
 
-Таблица `events`.
+Таблица `events` декларативно партиционирована на два уровня:
+1. Уровень 1 — `PARTITION BY LIST (retention_class)` (`events_default`, `events_audit`, `events_metrics`).
+2. Уровень 2 — помесячный `PARTITION BY RANGE (occurred_at)` (`events_default_YYYY_MM`, `events_audit_YYYY_MM`, `events_metrics_YYYY_MM`).
+
+Композитный первичный ключ: `(seq, retention_class, occurred_at)`.
 
 | Поле | Тип | Обязательность | Назначение |
 |---|---|---|---|
 | `id` | uuid | да | идентификатор записи |
-| `seq` | bigint identity | да | монотонный порядковый номер публикации |
-| `occurred_at` | timestamptz | да | время публикации в UTC |
+| `seq` | bigint identity | да | монотонный порядковый номер вставки |
+| `txid` | `xid8` | да | 64-битный идентификатор транзакции PostgreSQL (`pg_current_xact_id()`) |
+| `occurred_at` | timestamptz | да | время публикации в UTC (ключ месячной партиции) |
 | `workspace_id` | uuid | да, кроме глобальных типов доступа | граница tenancy |
+| `project_id` | uuid | нет | индексируемый идентификатор проекта для фильтрации `restricted`-проектов |
+| `task_id` | uuid | нет | индексируемый идентификатор задачи |
 | `actor_type` | text | да | `user`, `agent` или `system` |
 | `actor_id` | text | нет | идентификатор субъекта |
 | `type` | text | да | тип события `<domain>.<action>` |
 | `schema_version` | int | да | версия схемы payload |
-| `correlation_id` | text | да | связь с запросом, логами и трейсом |
+| `correlation_id` | text (<= 64) | да | связь с запросом, логами и трейсом |
 | `idempotency_key` | text | да | ключ идемпотентности операции |
-| `retention_class` | text | да | `default`, `audit` или `metrics` |
+| `retention_class` | text | да | `default`, `audit` или `metrics` (ключ партиции уровня 1) |
 | `payload` | jsonb | да | валидный JSON по схеме типа |
 | `created_at` | timestamptz | да | время вставки строки |
 
-Индексы: уникальный `(workspace_id, idempotency_key)` с `NULLS NOT DISTINCT`,
-`(workspace_id, seq)`, `(workspace_id, type, seq)`, `occurred_at`, `correlation_id`,
-`(retention_class, occurred_at)` и выражение
-`(payload->>'entity_type', payload->>'entity_id', seq)` для истории сущности.
+Отдельная непартиционированная таблица `event_idempotency(workspace_key, idempotency_key, event_id, event_seq, retention_class, occurred_at)` с `PRIMARY KEY (workspace_key, idempotency_key)` гарантирует дедупликацию без глобальной блокировки (для `workspace_id IS NULL` используется sentinel UUID `00000000-0000-0000-0000-000000000000`).
 
-## Правила публикации
+Индексы `events`: `(id)`, `(txid, seq)`, `(workspace_id, txid, seq)`, `(workspace_id, type, txid, seq)`, `(project_id, txid, seq)`, `(task_id, txid, seq)`, `occurred_at`, `correlation_id`, `(retention_class, occurred_at)` и выражение `(payload->>'entity_type', payload->>'entity_id', txid, seq)` для истории сущности.
+
+## Правила публикации (lock-free MVCC)
 
 1. **Реестр типов.** Тип и версия схемы регистрируются в `app/events/registry.py`
    (`EventDefinition`: модель payload, версия, правило workspace, класс хранения).
@@ -38,17 +44,20 @@ Append-only журнал доменных событий — источник и
    отклоняет публикацию целиком — частичное событие в журнал не попадает.
 3. **Одна транзакция.** `publish(session, ...)` вставляет событие в транзакции вызывающего:
    откат доменной операции откатывает и событие.
-4. **Идемпотентность.** Повторная публикация с тем же `(workspace_id, idempotency_key)`
-   не создаёт запись и возвращает первую запись с её идентификатором. Если payload повтора
-   отличается, результат помечается `payload_mismatch` — это сигнал об ошибке вызывающего.
-5. **Субъект и корреляция.** `actor` и `correlation_id` берутся из контекста выполнения
-   (`app/core/context.py`). Публикация вне контекста отклоняется.
+4. **Lock-free идемпотентность (`event_idempotency`).** `publish()` выполняет
+   `INSERT INTO event_idempotency ... ON CONFLICT DO NOTHING RETURNING event_id`, блокируя
+   ровно один ключ `(workspace_key, idempotency_key)` без глобального `pg_advisory_xact_lock`.
+   Повторная публикация возвращает исходную запись; при расхождении payload выставляется
+   `payload_mismatch=True`.
+5. **Субъект и корреляция.** `actor` и `correlation_id` (не длиннее 64 символов) берутся из
+   контекста выполнения (`app/core/context.py`). Публикация вне контекста отклоняется.
 6. **Секреты.** Payload проходит через `app/core/redaction.py` до вставки: пароли, токены,
    ключи провайдеров и приватные ключи маскируются.
-7. **Порядок.** `seq` назначается под `pg_advisory_xact_lock`, поэтому порядок `seq` совпадает
-   с порядком коммитов. Это даёт точную гарантию «без потерь и дублей» для подписки.
-8. **Публикация — последняя операция.** Обработчик делает доменную операцию, затем публикует
-   событие: так окно удержания блокировки минимально.
+7. **Композитный курсор `(txid, seq)` и MVCC-порядок.** Чтение, проекции и SSE упорядочивают
+   события строго по `(txid, seq)`. Проекции используют барьер `txid < pg_snapshot_xmin(pg_current_snapshot())`,
+   исключая пропуски при обратном порядке `seq` относительно `txid` и AB-BA deadlock.
+8. **Компактный `pg_notify`.** После вставки `publish()` отправляет компактное уведомление
+   `pg_notify('berry_events', str(workspace_id))` (или `'global'`) для пробуждения `EventFanout`.
 
 Пример:
 
@@ -97,6 +106,10 @@ async with session_scope() as session:
 | `identity.invite_accepted` | `audit` | required | Принятие приглашения |
 | `identity.role_changed` | `audit` | required | Изменение роли участника |
 | `identity.membership_removed` | `audit` | required | Удаление участника из workspace |
+| `access.user_deactivated` | `audit` | optional | Деактивация пользователя суперадминистратором |
+| `access.password_changed` | `audit` | optional | Смена пароля пользователем с отзывом сессий и токенов |
+| `project.member_added` | `audit` | required | Добавление участника в закрытый проект |
+| `project.member_removed` | `audit` | required | Удаление участника из закрытого проекта |
 | `workspace.created` | `default` | required | Создание workspace |
 | `workspace.updated` | `default` | required | Изменение workspace |
 | `workspace.deleted` | `default` | required | Удаление workspace |
@@ -126,7 +139,7 @@ async with session_scope() as session:
 | `agent.turn_failed` | `default` | required | Отказ хода агента |
 | `agent.turn_cancelled` | `default` | required | Отмена хода агента |
 | `agent.context_compacted` | `default` | required | Сжатие истории сессии в summary |
-| `agent.usage_recorded` | `default` | required | Учёт токенов и стоимости вызова модели |
+| `agent.usage_recorded` | `metrics` | required | Учёт токенов и стоимости вызова модели |
 
 Таблица соответствует реестру `app/agent/events.py`; вместе с типами Phase 1 её проверяет
 тот же тест `tests/unit/test_event_log_doc.py`.
@@ -233,10 +246,10 @@ payload. В событие попадает только имя режима (`l
 | `task.step_resumed` | `default` | required | Возврат шага в работу после ожидания человека |
 | `task.step_status_changed` | `default` | required | Смена статуса активного шага: старт хода и ожидание человека |
 | `handoff.created` | `default` | required | Передача задачи другой роли |
-| `question.asked` | `default` | required | Вопрос роли человеку |
-| `question.answered` | `default` | required | Ответ человека на вопрос роли |
-| `question.expired` | `default` | required | Истечение срока ожидания ответа |
-| `question.cancelled` | `default` | required | Отмена вопроса |
+| `question.asked` | `metrics` | required | Вопрос роли человеку |
+| `question.answered` | `metrics` | required | Ответ человека на вопрос роли |
+| `question.expired` | `metrics` | required | Истечение срока ожидания ответа |
+| `question.cancelled` | `metrics` | required | Отмена вопроса |
 | `approval.requested` | `audit` | required | Запрос подтверждения |
 | `approval.approved` | `audit` | required | Подтверждение |
 | `approval.denied` | `audit` | required | Отклонение |
@@ -277,7 +290,7 @@ payload. В событие попадает только имя режима (`l
 | `approval.requested` | `entity_type` (`approval`), `entity_id`, `kind`, `workspace_id`, `project_id`, `session_id`, `turn_id`, `tool_call_id`, `tool_name`, `task_id`, `step_id`, `run_id`, `plan_version_id`, `status`, `expires_at` |
 | `approval.approved`, `approval.denied`, `approval.expired`, `approval.cancelled` | `entity_type`, `entity_id`, `kind`, `workspace_id`, `project_id`, `session_id`, `turn_id`, `tool_call_id`, `tool_name`, `task_id`, `step_id`, `run_id`, `plan_version_id`, `status`, `decided_by`, `comment_length` |
 | `artifact.created` | `entity_type` (`artifact`), `entity_id`, `workspace_id`, `task_id`, `step_id`, `kind`, `content_length` |
-| `notification.created` | `entity_type` (`notification`), `entity_id`, `workspace_id`, `user_id`, `kind`, `task_id`, `question_id`, `approval_id`, `imp_id` |
+| `notification.created` | `entity_type` (`notification`), `entity_id`, `workspace_id`, `project_id`, `user_id`, `kind`, `task_id`, `question_id`, `approval_id`, `imp_id` |
 
 Тексты названия и описания задачи, комментария, вопроса, ответа, описание результата приёмки,
 значения payload handoff и содержимое артефактов в журнал не попадают: вместо них публикуются
@@ -302,10 +315,11 @@ payload. В событие попадает только имя режима (`l
 | `workflow.version_approved` | `audit` | required | Подтверждение новой версии плана человеком |
 | `workflow.version_rejected` | `audit` | required | Отклонение новой версии плана человеком |
 | `workflow.run_started` | `default` | required | Запуск прогона плана |
-| `workflow.run_finished` | `default` | required | Завершение прогона |
-| `workflow.run_cancelled` | `default` | required | Отмена прогона |
+| `workflow.run_finished` | `metrics` | required | Завершение прогона |
+| `workflow.run_cancelled` | `metrics` | required | Отмена прогона |
 | `workflow.attempt_started` | `default` | required | Создание попытки ноды |
-| `workflow.attempt_finished` | `default` | required | Завершение попытки ноды |
+| `workflow.attempt_finished` | `metrics` | required | Завершение попытки ноды |
+| `workflow.node_finished` | `metrics` | required | Завершение исполнения узла DAG (каноническое событие v2) |
 | `workflow.budget_changed` | `audit` | required | Изменение бюджета прогона человеком |
 | `workflow.budget_exhausted` | `default` | required | Исчерпание бюджета прогона |
 | `workflow.limits_reached` | `default` | required | Достижение лимита итераций или rework |
@@ -339,9 +353,9 @@ payload. В событие попадает только имя режима (`l
 
 | Тип | Класс хранения | Workspace | Описание |
 |---|---|---|---|
-| `coo.analysis_started` | `default` | required | Запуск анализа проекта |
+| `coo.analysis_started` | `metrics` | required | Запуск анализа проекта |
 | `coo.analysis_finished` | `metrics` | required | Завершение анализа проекта |
-| `coo.finding_detected` | `default` | required | Находка правила детекции |
+| `coo.finding_detected` | `metrics` | required | Находка правила детекции |
 | `imp.created` | `default` | required | Предложение улучшения создано |
 | `imp.decided` | `audit` | required | Решение человека по предложению улучшения |
 | `imp.converted` | `audit` | required | Предложение улучшения превращено в задачу |
@@ -409,39 +423,51 @@ payload. В событие попадает только имя режима (`l
 - Доставка измеряется метрикой `surface_stream_events_total{type}` и спаном
   `surface.stream`; payload события в метрики и спаны не попадает.
 
+## Push-fanout SSE (`EventFanout`) и чтение
+
+- `GET /api/events` и `GET /api/events/entities/{type}/{id}` упорядочены по `(txid, seq)`,
+  фильтруются по `visible_project_ids` (скрывая `restricted`-проекты) и отдают актуальный
+  заголовок `X-Berry-Head-Cursor: <txid>:<seq>`.
+- `GET /api/events/head` и REST-снимки (`queues`, `notifications`, `activity`, `tasks/{id}`,
+  `approvals`) возвращают `head_cursor` для бесшовной подписки SSE без потери событий.
+- `GET /api/events/stream` работает поверх единого per-process `EventFanout` (`app/events/fanout.py`):
+  - одно выделенное непулированное `asyncpg` соединение `LISTEN berry_events` на реплику API;
+  - in-memory раздача на сотни вкладок без per-tab поллинга БД;
+  - zero-stall доставка закоммиченных событий с `txid >= xmin` через `delivered_above_xmin` и
+    ограниченный re-check (`50ms -> 200ms -> 1s`) пока `xmin < xmax` + 15с страховочный полл;
+  - поддержка `after_cursor=latest`, `after_cursor=<txid>:<seq>`, строгой ASCII-валидации
+    `Last-Event-ID` (`<txid>:<seq>` для `/api/events/stream`, `[0-9]+` для `/agent-sessions/{id}/stream`)
+    и явного события `event: gap` при выходе курсора за пределы окна хранения;
+  - мгновенный обрыв/перефильтрация потока по событиям отзыва сессий/токенов/членства/проектов
+    плюс 30с страховочная проверка прав.
+
 ## Проекции
 
 Проекция — read-модель, построенная из журнала (`app/events/projections.py`).
 
-- Контракт: `apply(event)`, `reset()`, `snapshot()`, `restore(state)`.
-- `catch_up` применяет события после контрольной точки; `rebuild(use_snapshot=False)`
-  пересобирает проекцию с начала журнала.
-- Пока журнал целостен, пересборка с начала даёт состояние, идентичное постепенному применению.
-- `projection_freshness(session, projection)` сравнивает контрольную точку с головой журнала;
-  чтение отстающей проекции помечается `consistency: eventual` и содержит `lag_events`.
-- Перед удалением событий политикой удержания каждая активная проекция снимает снапшот;
-  после удержания пересборка идёт от снапшота (`rebuild(use_snapshot=True)`).
+- Чекпоинт `projection_checkpoints` хранит композитный курсор `(last_txid, last_seq)` и
+  блокируется через `SELECT ... FOR UPDATE SKIP LOCKED`, исключая двойной счёт при нескольких
+  воркерах.
+- Снапшот `projection_snapshots` хранит `(base_txid, base_seq)` и снимается в согласованной
+  `REPEATABLE READ` транзакции.
+- `GET /api/workspaces/{id}/activity` фильтрует `workspace_activity` на уровне SQL (`WHERE workspace_key = ...`).
 
-## Политика удержания
+## Политика удержания и роли БД
 
-`apply_retention(session, now=..., retention_days=..., audit_retention_days=..., metrics_retention_days=..., projections=...)`:
-
-- события класса `default` удаляются старше `BERRY_EVENT_RETENTION_DAYS` (по умолчанию 90 дней);
-- события класса `audit` — старше `BERRY_AUDIT_RETENTION_DAYS` (по умолчанию 365 дней);
-- события класса `metrics` — старше `BERRY_COO_EVENT_RETENTION_DAYS` (по умолчанию 365 дней):
-  из них строится проекция метрик COO, поэтому у них свой срок, независимый от класса `default`;
-- удаляются только события с `seq` не выше минимального `base_seq` снапшотов активных проекций:
-  события, которые нужны проекциям для пересборки, не удаляются;
-- удаление выполняется в режиме `SET LOCAL berry.retention = 'on'`.
-
-## Append-only на уровне БД
-
-Триггер `events_append_only` (миграции `0002_event_log`, `0003_event_log_retention_delete`):
-
-- `UPDATE` отклоняется всегда;
-- `DELETE` отклоняется, если в транзакции не включён режим удержания.
-
-Режим включается только политикой удержания на время её транзакции.
+- Периодическая задача `events.ensure_partitions` заранее создаёт будущие месячные партиции
+  для всех трёх классов (`default`, `audit`, `metrics`).
+- `apply_retention()` отсоединяет и удаляет полностью истёкшие месячные партиции через
+  `ALTER TABLE ... DETACH PARTITION ... CONCURRENTLY` + `DROP TABLE` (после проверки
+  минимального `(base_txid, base_seq)` активных проекций) и батчево очищает `event_idempotency`:
+  - `default` >= 90 дней (`BERRY_EVENT_RETENTION_DAYS`);
+  - `audit` (включая `approval.*`) >= 365 дней (`BERRY_AUDIT_RETENTION_DAYS`);
+  - `metrics` (`workflow.run_finished`, `workflow.run_cancelled`, `workflow.node_finished`,
+    `question.*`, `coo.*`, `agent.usage_recorded`) >= 365 дней (`BERRY_COO_EVENT_RETENTION_DAYS`).
+- Роли PostgreSQL:
+  - `berry_app` — только `SELECT, INSERT` на `events` и `event_idempotency` (без `UPDATE`/`DELETE`/`TRUNCATE`);
+  - `berry_retention` — владелец партиций `events` для `DETACH PARTITION CONCURRENTLY` / `DROP TABLE`
+    и батчевой очистки `event_idempotency`.
+- Дополнительно действует триггер `events_append_only`, наследуемый всеми дочерними партициями.
 
 ## Соответствие тестам
 

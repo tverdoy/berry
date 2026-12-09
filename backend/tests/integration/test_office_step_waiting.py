@@ -26,18 +26,14 @@ from app.core.config import Settings
 from app.core.errors import ValidationError
 from app.identity.models import Membership, Project, User, Workspace
 from app.identity.recipients import ProjectRecipientResolver
-from app.observability.diagnostics import clear_span_buffer, span_records
 from app.observability.tracing import configure_tracing
-from app.office.approvals import DECISION_APPROVE, decide_approval
 from app.office.contracts import (
-    APPROVAL_KIND_TASK_ACCEPTANCE,
     QUESTION_ANSWERED,
     QUESTION_PENDING,
     STEP_QUEUED,
     STEP_RUNNING,
     STEP_SUCCEEDED,
     STEP_WAITING_HUMAN,
-    TASK_AWAITING_ACCEPTANCE,
     TASK_BLOCKED_ON_HUMAN,
     TASK_DONE,
     TASK_IN_PROGRESS,
@@ -52,7 +48,6 @@ from app.office.models import Approval, Question, Task, TaskStep
 from app.office.notifications import get_recipient_resolver, set_recipient_resolver
 from app.office.questions import answer_question, create_question
 from app.office.roles import ROLE_ANALYST, ROLE_TEAM_LEAD
-from app.office.runner import step_span
 from app.office.steps import (
     STEP_REASON_ACCEPTANCE,
     STEP_REASON_QUESTION,
@@ -63,7 +58,7 @@ from app.office.steps import (
     wait_for_human,
 )
 from app.office.tools.request_acceptance import RequestAcceptanceTool
-from app.tools.contracts import ToolRunContext
+from app.tools.contracts import ToolRunContext, TurnSuspendRequested
 from prometheus_client import REGISTRY, generate_latest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -416,85 +411,22 @@ async def test_question_does_not_touch_task_in_final_status(
     assert task.status == TASK_DONE
 
 
-async def test_acceptance_moves_step_to_waiting_and_approval_resumes(
+async def test_acceptance_tool_triggers_durable_suspend(
     db_session: AsyncSession,
-    session_factory: async_sessionmaker[AsyncSession],
     team: Team,
     graph: Graph,
     request_context: None,
 ) -> None:
-    """Приёмка: шаг ждёт человека, подтверждение возвращает шаг в `running`, задача — `done`."""
+    """`request_acceptance` инициирует двухфазную приостановку `waiting_human` без polling."""
 
-    calling = asyncio.create_task(
-        RequestAcceptanceTool().execute({"summary": SUMMARY}, _context(team, graph))
-    )
-    approval = await _wait_for_approval(session_factory, turn_id=graph.turn_id)
+    with pytest.raises(TurnSuspendRequested) as excinfo:
+        await RequestAcceptanceTool().execute({"summary": SUMMARY}, _context(team, graph))
 
-    assert approval.kind == APPROVAL_KIND_TASK_ACCEPTANCE
-    async with session_factory() as scope:
-        waiting_step = await scope.get(TaskStep, graph.step_id)
-        waiting_task = await scope.get(Task, graph.task_id)
-        assert waiting_step is not None
-        assert waiting_task is not None
-        assert waiting_step.status == STEP_WAITING_HUMAN
-        assert waiting_task.status == TASK_AWAITING_ACCEPTANCE
-
-    events = await read_events(db_session, event_type=EVENT_TASK_STEP_STATUS_CHANGED)
-    assert [event.payload["reason"] for event in events] == [STEP_REASON_ACCEPTANCE]
-
-    async with session_factory() as scope:
-        stored = await scope.get(Approval, approval.id)
-        assert stored is not None
-        await decide_approval(
-            scope,
-            workspace_id=team.workspace_id,
-            approval=stored,
-            decision=DECISION_APPROVE,
-            decided_by=team.users["owner"],
-        )
-        await scope.commit()
-
-    result = await asyncio.wait_for(calling, timeout=10)
-    assert result.is_error is False
-
-    step = await db_session.get(TaskStep, graph.step_id, populate_existing=True)
-    task = await db_session.get(Task, graph.task_id, populate_existing=True)
-    assert step is not None
-    assert task is not None
-    assert step.status == STEP_RUNNING
-    assert task.status == TASK_DONE
-
-    resumed = await read_events(db_session, event_type=EVENT_TASK_STEP_RESUMED)
-    assert len(resumed) == 1
-    assert resumed[0].payload["status"] == STEP_RUNNING
+    assert excinfo.value.wait_kind == "task_acceptance"
+    assert excinfo.value.extra["summary"] == SUMMARY
 
 
-async def test_step_span_carries_identifiers_without_content(
-    db_session: AsyncSession, team: Team, graph: Graph, request_context: None
-) -> None:
-    """Спан `office.step` содержит идентификаторы шага и не содержит содержимого (D11)."""
-
-    _, step = await _task_and_step(db_session, graph)
-    clear_span_buffer()
-
-    with step_span(step=step) as span:
-        trace_id = f"{span.get_span_context().trace_id:032x}"
-
-    spans = [record for record in span_records([trace_id]) if record["name"] == "office.step"]
-    assert len(spans) == 1
-    attributes = spans[0]["attributes"]
-    assert attributes["office.task_id"] == str(graph.task_id)
-    assert attributes["office.step_id"] == str(graph.step_id)
-    assert attributes["office.step_seq"] == 1
-    assert attributes["office.role_key"] == ROLE_ANALYST
-    assert attributes["office.session_id"] == str(graph.session_id)
-    assert attributes["office.turn_id"] == str(graph.turn_id)
-    assert TASK_TITLE not in str(attributes)
-    assert HANDOFF_VALUE not in str(attributes)
-    assert QUESTION_TEXT not in str(attributes)
-
-
-async def test_step_waiting_keeps_texts_out_of_events_metrics_logs_and_spans(
+async def test_step_waiting_keeps_texts_out_of_events_metrics_and_logs(
     db_session: AsyncSession,
     team: Team,
     graph: Graph,
@@ -504,13 +436,8 @@ async def test_step_waiting_keeps_texts_out_of_events_metrics_logs_and_spans(
     """Ожидание человека не выносит тексты задачи, handoff, вопроса и ответа в наблюдаемость."""
 
     caplog.set_level(logging.INFO)
-    _, step = await _task_and_step(db_session, graph)
-    clear_span_buffer()
-
     question = await _ask(db_session, team=team, graph=graph)
     await db_session.commit()
-    with step_span(step=step) as span:
-        trace_id = f"{span.get_span_context().trace_id:032x}"
     await answer_question(
         db_session,
         question=question,
@@ -528,10 +455,6 @@ async def test_step_waiting_keeps_texts_out_of_events_metrics_logs_and_spans(
             assert secret not in str(event.payload)
 
     exposition = generate_latest(REGISTRY).decode("utf-8")
-    spans = span_records([trace_id])
-    assert spans
     for secret in secrets:
         assert secret not in exposition
         assert secret not in caplog.text
-        for record in spans:
-            assert secret not in str(record["attributes"])

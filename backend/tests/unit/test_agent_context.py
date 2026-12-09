@@ -267,15 +267,17 @@ def test_kept_context_after_compaction_keeps_order() -> None:
         tool_calls=kept_calls,
     )
 
-    # Вызов (seq 3) и его результат (seq 4) остаются после границы и идут по порядку.
+    # Атомарная группа (assistant + call seq 3 + tool seq 4) сохраняется целиком,
+    # а санитайзер гарантирует, что первое не-системное сообщение имеет роль `user`.
     assert [message.role for message in rebuilt.messages] == [
         "system",
         "system",
+        "user",
         "assistant",
         "tool",
         "user",
     ]
-    assert rebuilt.messages[4].content[0].text == "ещё вопрос"  # type: ignore[union-attr]
+    assert rebuilt.messages[5].content[0].text == "ещё вопрос"  # type: ignore[union-attr]
 
 
 async def test_summarize_history_collects_text_and_usage() -> None:

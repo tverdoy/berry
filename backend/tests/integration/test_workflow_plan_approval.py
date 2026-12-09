@@ -27,11 +27,12 @@ from app.workflow import plans
 from app.workflow.contracts import (
     RUN_RUNNING,
     VERSION_ACTIVE,
+    VERSION_EXPIRED,
     VERSION_PENDING_APPROVAL,
     VERSION_REJECTED,
     VERSION_SUPERSEDED,
 )
-from app.workflow.models import WorkflowRun, WorkflowVersion
+from app.workflow.models import ExecutionRun, WorkflowVersion
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -92,7 +93,7 @@ async def _version_with_run(
     project_id: uuid.UUID,
     task: Task,
     summary: str = "Добавлена нода проверки",
-) -> tuple[WorkflowVersion, WorkflowVersion, WorkflowRun]:
+) -> tuple[WorkflowVersion, WorkflowVersion, ExecutionRun]:
     """Первая версия плана, активный прогон и новая версия, ждущая подтверждения."""
 
     first = await plans.save_version(
@@ -102,7 +103,7 @@ async def _version_with_run(
         definition=_plan(),
         known_roles=KNOWN_ROLES,
     )
-    run = WorkflowRun(
+    run = ExecutionRun(
         workspace_id=team.workspace_id,
         project_id=project_id,
         task_id=task.id,
@@ -148,7 +149,7 @@ async def test_version_during_run_creates_approval_and_notification(
     assert approval.kind == APPROVAL_KIND_PLAN_CHANGE
     assert approval.status == APPROVAL_PENDING
     assert approval.task_id == task.id
-    assert approval.run_id == run.id
+    assert (approval.execution_run_id or approval.run_id) == run.id
     assert approval.plan_version_id == second.id
     assert approval.session_id is None
     assert approval.turn_id is None
@@ -310,10 +311,10 @@ async def test_expired_approval_rejects_version_and_conflicts(
     db_session.expire_all()
     await db_session.refresh(second)
     await db_session.refresh(approval)
-    assert second.status == VERSION_REJECTED
+    assert second.status == VERSION_EXPIRED
     assert approval.status == APPROVAL_EXPIRED
 
-    events = await read_events(db_session, event_type="workflow.version_rejected")
+    events = await read_events(db_session, event_type="workflow.version_expired")
     assert len(events) == 1
 
 

@@ -122,3 +122,37 @@ def test_compose_sets_the_git_host_address_for_the_worker() -> None:
     for name in ("api", "worker"):
         address = services[name]["environment"]["BERRY_GIT_API_BASE_URL"]
         assert _host(address) == "fake-git-host"
+
+
+def test_ci_workflow_security_hygiene_and_checks() -> None:
+    """CI не выводит секреты, задаёт permissions/timeout и включает проверки v2."""
+
+    raw = CI_WORKFLOW.read_text(encoding="utf-8")
+    workflow = _workflow()
+
+    assert workflow.get("permissions") == {"contents": "read"}
+    assert "cat .env" not in raw
+
+    jobs = workflow["jobs"]
+    assert isinstance(jobs, dict)
+    assert jobs
+    for job_name, job in jobs.items():
+        timeout = job.get("timeout-minutes")
+        assert isinstance(timeout, int), f"job {job_name} должен задавать timeout-minutes"
+        assert timeout > 0, f"job {job_name} должен иметь положительный timeout-minutes"
+        for step in job.get("steps", []):
+            run_cmd = step.get("run") or ""
+            if "BERRY_MASTER_KEY=" in run_cmd:
+                assert "::add-mask::" in run_cmd, (
+                    f"шаг генерации BERRY_MASTER_KEY в {job_name} обязан маскировать ключ"
+                )
+
+    backend_runs = "\n".join(s.get("run") or "" for s in jobs["backend-checks"]["steps"])
+    assert "mypy app tests scripts" in backend_runs
+
+    frontend_runs = "\n".join(s.get("run") or "" for s in jobs["frontend-checks"]["steps"])
+    assert "pnpm check" in frontend_runs
+
+    all_runs = "\n".join(s.get("run") or "" for j in jobs.values() for s in j.get("steps", []))
+    assert "openspec validate" in all_runs
+    assert "--strict" in all_runs

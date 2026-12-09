@@ -52,6 +52,11 @@ BACKGROUND_JOBS = Counter(
     "Завершённые фоновые задачи",
     ("type", "result"),
 )
+WORKER_DEAD_LETTER_JOBS = Counter(
+    "worker_dead_letter_jobs_total",
+    "Фоновые задачи, переведённые в dead_letter после исчерпания попыток",
+    ("type",),
+)
 BACKGROUND_JOB_DURATION = Histogram(
     "background_job_duration_seconds",
     "Длительность выполнения фоновой задачи",
@@ -70,6 +75,10 @@ def record_http_request(*, method: str, path: str, status: int, duration: float)
 def record_background_job(*, job_type: str, result: str, duration: float) -> None:
     BACKGROUND_JOBS.labels(type=job_type, result=result).inc()
     BACKGROUND_JOB_DURATION.labels(type=job_type).observe(duration)
+
+
+def record_dead_letter_job(*, job_type: str) -> None:
+    WORKER_DEAD_LETTER_JOBS.labels(type=job_type).inc()
 
 
 # Agent runtime: вызовы моделей, токены, стоимость, ходы и fallback (D12).

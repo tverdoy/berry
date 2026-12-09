@@ -7,11 +7,14 @@
 from __future__ import annotations
 
 import pytest
+from app.bootstrap import all_tool_specs
 from app.office.contracts import RoleContext
 from app.office.roles import (
+    CANONICAL_ROLE_KEYS,
     OFFICE_TOOL_NAMES,
     ROLE_KEYS,
     ROLES,
+    TOOL_GROUPS,
     HandoffContract,
     all_handoff_payload_schemas,
     get_role,
@@ -19,12 +22,19 @@ from app.office.roles import (
     handoff_payload_schema,
     role_exists,
 )
-from app.tools.catalog import BUILTIN_SPECS
 from pydantic import BaseModel, ValidationError
 
-# Наборы тулзов ролей из таблицы D2: сокращения fs_* и git_* раскрыты.
 EXPECTED_TOOLS: dict[str, frozenset[str]] = {
-    "ceo": frozenset({"task_create", "task_comment", "handoff", "artifact_list", "open_surface"}),
+    "ceo": frozenset(
+        {
+            "task_create",
+            "task_comment",
+            "handoff",
+            "artifact_list",
+            "open_surface",
+            *TOOL_GROUPS["repo_read"],
+        }
+    ),
     "team_lead": frozenset(
         {
             "task_comment",
@@ -34,6 +44,7 @@ EXPECTED_TOOLS: dict[str, frozenset[str]] = {
             "artifact_list",
             "open_surface",
             "workflow_plan",
+            *TOOL_GROUPS["repo_read"],
         }
     ),
     "analyst": frozenset(
@@ -43,6 +54,9 @@ EXPECTED_TOOLS: dict[str, frozenset[str]] = {
             "handoff",
             "artifact_create",
             "artifact_list",
+            "read_file",
+            "glob_files",
+            "grep_search",
             "fs_read",
             "fs_list",
             "fs_search",
@@ -56,6 +70,14 @@ EXPECTED_TOOLS: dict[str, frozenset[str]] = {
             "handoff",
             "artifact_create",
             "artifact_list",
+            "read_file",
+            "edit_file",
+            "apply_patch",
+            "write_file",
+            "delete_file",
+            "move_file",
+            "glob_files",
+            "grep_search",
             "fs_read",
             "fs_list",
             "fs_search",
@@ -79,6 +101,14 @@ EXPECTED_TOOLS: dict[str, frozenset[str]] = {
             "request_acceptance",
             "artifact_create",
             "artifact_list",
+            "read_file",
+            "edit_file",
+            "apply_patch",
+            "write_file",
+            "delete_file",
+            "move_file",
+            "glob_files",
+            "grep_search",
             "fs_read",
             "fs_list",
             "fs_search",
@@ -113,15 +143,22 @@ EXPECTED_HANDOFF: dict[str, frozenset[str]] = {
     "coo": frozenset(),
 }
 
-BUILTIN_TOOL_NAMES = frozenset(spec.name for spec in BUILTIN_SPECS)
+BUILTIN_TOOL_NAMES = frozenset(spec.name for spec in all_tool_specs())
 
 
 def test_catalog_contains_six_builtin_roles() -> None:
-    """В каталоге шесть встроенных ролей офиса (D2)."""
+    """В каталоге 6 канонических профилей v2 + 6 legacy-алиасов."""
 
     assert set(ROLES) == set(ROLE_KEYS)
-    assert ROLE_KEYS == ("ceo", "team_lead", "analyst", "developer", "tester", "coo")
-    assert len(ROLES) == 6
+    assert CANONICAL_ROLE_KEYS == (
+        "coordinator",
+        "planner",
+        "engineer",
+        "reviewer",
+        "qa_e2e",
+        "ops",
+    )
+    assert len(ROLES) == 12
 
 
 def test_role_keys_are_unique() -> None:

@@ -59,6 +59,7 @@ APPROVAL_FIELDS = {
     "summary",
     "task_id",
     "step_id",
+    "node_execution_id",
     "requested_at",
     "expires_at",
     "decided_at",
@@ -290,7 +291,8 @@ async def _foreign_plan_change_approval(db_session: AsyncSession) -> tuple[Appro
     approval = Approval(
         task_id=task.id,
         plan_version_id=version.id,
-        run_id=run.id,
+        run_id=None,
+        execution_run_id=run.id,
         summary=SUMMARY,
         kind=APPROVAL_KIND_PLAN_CHANGE,
         status=APPROVAL_PENDING,
@@ -637,7 +639,7 @@ async def test_member_cannot_decide(
     assert response.json()["error"]["code"] == "permission_denied"
     denied = await read_events(db_session, event_type=ACCESS_DENIED)
     assert denied
-    assert {event.payload["action"] for event in denied} == {"approval.decide"}
+    assert {event.payload["action"] for event in denied} == {"approval.decide_tool"}
     assert {event.payload["reason"] for event in denied} == {"insufficient_role"}
 
 

@@ -317,6 +317,8 @@ async def test_totals_and_page_validation(client_factory: ClientFactory) -> None
         "input_tokens": 0,
         "output_tokens": 0,
         "cached_tokens": 0,
+        "cache_creation_tokens": 0,
+        "reasoning_tokens": 0,
         "costs": {},
     }
     assert invalid.status_code == 400
@@ -606,7 +608,10 @@ async def test_sandbox_of_session_returns_last_run(
     assert body["status"] == "stopped"
     assert body["image"] == "alpine:3.20"
     assert body["container_name"] == "berry-sandbox-1"
-    assert body["workspace_path"] == "/var/lib/berry/sandbox/workspace"
+    assert "workspace_path" not in body
+    assert body["docker_mode"] == "unknown"
+    assert body["network_mode"] == "none"
+    assert body["mount_mode"] == "volume"
     assert body["branch"] == "agent/abcdef12/34567890"
     assert body["turn_id"] == str(turn_id)
 

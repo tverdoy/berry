@@ -36,7 +36,7 @@ from app.tools.registry import build_registry
 from app.tools.wiring import builtin_tools
 from app.worker.models import Job
 from app.workflow.contracts import RUN_RUNNING, VERSION_ACTIVE, VERSION_PENDING_APPROVAL
-from app.workflow.models import WorkflowRun, WorkflowVersion
+from app.workflow.models import ExecutionRun, WorkflowVersion
 from app.workflow.tools.plan import WorkflowPlanTool
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -364,7 +364,7 @@ async def test_first_version_starts_run(
     assert payload["run_id"] is not None
 
     db_session.expire_all()
-    stored = list((await db_session.execute(select(WorkflowRun))).scalars().all())
+    stored = list((await db_session.execute(select(ExecutionRun))).scalars().all())
     assert len(stored) == 1
     run = stored[0]
     assert run.status == RUN_RUNNING
@@ -383,7 +383,7 @@ async def test_first_version_starts_run(
     assert "nodes" not in events[0].payload
 
     jobs = list(
-        (await db_session.execute(select(Job).where(Job.type == "workflow.advance"))).scalars()
+        (await db_session.execute(select(Job).where(Job.type == "execution.tick"))).scalars()
     )
     assert len(jobs) == 1
     assert jobs[0].payload["run_id"] == str(run.id)
@@ -427,4 +427,4 @@ async def test_second_version_during_run_does_not_start_second_run(
     assert payload["run_id"] is None
 
     db_session.expire_all()
-    assert len(list((await db_session.execute(select(WorkflowRun))).scalars().all())) == 1
+    assert len(list((await db_session.execute(select(ExecutionRun))).scalars().all())) == 1

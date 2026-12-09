@@ -43,6 +43,11 @@ class Settings(BaseSettings):
     database_url: str = DEFAULT_DATABASE_URL
     db_pool_size: int = 10
     db_max_overflow: int = 10
+    db_pool_recycle_seconds: int = Field(default=1800, ge=60)
+    db_command_timeout_seconds: float = Field(default=30.0, gt=0)
+    db_statement_timeout_ms: int = Field(default=30000, ge=1000)
+    db_lock_timeout_ms: int = Field(default=5000, ge=500)
+    db_idle_in_transaction_timeout_ms: int = Field(default=15000, ge=1000)
     db_echo: bool = False
 
     api_host: str = "0.0.0.0"
@@ -56,28 +61,36 @@ class Settings(BaseSettings):
     session_cookie_secure: bool = False
 
     # Обратный прокси: заголовок X-Forwarded-For учитывается только при явном доверии,
-    # иначе клиент мог бы подменить источник и обойти блокировку попыток входа.
+    # IP извлекается с правого края на глубине trusted_proxy_hops.
     trust_proxy_headers: bool = False
+    trusted_proxy_hops: int = Field(default=1, ge=1)
 
-    # Защита входа.
+    # Защита входа: три корзины (username+ip, ip, username).
     login_rate_limit_attempts: int = 5
+    login_ip_rate_limit_attempts: int = Field(default=20, ge=1)
+    login_user_rate_limit_attempts: int = Field(default=10, ge=1)
     login_rate_limit_window_seconds: int = 300
     login_lockout_seconds: int = 900
 
     # Приглашения и токены.
     invite_ttl_seconds: int = 60 * 60 * 72
     pat_default_ttl_seconds: int = 60 * 60 * 24 * 90
+    pat_max_ttl_seconds: int = Field(default=60 * 60 * 24 * 365, ge=60)
 
-    # Секреты at rest: мастер-ключ envelope-шифрования ключей провайдеров (D8).
-    # Формат — 32 байта в hex или base64 (url-safe); в production обязателен.
+    # Секреты at rest: связка мастер-ключей v2 (`kid:key,...`) и legacy `BERRY_MASTER_KEY`.
     master_key: str | None = None
+    master_keys: str | None = None
 
     # Agent runtime: вызовы моделей, ходы, поток и компактизация контекста.
     agent_provider_timeout_seconds: float = Field(default=60.0, gt=0)
+    agent_provider_connect_timeout_seconds: float = Field(default=10.0, gt=0)
+    agent_provider_write_timeout_seconds: float = Field(default=30.0, gt=0)
+    agent_provider_max_retries: int = Field(default=2, ge=0, le=5)
     agent_turn_timeout_seconds: float = Field(default=600.0, gt=0)
     agent_compaction_threshold: float = Field(default=0.8, gt=0, le=1)
     agent_compaction_keep_messages: int = Field(default=6, ge=1)
     agent_stream_retention_hours: int = Field(default=24, ge=1)
+    agent_stream_batch_ms: int = Field(default=75, ge=0, le=5000)
     agent_max_concurrent_turns: int = Field(default=4, ge=1)
     # Предел ходов, ожидающих решения человека: они не занимают слот активного пула (D8).
     agent_max_concurrent_waiting_turns: int = Field(default=16, ge=1)
@@ -90,6 +103,7 @@ class Settings(BaseSettings):
     agent_approval_timeout_seconds: int = Field(default=600, ge=1)
     agent_approval_poll_seconds: float = Field(default=1.0, gt=0)
     agent_subagent_max_iterations: int = Field(default=10, ge=1)
+    agent_subagent_timeout_seconds: float = Field(default=180.0, gt=0)
     tool_result_max_bytes: int = Field(default=65536, ge=1)
 
     # Песочница: контейнер на ход и рабочая копия репозитория (D5, D6, D18).
@@ -101,9 +115,17 @@ class Settings(BaseSettings):
     sandbox_memory: str = "1g"
     sandbox_cpus: str = "1"
     sandbox_pids_limit: int = Field(default=256, ge=1)
+    sandbox_nofile_limit: int = Field(default=1024, ge=64)
+    sandbox_tmpfs_size_mb: int = Field(default=256, ge=16)
+    sandbox_disk_quota_mb: int = Field(default=4096, ge=64)
     sandbox_exec_timeout_seconds: int = Field(default=120, ge=1)
     sandbox_output_max_bytes: int = Field(default=65536, ge=1)
     sandbox_mcp_uid: int = Field(default=65534, ge=1)
+    # Berry Egress Proxy для stdio MCP (`egress_proxy`), Phase 1 сборок и хостового git (v2, D4/D6).
+    sandbox_egress_proxy_url: str | None = None
+    sandbox_egress_network: str = "berry-egress-net"
+    # Каталог с предсобранными статическими бинарниками `berry-sandbox-agent` (v2, D4).
+    sandbox_agent_bin_dir: str | None = None
     # uid и gid процесса кода агента в контейнере: без них берётся владелец каталога
     # песочниц, который в типовой развёртке оказывается root (D5).
     sandbox_uid: int | None = None
@@ -118,10 +140,11 @@ class Settings(BaseSettings):
     sandbox_docker_host: str | None = None
     # Каталог сертификатов TLS демона: ca.pem, cert.pem и key.pem.
     sandbox_docker_cert_path: str | None = None
-    # Git: первый провайдер — GitHub, базовый адрес настраивается (D7).
+    # Git: провайдеры GitHub/GitLab/Gitea, базовый адрес и потоковый лимит bundle (v2, D5).
     git_api_base_url: str = "https://api.github.com"
     git_author_name: str = "berry-agent"
     git_author_email: str = "berry-agent@localhost"
+    git_max_bundle_bytes: int = Field(default=256 * 1024 * 1024, ge=1024 * 1024)
     # Локальные репозитории — только вне production: адрес репозитория задаёт
     # пользователь, а чтение с хоста выполняет сервер.
     git_allow_local_repos: bool = False
@@ -178,11 +201,17 @@ class Settings(BaseSettings):
     coo_event_retention_days: int = 365
 
     # Воркер фоновых задач.
-    worker_id: str = "worker-1"
+    # Если BERRY_WORKER_ID не задан, каждый процесс генерирует уникальный
+    # `{hostname}-{pid}-{uuid4[:8]}` для защиты от коллизий lease (D11).
+    worker_id: str | None = None
     worker_poll_interval_seconds: float = 0.5
     worker_lease_seconds: int = 60
-    worker_heartbeat_seconds: int = 15
+    worker_heartbeat_seconds: float = Field(default=15.0, gt=0)
     worker_retry_backoff_seconds: int = 5
+    worker_default_concurrency: int = Field(default=2, ge=1)
+    worker_workflow_concurrency: int = Field(default=4, ge=1)
+    worker_shutdown_timeout_seconds: float = Field(default=30.0, gt=0)
+    worker_job_retention_days: int = Field(default=7, ge=1)
     # Метрики воркера отдаются отдельным адресом: воркер — отдельный процесс (D8).
     worker_metrics_host: str = "0.0.0.0"
     worker_metrics_port: int = Field(default=9000, ge=1)
@@ -224,11 +253,13 @@ def validate_settings(settings: Settings) -> None:
     """
 
     if settings.master_key is not None:
-        # Локальный импорт: crypto импортирует конфигурацию, поэтому импорт на уровне
-        # модуля создал бы циклическую зависимость.
         from app.core.crypto import parse_master_key
 
         parse_master_key(settings.master_key)
+    if settings.master_keys is not None and settings.master_keys.strip():
+        from app.core.crypto import parse_master_keys
+
+        parse_master_keys(settings.master_keys)
 
     if (settings.sandbox_uid is None) != (settings.sandbox_gid is None):
         raise ConfigurationError(
@@ -260,8 +291,8 @@ def validate_settings(settings: Settings) -> None:
     if not settings.is_production:
         return
     problems: list[str] = []
-    if settings.master_key is None:
-        problems.append("BERRY_MASTER_KEY обязателен в production")
+    if settings.master_key is None and not (settings.master_keys and settings.master_keys.strip()):
+        problems.append("BERRY_MASTER_KEY или BERRY_MASTER_KEYS обязателен в production")
     if not settings.session_cookie_secure:
         problems.append("BERRY_SESSION_COOKIE_SECURE=true обязателен в production")
     if settings.database_url == DEFAULT_DATABASE_URL:

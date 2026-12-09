@@ -50,20 +50,34 @@ E2E_RUNNER = BACKEND_DIR / "scripts" / "e2e_scenario.py"
 # Отметка о депрекации в описании миграции: без неё разрушающая операция запрещена.
 DEPRECATION_MARKERS = ("deprecat", "депрекац")
 
-# Разрушающие операции и их названия для отчёта.
+# Разрушающие и небезопасные операции и их названия для отчёта.
 DESTRUCTIVE_OPERATIONS = {
     "drop_column": "удаление столбца",
     "drop_table": "удаление таблицы",
     "rename": "переименование объекта",
     "type_change": "изменение типа столбца",
+    "not_null": "ужесточение NOT NULL на существующей таблице",
+    "batch_alter": "использование batch_alter_table",
+    "blocking_index": "блокирующий индекс на существующей таблице без CONCURRENTLY",
 }
 
 # Разрушающие операции в сыром SQL: в отчёт попадает только найденное слово.
 RAW_SQL_PATTERNS: tuple[tuple[str, str], ...] = (
-    (r"DROP\s+TABLE\b", "drop_table"),
-    (r"DROP\s+COLUMN\b", "drop_column"),
-    (r"RENAME\s+(TO|COLUMN)\b", "rename"),
-    (r"ALTER\s+COLUMN\s+\S+\s+(SET\s+DATA\s+)?TYPE\b", "type_change"),
+    (r"\bDROP\s+TABLE\b", "drop_table"),
+    (r"\bDROP\s+COLUMN\b", "drop_column"),
+    (r"\bRENAME\s+(?:TO|COLUMN)\b", "rename"),
+    (r"\bALTER\s+COLUMN\s+\S+\s+(?:SET\s+DATA\s+)?TYPE\b", "type_change"),
+    (r"\bALTER\s+COLUMN\s+\S+\s+SET\s+NOT\s+NULL\b", "not_null"),
+    (r"\bTRUNCATE\b", "drop_table"),
+)
+RAW_CREATE_TABLE_RE = re.compile(
+    r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:\"?[A-Za-z0-9_]+\"?\.)?\"?([A-Za-z0-9_]+)\"?",
+    re.IGNORECASE,
+)
+RAW_CREATE_INDEX_RE = re.compile(
+    r"\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?"
+    r"(?:\"?[A-Za-z0-9_]+\"?\s+)?ON\s+(ONLY\s+)?(?:\"?[A-Za-z0-9_]+\"?\.)?\"?([A-Za-z0-9_]+)\"?",
+    re.IGNORECASE,
 )
 
 # Таблицы снимка состояния: счётчик строк и контрольная сумма их значений.
@@ -154,6 +168,53 @@ def _call_text(node: ast.Call) -> str:
     return ", ".join(parts)
 
 
+def _extract_string(node: ast.expr | None) -> str | None:
+    """Извлекает SQL-строку из константы, конкатенации или f-строки."""
+
+    if node is None:
+        return None
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _extract_string(node.left)
+        right = _extract_string(node.right)
+        if left is not None and right is not None:
+            return left + right
+    if isinstance(node, ast.JoinedStr):
+        parts: list[str] = []
+        for value in node.values:
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                parts.append(value.value)
+            else:
+                parts.append("__EXPR__")
+        return "".join(parts)
+    return None
+
+
+def _is_text_call(node: ast.expr) -> bool:
+    """Проверяет вызов `sa.text(...)` или напрямую импортированный `text(...)`."""
+
+    if not isinstance(node, ast.Call):
+        return False
+    if isinstance(node.func, ast.Attribute) and node.func.attr == "text":
+        return True
+    return isinstance(node.func, ast.Name) and node.func.id == "text"
+
+
+def _kw_value(node: ast.Call, name: str) -> ast.expr | None:
+    for keyword in node.keywords:
+        if keyword.arg == name:
+            return keyword.value
+    return None
+
+
+def _bool_kw(node: ast.Call, name: str) -> bool | None:
+    val = _kw_value(node, name)
+    if isinstance(val, ast.Constant) and isinstance(val.value, bool):
+        return val.value
+    return None
+
+
 def _changes_type(node: ast.Call) -> bool:
     """Меняет ли op.alter_column тип столбца."""
 
@@ -161,35 +222,94 @@ def _changes_type(node: ast.Call) -> bool:
     return "type_" in keywords or "postgresql_using" in keywords
 
 
-def _raw_sql_operations(node: ast.Call) -> list[DestructiveOperation]:
-    """Разрушающие операции в сыром SQL внутри op.execute."""
+def _renames_column(node: ast.Call) -> bool:
+    """Переименовывает ли op.alter_column столбец через new_column_name."""
+
+    val = _kw_value(node, "new_column_name")
+    return val is not None and not (isinstance(val, ast.Constant) and val.value is None)
+
+
+def _add_column_requires_not_null_without_default(node: ast.Call) -> bool:
+    """Добавляет ли op.add_column NOT NULL столбец без server_default."""
+
+    if len(node.args) < 2:
+        return False
+    col_node = node.args[1]
+    if not isinstance(col_node, ast.Call):
+        return False
+    nullable = _bool_kw(col_node, "nullable")
+    if nullable is not False:
+        return False
+    has_server_default = _kw_value(col_node, "server_default") is not None
+    return not has_server_default
+
+
+def _created_tables_in_upgrade(function: ast.FunctionDef) -> set[str]:
+    """Таблицы, создаваемые в самой миграции (индексы на них не блокируют продовые таблицы)."""
+
+    created: set[str] = set()
+    for node in ast.walk(function):
+        if not isinstance(node, ast.Call):
+            continue
+        name = _op_name(node.func)
+        if name == "create_table" and node.args:
+            table = _literal(node.args[0])
+            if table:
+                created.add(table)
+        elif name == "execute":
+            for arg in node.args:
+                if isinstance(arg, ast.Call) and _is_text_call(arg) and arg.args:
+                    stmt = _extract_string(arg.args[0])
+                else:
+                    stmt = _extract_string(arg)
+                if stmt:
+                    for match in RAW_CREATE_TABLE_RE.finditer(stmt):
+                        created.add(match.group(1))
+    return created
+
+
+def _raw_sql_operations(
+    node: ast.Call,
+    *,
+    created_tables: set[str],
+) -> list[DestructiveOperation]:
+    """Разрушающие и блокирующие операции в сыром SQL внутри op.execute."""
 
     found: list[DestructiveOperation] = []
     for argument in node.args:
         statement: str | None = None
-        if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
-            statement = argument.value
-        elif (
-            isinstance(argument, ast.Call)
-            and isinstance(argument.func, ast.Attribute)
-            and argument.func.attr == "text"
-            and argument.args
-        ):
-            statement = _literal(argument.args[0])
+        if _is_text_call(argument) and isinstance(argument, ast.Call) and argument.args:
+            statement = _extract_string(argument.args[0])
+        else:
+            statement = _extract_string(argument)
         if statement is None:
             continue
+        upper = statement.upper()
         for pattern, kind in RAW_SQL_PATTERNS:
-            match = re.search(pattern, statement.upper())
+            match = re.search(pattern, upper)
             if match is not None:
                 found.append(
                     DestructiveOperation(kind=kind, line=node.lineno, detail=match.group(0).strip())
+                )
+        for idx_match in RAW_CREATE_INDEX_RE.finditer(statement):
+            concurrently = idx_match.group(1)
+            only_clause = idx_match.group(2)
+            table_name = idx_match.group(3)
+            if not concurrently and not only_clause and table_name not in created_tables:
+                found.append(
+                    DestructiveOperation(
+                        kind="blocking_index",
+                        line=node.lineno,
+                        detail=f"CREATE INDEX ON {table_name}",
+                    )
                 )
     return found
 
 
 def _destructive_operations(function: ast.FunctionDef) -> tuple[DestructiveOperation, ...]:
-    """Разрушающие операции в теле функции миграции."""
+    """Разрушающие и небезопасные операции в теле функции миграции."""
 
+    created_tables = _created_tables_in_upgrade(function)
     found: list[DestructiveOperation] = []
     for node in ast.walk(function):
         if not isinstance(node, ast.Call):
@@ -203,12 +323,46 @@ def _destructive_operations(function: ast.FunctionDef) -> tuple[DestructiveOpera
             found.append(
                 DestructiveOperation(kind="rename", line=node.lineno, detail=_call_text(node))
             )
-        elif name == "alter_column" and _changes_type(node):
+        elif name == "batch_alter_table":
             found.append(
-                DestructiveOperation(kind="type_change", line=node.lineno, detail=_call_text(node))
+                DestructiveOperation(kind="batch_alter", line=node.lineno, detail=_call_text(node))
             )
+        elif name == "alter_column":
+            if _renames_column(node):
+                found.append(
+                    DestructiveOperation(kind="rename", line=node.lineno, detail=_call_text(node))
+                )
+            if _changes_type(node):
+                found.append(
+                    DestructiveOperation(
+                        kind="type_change", line=node.lineno, detail=_call_text(node)
+                    )
+                )
+            if _bool_kw(node, "nullable") is False:
+                found.append(
+                    DestructiveOperation(kind="not_null", line=node.lineno, detail=_call_text(node))
+                )
+        elif name == "add_column":
+            table = _literal(node.args[0]) if node.args else None
+            if table not in created_tables and _add_column_requires_not_null_without_default(node):
+                found.append(
+                    DestructiveOperation(kind="not_null", line=node.lineno, detail=_call_text(node))
+                )
+        elif name == "create_index":
+            table = (
+                _literal(node.args[1])
+                if len(node.args) >= 2
+                else _literal(_kw_value(node, "table_name"))
+            )
+            concurrently = _bool_kw(node, "postgresql_concurrently") is True
+            if table and table not in created_tables and not concurrently:
+                found.append(
+                    DestructiveOperation(
+                        kind="blocking_index", line=node.lineno, detail=_call_text(node)
+                    )
+                )
         elif name == "execute":
-            found.extend(_raw_sql_operations(node))
+            found.extend(_raw_sql_operations(node, created_tables=created_tables))
     return tuple(sorted(found, key=lambda item: item.line))
 
 

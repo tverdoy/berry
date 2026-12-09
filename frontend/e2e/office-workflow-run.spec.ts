@@ -26,11 +26,14 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 
 /**
  * Режим управления воркером сценария «потеря исполнителя»:
- *  - `process` — воркер запускается процессом теста на хосте (`uv run python -m app.worker`
- *    в `backend/`), окружение наследуется от процесса тестов;
+ *  - `external` — воркер уже поднят извне (например, CI job `e2e`): спека не спавнит
+ *    конкурирующий воркер и пропускает деструктивный тест остановки воркера;
+ *  - `process` — воркер запускается изолированным процессом теста на хосте;
  *  - `compose` — воркер останавливается и запускается как сервис `deploy/compose.yaml`.
  */
-const WORKER_MODE = process.env.BERRY_E2E_WORKER_MODE ?? 'process';
+const WORKER_MODE =
+  process.env.BERRY_E2E_WORKER_MODE ??
+  (process.env.CI === 'true' ? 'external' : 'process');
 
 /** Ожидание истечения lease попытки после остановки воркера: lease плюс запас. */
 const LEASE_WAIT_MS = Number(process.env.BERRY_E2E_LEASE_WAIT_MS ?? 75_000);
@@ -178,12 +181,15 @@ function processWorker(): WorkerController {
   let child: ChildProcess | null = null;
   return {
     start(): void {
-      if (child !== null) {
+      if (child !== null && child.exitCode === null) {
         return;
       }
       child = spawn('uv', ['run', 'python', '-m', 'app.worker'], {
         cwd: path.join(REPO_ROOT, 'backend'),
-        env: process.env,
+        env: {
+          ...process.env,
+          BERRY_WORKER_ID: `e2e-workflow-run-${process.pid}-${Date.now().toString(36)}`,
+        },
         stdio: 'ignore',
         shell: process.platform === 'win32',
         detached: process.platform !== 'win32',
@@ -195,12 +201,25 @@ function processWorker(): WorkerController {
       if (pid === undefined) {
         return;
       }
-      if (process.platform === 'win32') {
-        execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'pipe' });
-      } else {
-        process.kill(-pid, 'SIGKILL');
+      try {
+        if (process.platform === 'win32') {
+          execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'pipe' });
+        } else {
+          process.kill(-pid, 'SIGKILL');
+        }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ESRCH') {
+          throw err;
+        }
       }
     },
+  };
+}
+
+function noopWorker(): WorkerController {
+  return {
+    start(): void {},
+    stop(): void {},
   };
 }
 
@@ -215,6 +234,9 @@ function composeWorker(): WorkerController {
 }
 
 function createWorkerController(): WorkerController {
+  if (WORKER_MODE === 'external') {
+    return noopWorker();
+  }
   return WORKER_MODE === 'compose' ? composeWorker() : processWorker();
 }
 
@@ -371,8 +393,8 @@ test('сценарий Phase 5: потеря исполнителя — прог
   page,
 }) => {
   test.skip(
-    process.env.BERRY_E2E_SKIP_WORKER_CONTROL === '1',
-    'Управление воркером отключено: BERRY_E2E_SKIP_WORKER_CONTROL=1',
+    process.env.BERRY_E2E_SKIP_WORKER_CONTROL === '1' || WORKER_MODE === 'external',
+    'Управление воркером отключено или используется внешний воркер (BERRY_E2E_WORKER_MODE=external)',
   );
   test.setTimeout(600_000);
   const { api, workspaceId, csrf } = await setupWorkspace();

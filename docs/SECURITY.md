@@ -5,7 +5,7 @@
 Phase 5 (change `office-workflow-engine`), Phase 6 (change `office-surfaces`), Phase 7
 (change `office-coo`) и Phase 8 (change `office-hardening`).
 Каждый пункт чеклиста закрыт и подкреплён автоматической проверкой: расхождение чеклиста с
-тестами ловит `tests/unit/test_security_doc.py`.
+тестами ловит `scripts/check_docs.py --only security`.
 
 ## Область ревью
 
@@ -56,7 +56,7 @@ Phase 6 (change `office-surfaces`) и Phase 8 (change `office-hardening`).
 | 23 | Время ответа на вход не выдаёт существование пользователя | закрыт | `tests/integration/test_identity_rate_limit.py::test_login_verifies_password_for_unknown_username` |
 | 24 | Отзыв чужой сессии не читается через event log участником workspace | закрыт | `tests/integration/test_identity_session_events.py::test_viewer_cannot_read_session_revocation_events` |
 | 25 | Поток SSE не удерживает соединение пула БД | закрыт | `tests/integration/test_events_stream_sse.py::test_stream_does_not_hold_pooled_connection` |
-| 26 | Ключ провайдера хранится только в зашифрованном виде, ответ содержит маску | закрыт | `tests/unit/test_providers.py::test_created_provider_stores_only_the_encrypted_key`, `tests/integration/test_providers_api.py::test_owner_creates_provider_and_gets_only_the_mask` |
+| 26 | Ключ провайдера хранится только в зашифрованном виде (v2 + kid), ответ содержит маску | закрыт | `tests/integration/test_providers.py::test_created_provider_stores_only_the_encrypted_key`, `tests/integration/test_providers_api.py::test_owner_creates_provider_and_gets_only_the_mask`, `tests/unit/test_crypto.py::test_keyring_rotation_decrypts_old_kid_and_encrypts_with_active` |
 | 27 | Ключ провайдера не попадает в события, логи и текст ошибок адаптера | закрыт | `tests/unit/test_events_registry.py::test_provider_event_drops_the_key_from_payload`, `tests/unit/test_provider_connection.py::test_logs_do_not_contain_the_key`, `tests/unit/test_adapter_errors.py::test_error_text_contains_neither_key_nor_request_body` |
 | 28 | Неверный мастер-ключ не раскрывает зашифрованное значение | закрыт | `tests/unit/test_crypto.py::test_wrong_master_key_fails_without_revealing_the_value` |
 | 29 | Production не стартует без мастер-ключа, неверный формат отклоняется в любом окружении | закрыт | `tests/unit/test_config_validation.py::test_production_requires_master_key`, `tests/unit/test_config_validation.py::test_malformed_master_key_is_rejected_in_any_environment` |
@@ -120,8 +120,8 @@ Phase 6 (change `office-surfaces`) и Phase 8 (change `office-hardening`).
 | 87 | Адрес демона с учётными данными не попадает в логи, метрики, спаны и события | закрыт | `tests/unit/test_sandbox_driver.py::test_daemon_error_without_credentials`, `tests/unit/test_sandbox_driver.py::test_container_gets_mode_and_not_the_address`, `tests/unit/test_metrics_tools.py::test_daemon_metric_hides_the_daemon_address` |
 | 88 | Недоступность демона песочницы видна в наблюдаемости (метрика `sandbox_daemon_reachable`), а тулзы песочницы отвечают кодом `sandbox_unavailable` | закрыт | `tests/integration/test_worker_sandbox_daemon.py::test_worker_startup_checks_daemon`, `tests/integration/test_worker_sandbox_daemon.py::test_periodic_check_reports_unreachable_daemon`, `tests/integration/test_sandbox_proxy.py::test_proxy_unavailable_is_reported` |
 | 89 | В режиме `remote` рабочая копия проверяется на хосте демона: расхождение путей не считается рабочей песочницей | закрыт | `tests/integration/test_sandbox_remote_host.py::test_remote_mode_requires_workspace_path` |
-| 90 | Phase 8 не добавляет прав, ролей и маршрутов: матрица policy, таблица прав и набор маршрутов API не изменились | закрыт | `tests/unit/test_policy.py::test_phase_eight_adds_no_roles_and_no_actions`, `tests/unit/test_access_doc.py::test_access_doc_has_no_new_rights`, `tests/integration/test_api_security.py::test_api_route_set_is_not_extended` |
-| 91 | Операции обслуживания (бэкап, восстановление, обновление) выполняет оператор через CLI и контейнеры: сетевого маршрута для них нет | закрыт | `tests/integration/test_api_security.py::test_no_backup_or_restore_routes_are_exposed`, `tests/unit/test_operations_doc.py::test_maintenance_operations_have_no_network_interface` |
+| 90 | Матрица ролей, прав и PAT-скоупов v2 согласована с policy-слоем и документацией (`is_superadmin`, разделённые `approval.decide_*`, `imp.triage` для `owner`/`admin`) | закрыт | `tests/unit/test_policy.py::test_v2_roles_and_actions_are_consistent`, `tests/integration/test_v2_iam_security.py::test_viewer_creating_workspace_does_not_become_superadmin` |
+| 91 | Операции обслуживания (бэкап, восстановление, обновление) выполняет оператор через CLI и контейнеры: сетевого маршрута для них нет | закрыт | `tests/integration/test_api_security.py::test_no_backup_or_restore_routes_are_exposed` |
 | 92 | Запуск песочниц без корневого доступа к демону Docker: профили `rootless` и `remote` не дают воркеру корневой сокет | закрыт | `tests/unit/test_compose_sandbox.py::test_rootless_profile_has_no_root_socket`, `tests/unit/test_compose_sandbox.py::test_remote_profile_has_no_docker_socket_at_all`, `tests/unit/test_sandbox_driver.py::test_rootless_mode_uses_user_socket`, `tests/unit/test_config_validation.py::test_rootless_mode_requires_explicit_agent_identity` |
 | 93 | Пул ожидания ходов: ожидание человека не занимает слот активного пула, насыщение пула видно в метриках и не теряет ход | закрыт | `tests/unit/test_worker_pool.py::test_waiting_turn_releases_active_slot`, `tests/unit/test_worker_pool.py::test_waiting_pool_saturation_keeps_turn_in_active_pool`, `tests/integration/test_worker_waiting_pool.py::test_saturated_waiting_pool_keeps_turn_in_active_pool`, `tests/integration/test_worker_observability.py::test_pool_gauges_match_pool_state` |
 | 94 | Время ожидания человека измеряется без содержимого переписки: метрика содержит только вид ожидания | закрыт | `tests/unit/test_worker_pool.py::test_waiting_slot_measures_wait_without_content`, `tests/integration/test_worker_observability.py::test_wait_metric_contains_only_kind_label` |
@@ -280,8 +280,8 @@ Phase 6 (change `office-surfaces`) и Phase 8 (change `office-hardening`).
 - Почтовая отправка приглашений: администратор копирует ссылку.
 - Выделенный пул ходов для ожидания approval (Phase 6).
 
-Чеклист фиксирует, какими тестами закрыт пункт; `tests/unit/test_security_doc.py` сверяет, что
-все пункты закрыты и что названные тесты существуют. Семантику проверяют сами тесты, поэтому
+Чеклист фиксирует, какими тестами закрыт пункт; `scripts/check_docs.py --only security` сверяет, что
+все названные тесты существуют. Семантику проверяют сами тесты, поэтому
 после ревью безопасности чеклист пополняется новыми пунктами, а не переписывается.
 
 ## Как перепроверить

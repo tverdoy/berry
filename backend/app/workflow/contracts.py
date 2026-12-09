@@ -53,31 +53,68 @@ OUTCOME_SUCCESS = "success"
 OUTCOME_REWORK = "rework"
 OUTCOME_FAILURE = "failure"
 OUTCOME_HUMAN_REJECT = "human_reject"
-OUTCOMES = (OUTCOME_SUCCESS, OUTCOME_REWORK, OUTCOME_FAILURE, OUTCOME_HUMAN_REJECT)
+OUTCOME_CONFLICT = "conflict"
+OUTCOMES = (
+    OUTCOME_SUCCESS,
+    OUTCOME_REWORK,
+    OUTCOME_FAILURE,
+    OUTCOME_HUMAN_REJECT,
+    OUTCOME_CONFLICT,
+)
 
 # Типы нод плана (D3); параметры типов и схемы плана — в `app.workflow.catalog`.
 NODE_TYPE_AGENT: Final = "agent"
 NODE_TYPE_HUMAN_APPROVAL: Final = "human_approval"
 NODE_TYPE_GATE: Final = "gate"
+NODE_TYPE_COMMAND_GATE: Final = "command_gate"
 NODE_TYPE_QUESTION: Final = "question"
-NODE_TYPES = (NODE_TYPE_AGENT, NODE_TYPE_HUMAN_APPROVAL, NODE_TYPE_GATE, NODE_TYPE_QUESTION)
+NODE_TYPE_PARALLEL_FANOUT: Final = "parallel_fanout"
+NODE_TYPE_JOIN: Final = "join"
+NODE_TYPE_MERGE: Final = "merge"
+NODE_TYPES = (
+    NODE_TYPE_AGENT,
+    NODE_TYPE_HUMAN_APPROVAL,
+    NODE_TYPE_GATE,
+    NODE_TYPE_COMMAND_GATE,
+    NODE_TYPE_QUESTION,
+    NODE_TYPE_PARALLEL_FANOUT,
+    NODE_TYPE_JOIN,
+    NODE_TYPE_MERGE,
+)
+# Базовые типы нод старой таблицы `node_attempts` (legacy expand/contract).
+LEGACY_NODE_TYPES = (NODE_TYPE_AGENT, NODE_TYPE_HUMAN_APPROVAL, NODE_TYPE_GATE, NODE_TYPE_QUESTION)
+LEGACY_OUTCOMES = (OUTCOME_SUCCESS, OUTCOME_REWORK, OUTCOME_FAILURE, OUTCOME_HUMAN_REJECT)
+
+# Режимы ожидания веток на узле `join` (D3).
+JOIN_MODE_ALL_SUCCEEDED: Final = "all_succeeded"
+JOIN_MODE_FAIL_FAST: Final = "fail_fast"
+JOIN_MODES = (JOIN_MODE_ALL_SUCCEEDED, JOIN_MODE_FAIL_FAST)
 
 # Статусы версии плана (D7): версия неизменяема, смена активной версии — через подтверждение.
 VERSION_PENDING_APPROVAL = "pending_approval"
 VERSION_ACTIVE = "active"
 VERSION_SUPERSEDED = "superseded"
 VERSION_REJECTED = "rejected"
+VERSION_EXPIRED = "expired"
 VERSION_STATUSES = (
     VERSION_PENDING_APPROVAL,
     VERSION_ACTIVE,
     VERSION_SUPERSEDED,
     VERSION_REJECTED,
+    VERSION_EXPIRED,
 )
 
 # Коды ошибок плана: модель получает их в результате тулза планирования.
 ERROR_INVALID_PLAN = "invalid_plan"
 ERROR_PLAN_NOT_FOUND = "plan_not_found"
-PLAN_ERROR_CODES = (ERROR_INVALID_PLAN, ERROR_PLAN_NOT_FOUND)
+ERROR_PLAN_CHANGE_CONFLICT = "plan_change_conflicts_with_active_nodes"
+ERROR_COMMAND_GATE_FORBIDDEN = "command_gate_forbidden"
+PLAN_ERROR_CODES = (
+    ERROR_INVALID_PLAN,
+    ERROR_PLAN_NOT_FOUND,
+    ERROR_PLAN_CHANGE_CONFLICT,
+    ERROR_COMMAND_GATE_FORBIDDEN,
+)
 
 # Коды причины отказа прогона: прогон переходит в `failed`, задача — в `blocked`.
 ERROR_NO_ROUTE = "no_route"
@@ -107,6 +144,7 @@ ERROR_APPROVAL_TIMEOUT = "approval_timeout"
 ERROR_TOOL_ITERATION_LIMIT = "tool_iteration_limit"
 ERROR_UNEXPECTED_TOOL_CALL = "unexpected_tool_call"
 ERROR_MODEL_NOT_CONFIGURED = "model_not_configured"
+ERROR_NODE_EXECUTION_ERROR = "node_execution_error"
 ERROR_CANCELLED = "cancelled"
 
 # Коды ошибок провайдера модели. Набор совпадает с `app.agent.errors.ProviderErrorCode`;
@@ -119,6 +157,7 @@ PROVIDER_ERROR_CODES = (
     "provider_bad_request",
     "context_too_large",
     "provider_protocol",
+    "incomplete_stream",
 )
 
 ATTEMPT_ERROR_CODES = (
@@ -136,6 +175,8 @@ ATTEMPT_ERROR_CODES = (
     ERROR_TOOL_ITERATION_LIMIT,
     ERROR_UNEXPECTED_TOOL_CALL,
     ERROR_MODEL_NOT_CONFIGURED,
+    ERROR_COMMAND_GATE_FORBIDDEN,
+    ERROR_NODE_EXECUTION_ERROR,
     ERROR_CANCELLED,
 )
 
@@ -152,4 +193,6 @@ RETRYABLE_ATTEMPT_ERROR_CODES = frozenset(
 # Неповторяемые коды: повтор не должен повторять ошибку конфигурации или решение модели (D13).
 NON_RETRYABLE_ATTEMPT_ERROR_CODES = frozenset(ATTEMPT_ERROR_CODES) - RETRYABLE_ATTEMPT_ERROR_CODES
 
-WORKFLOW_ERROR_CODES = (*PLAN_ERROR_CODES, *RUN_ERROR_CODES, *ATTEMPT_ERROR_CODES)
+WORKFLOW_ERROR_CODES = tuple(
+    dict.fromkeys((*PLAN_ERROR_CODES, *RUN_ERROR_CODES, *ATTEMPT_ERROR_CODES))
+)

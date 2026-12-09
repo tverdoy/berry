@@ -1,79 +1,72 @@
-"""Тулз вопроса человеку: создание вопроса и ожидание ответа внутри хода (D5, D7).
+"""Тулз вопроса человеку: durable suspend (`waiting_human`) вместо polling (v2, D2, D5).
 
-Тулз живёт в шаге задачи: вне шага вопрос задавать нечем — вызов возвращает модели
-ошибку `invalid_arguments`. Вопрос создаётся в транзакции вызова (события журнала
-и потока публикуются вместе с ним), а ответ ждётся отдельными опросами: ход
-останавливается на ожидании человека, и ответ продолжает его.
-
-Истечение срока и отмена хода сервис ожидания поднимает сам (`QuestionExpired` и
-`ToolCancelled`): исполнитель записывает вызов как неуспешный и переводит ход в
-отказ с кодом причины `question_timeout` или в отмену. Тулз эти ошибки не
-перехватывает (D5).
+Тулз проверяет наличие контекста задачи и непустой текст вопроса, после чего поднимает
+`TurnSuspendRequested(wait_kind="question")`. Рантайм хода выполняет двухфазную
+приостановку (WIP-снимок + остановка песочницы -> атомарное создание `Question` +
+перевод `AgentTurn` и `NodeExecution` в `waiting_human`). При ответе человека
+ставится `agent.resume_turn` и вызов возобновляется без повторения прошлых тулзов.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from app.office.questions import create_question, wait_for_answer
 from app.office.tasks import OfficeError, OfficeValidationError
 from app.office.tools.base import (
     ERROR_INVALID_ARGUMENTS,
     load_step_context,
     office_session,
     tool_failure,
-    tool_success,
 )
-from app.tools.catalog import ASK_HUMAN_SPEC
-from app.tools.contracts import ToolResult, ToolRunContext
+from app.office.tools.specs import ASK_HUMAN_SPEC
+from app.tools.contracts import ToolResult, ToolRunContext, TurnSuspendRequested
 
 
 class AskHumanTool:
-    """Вопрос человеку: ждёт ответа в ходе и возвращает его модели (D5)."""
+    """Вопрос человеку: переводит ход в durable `waiting_human` и возвращает ответ на resume."""
 
     name = ASK_HUMAN_SPEC.name
     spec = ASK_HUMAN_SPEC
 
     async def execute(self, arguments: dict[str, Any], ctx: ToolRunContext) -> ToolResult:
-        """Создаёт вопрос, ждёт ответа и отдаёт его модели.
-
-        Ошибки офиса возвращаются моделью результатом с доменным кодом; истечение
-        срока и отмена хода поднимаются сервисом ожидания и не перехватываются.
-        """
+        """Проверяет контекст задачи и аргументы, затем инициирует двухфазную приостановку."""
 
         try:
+            raw_question = arguments.get("question")
+            if not isinstance(raw_question, str) or not raw_question.strip():
+                raise OfficeValidationError(
+                    "Текст вопроса не может быть пустым",
+                    office_code=ERROR_INVALID_ARGUMENTS,
+                )
+            question_text = raw_question.strip()
+            raw_context = arguments.get("context")
+            if raw_context is not None and not isinstance(raw_context, str):
+                raise OfficeValidationError(
+                    "Контекст вопроса должен быть строкой",
+                    office_code=ERROR_INVALID_ARGUMENTS,
+                )
+            context_text = (
+                raw_context.strip()
+                if isinstance(raw_context, str) and raw_context.strip()
+                else None
+            )
+
             async with office_session() as session:
                 step_context = await load_step_context(session, ctx)
-                task = step_context.task
-                step = step_context.step
-                if task is None or step is None:
+                if step_context.task is None or not step_context.in_step:
                     raise OfficeValidationError(
-                        "Вопрос задаётся только из шага задачи",
+                        "Вопрос задаётся только из узла или шага задачи",
                         office_code=ERROR_INVALID_ARGUMENTS,
                     )
-                question = await create_question(
-                    session,
-                    workspace_id=ctx.workspace_id,
-                    task=task,
-                    step=step,
-                    session_id=ctx.session_id,
-                    turn_id=ctx.turn_id,
-                    question=arguments.get("question", ""),
-                    context=arguments.get("context"),
-                    deadline=ctx.deadline,
-                )
         except OfficeError as exc:
             return tool_failure(exc)
 
-        answered = await wait_for_answer(
-            question_id=question.id,
-            turn_id=ctx.turn_id,
-            workspace_id=ctx.workspace_id,
-        )
-        return tool_success(
-            {
-                "question_id": str(question.id),
-                "answer": answered.answer or "",
-                "answered_by": str(answered.answered_by) if answered.answered_by else None,
-            }
+        raise TurnSuspendRequested(
+            call_id=ctx.tool_call_id,
+            provider_call_id=str(ctx.tool_call_id),
+            tool_name=self.name,
+            arguments=arguments,
+            kind=self.spec.kind,
+            wait_kind="question",
+            extra={"question": question_text, "context": context_text},
         )

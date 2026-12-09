@@ -26,6 +26,7 @@ AGENT_SESSION_CREATED = "agent.session_created"
 AGENT_SESSION_ARCHIVED = "agent.session_archived"
 AGENT_MESSAGE_ADDED = "agent.message_added"
 AGENT_TURN_STARTED = "agent.turn_started"
+AGENT_TURN_WAITING_HUMAN = "agent.turn_waiting_human"
 AGENT_TURN_COMPLETED = "agent.turn_completed"
 AGENT_TURN_FAILED = "agent.turn_failed"
 AGENT_TURN_CANCELLED = "agent.turn_cancelled"
@@ -132,6 +133,16 @@ class AgentTurnStartedPayload(BaseModel):
     model_id: str | None = None
 
 
+class AgentTurnWaitingHumanPayload(BaseModel):
+    entity_type: str = "agent_turn"
+    entity_id: str
+    session_id: str
+    current_iteration: int = Field(default=0, ge=0)
+    active_elapsed_ms: int = Field(default=0, ge=0)
+    approval_id: str | None = None
+    tool_call_id: str | None = None
+
+
 class AgentTurnCompletedPayload(BaseModel):
     entity_type: str = "agent_turn"
     entity_id: str
@@ -192,6 +203,8 @@ class AgentUsageRecordedPayload(BaseModel):
     input_tokens: int = Field(ge=0)
     output_tokens: int = Field(ge=0)
     cached_tokens: int = Field(default=0, ge=0)
+    cache_creation_tokens: int = Field(default=0, ge=0)
+    reasoning_tokens: int = Field(default=0, ge=0)
     # Стоимость — точная десятичная строка: float потерял бы разряды цены за токен.
     cost: str | None = None
     currency: str | None = None
@@ -265,6 +278,11 @@ RUNTIME_DEFINITIONS: tuple[EventDefinition, ...] = (
         description="Начало хода агента",
     ),
     EventDefinition(
+        type=AGENT_TURN_WAITING_HUMAN,
+        payload_model=AgentTurnWaitingHumanPayload,
+        description="Приостановка хода агента на ожидании решения человека",
+    ),
+    EventDefinition(
         type=AGENT_TURN_COMPLETED,
         payload_model=AgentTurnCompletedPayload,
         description="Успешное завершение хода агента",
@@ -287,6 +305,7 @@ RUNTIME_DEFINITIONS: tuple[EventDefinition, ...] = (
     EventDefinition(
         type=AGENT_USAGE_RECORDED,
         payload_model=AgentUsageRecordedPayload,
+        retention_class="metrics",
         description="Учёт токенов и стоимости вызова модели",
     ),
 )

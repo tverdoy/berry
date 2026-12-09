@@ -314,7 +314,7 @@ async def test_decision_requires_triage_right(
     )
 
     assert viewer.status_code == 403
-    assert member.status_code == 200, member.text
+    assert member.status_code == 403
     denied = await read_events(db_session, event_type="identity.access_denied")
     assert denied[-1].payload["action"] == "imp.triage"
 

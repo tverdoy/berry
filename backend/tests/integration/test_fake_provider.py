@@ -32,15 +32,15 @@ from app.agent.sessions import create_role_session
 from app.agent.turns import send_message
 from app.coo.models import CooAnalysis, CooFinding, Improvement
 from app.coo.tools.imp_create import ImpCreateTool
+from app.coo.tools.provider import IMP_CREATE_SPEC
 from app.core.config import get_settings
 from app.office.artifacts import create_artifact
 from app.office.contracts import ERROR_INVALID_SURFACE
 from app.office.roles import ROLE_COO
 from app.office.tasks import create_task
 from app.office.tools.open_surface import OpenSurfaceTool
-from app.tools.catalog import (
+from app.office.tools.specs import (
     HANDOFF_SPEC,
-    IMP_CREATE_SPEC,
     OPEN_SURFACE_SPEC,
     TASK_CREATE_SPEC,
 )

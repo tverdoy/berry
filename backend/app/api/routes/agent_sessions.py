@@ -12,7 +12,7 @@ import json
 import time
 import uuid
 from collections.abc import AsyncIterator
-from datetime import datetime
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
@@ -40,6 +40,7 @@ from app.agent.sessions import (
     list_sessions,
     list_tool_calls,
     session_totals,
+    update_session,
 )
 from app.agent.stream import cursor_expired, read_events
 from app.agent.turns import (
@@ -55,6 +56,9 @@ from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session, get_session_factory, session_scope
 from app.core.errors import NotFoundError
 from app.core.logging import get_logger
+from app.core.redaction import redact
+from app.events.cursor import parse_ascii_int
+from app.identity.models import PersonalAccessToken, Session, User
 from app.identity.policy import Action, ActorContext, authorize
 from app.office.approvals import list_session_approvals
 from app.office.models import Approval
@@ -76,6 +80,12 @@ STREAM_KEEPALIVE_SECONDS = 15
 
 class CreateSessionRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
+    assistant_mode: str = Field(default="coordinator", max_length=16)
+
+
+class UpdateSessionRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    assistant_mode: str | None = Field(default=None, max_length=16)
 
 
 class SessionResponse(BaseModel):
@@ -84,6 +94,7 @@ class SessionResponse(BaseModel):
     project_id: uuid.UUID
     title: str
     status: str
+    assistant_mode: str = "coordinator"
     created_by: uuid.UUID | None
     created_at: datetime
     updated_at: datetime
@@ -99,6 +110,8 @@ class TurnResponse(BaseModel):
     attempts: list[dict[str, object]]
     error_code: str | None
     cancel_requested: bool
+    current_iteration: int = 0
+    active_elapsed_ms: int = 0
     started_at: datetime | None
     finished_at: datetime | None
     created_at: datetime
@@ -113,6 +126,7 @@ class MessageResponse(BaseModel):
     session_id: uuid.UUID
     role: str
     content: str
+    blocks: list[dict[str, object]] | None = None
     seq: int
     client_message_id: str | None
     covers_through_seq: int | None
@@ -141,7 +155,9 @@ class SessionTotalsResponse(BaseModel):
     input_tokens: int
     output_tokens: int
     cached_tokens: int
-    costs: dict[str, float]
+    cache_creation_tokens: int = 0
+    reasoning_tokens: int = 0
+    costs: dict[str, str]
 
 
 class UsageResponse(BaseModel):
@@ -155,6 +171,8 @@ class UsageResponse(BaseModel):
     input_tokens: int
     output_tokens: int
     cached_tokens: int
+    cache_creation_tokens: int = 0
+    reasoning_tokens: int = 0
     # Стоимость — точная десятичная строка: float потерял бы разряды цены.
     cost: str | None
     currency: str | None
@@ -179,6 +197,7 @@ class ToolCallResponse(BaseModel):
     turn_id: uuid.UUID
     seq: int
     iteration: int
+    provider_call_id: str | None = None
     name: str
     kind: str
     arguments: dict[str, object]
@@ -201,14 +220,16 @@ class ToolCallListResponse(BaseModel):
 
 
 class SandboxRunResponse(BaseModel):
-    """Песочница сессии: контейнер, рабочая копия и ветка (D14)."""
+    """Песочница сессии без раскрытия внутренних путей ФС хоста воркера (v2, D4)."""
 
     id: uuid.UUID
     turn_id: uuid.UUID
     status: str
+    docker_mode: str
+    network_mode: str
+    mount_mode: str
     image: str
     container_name: str | None
-    workspace_path: str
     branch: str | None
     base_commit: str | None
     started_at: datetime | None
@@ -231,6 +252,7 @@ def _session_response(agent_session: AgentSession) -> SessionResponse:
         project_id=agent_session.project_id,
         title=agent_session.title,
         status=agent_session.status,
+        assistant_mode=agent_session.assistant_mode,
         created_by=agent_session.created_by,
         created_at=agent_session.created_at,
         updated_at=agent_session.updated_at,
@@ -247,6 +269,8 @@ def _turn_response(turn: AgentTurn) -> TurnResponse:
         attempts=list(turn.attempts),
         error_code=turn.error_code,
         cancel_requested=turn.cancel_requested,
+        current_iteration=turn.current_iteration,
+        active_elapsed_ms=turn.active_elapsed_ms,
         started_at=turn.started_at,
         finished_at=turn.finished_at,
         created_at=turn.created_at,
@@ -269,6 +293,7 @@ def _message_response(message: AgentMessage) -> MessageResponse:
         session_id=message.session_id,
         role=message.role,
         content=message.content,
+        blocks=list(message.blocks) if message.blocks is not None else None,
         seq=message.seq,
         client_message_id=message.client_message_id,
         covers_through_seq=message.covers_through_seq,
@@ -288,6 +313,8 @@ def _usage_response(row: AgentUsage) -> UsageResponse:
         input_tokens=row.input_tokens,
         output_tokens=row.output_tokens,
         cached_tokens=row.cached_tokens,
+        cache_creation_tokens=row.cache_creation_tokens,
+        reasoning_tokens=row.reasoning_tokens,
         cost=None if row.cost is None else str(row.cost),
         currency=row.currency,
         purpose=row.purpose,
@@ -299,14 +326,20 @@ def _tool_call_response(call: AgentToolCall, approval: Approval | None) -> ToolC
     """Вызов тулза в ответе API: длина результата и запрос подтверждения (D14)."""
 
     result = call.result or ""
+    safe_args = (
+        dict(call.arguments_redacted)
+        if call.arguments_redacted is not None
+        else redact(dict(call.arguments))
+    )
     return ToolCallResponse(
         id=call.id,
         turn_id=call.turn_id,
         seq=call.seq,
         iteration=call.iteration,
+        provider_call_id=call.provider_call_id,
         name=call.name,
         kind=call.kind,
-        arguments=dict(call.arguments),
+        arguments=safe_args if isinstance(safe_args, dict) else {},
         status=call.status,
         result=call.result,
         result_length=len(result),
@@ -333,15 +366,17 @@ def _tool_call_response(call: AgentToolCall, approval: Approval | None) -> ToolC
 
 
 def _sandbox_response(run: SandboxRun) -> SandboxRunResponse:
-    """Песочница сессии в ответе API (D14)."""
+    """Песочница сессии в ответе API без внутренних путей хоста (v2, D4)."""
 
     return SandboxRunResponse(
         id=run.id,
         turn_id=run.turn_id,
         status=run.status,
+        docker_mode=run.docker_mode,
+        network_mode=run.network_mode,
+        mount_mode=run.mount_mode,
         image=run.image,
         container_name=run.container_name,
-        workspace_path=run.workspace_path,
         branch=run.branch,
         base_commit=run.base_commit,
         started_at=run.started_at,
@@ -400,8 +435,36 @@ async def create_session_endpoint(
         project_id=project_id,
         created_by=actor.user_id,
         title=payload.title,
+        assistant_mode=payload.assistant_mode,
     )
     return _session_response(agent_session)
+
+
+@router.patch("/{session_id}", response_model=SessionResponse)
+async def update_session_endpoint(
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    session_id: uuid.UUID,
+    payload: UpdateSessionRequest,
+    actor: ActorContext = Depends(get_actor),
+    session: AsyncSession = Depends(get_db_session),
+    _: None = Depends(require_csrf),
+) -> SessionResponse:
+    """Переключает режим ассистента (`coordinator`/`pair`) или название сессии."""
+
+    await authorize(
+        session, actor, Action.AGENT_SESSION_WRITE, workspace_id=workspace_id, project_id=project_id
+    )
+    agent_session = await get_session(
+        session, workspace_id=workspace_id, session_id=session_id, project_id=project_id
+    )
+    updated = await update_session(
+        session,
+        agent_session=agent_session,
+        title=payload.title,
+        assistant_mode=payload.assistant_mode,
+    )
+    return _session_response(updated)
 
 
 @router.get("/{session_id}", response_model=SessionDetailResponse)
@@ -519,7 +582,9 @@ async def session_totals_endpoint(
         input_tokens=totals.input_tokens,
         output_tokens=totals.output_tokens,
         cached_tokens=totals.cached_tokens,
-        costs={currency: float(amount) for currency, amount in totals.costs.items()},
+        cache_creation_tokens=totals.cache_creation_tokens,
+        reasoning_tokens=totals.reasoning_tokens,
+        costs={currency: str(amount) for currency, amount in totals.costs.items()},
     )
 
 
@@ -615,12 +680,36 @@ async def cancel_turn_endpoint(
 
 
 def _stream_cursor(request: Request, after_seq: int | None) -> int:
-    """Курсор потока: заголовок `Last-Event-ID` приоритетнее параметра `after_seq`."""
+    """Курсор потока сессии: `Last-Event-ID` принимает строго ASCII-цифры `[0-9]+`."""
 
     header = request.headers.get("last-event-id")
-    if header and header.isdigit():
-        return int(header)
+    if header:
+        parsed = parse_ascii_int(header)
+        if parsed is not None:
+            return parsed
     return after_seq or 0
+
+
+async def _session_stream_auth_valid(session: AsyncSession, actor: ActorContext) -> bool:
+    """Проверяет, что субъект и его сессия/токен не отозваны во время открытого SSE."""
+
+    now = datetime.now(UTC)
+    user = await session.get(User, actor.user_id)
+    if user is None or not user.is_active:
+        return False
+    if actor.session_id is not None:
+        sess = await session.get(Session, actor.session_id)
+        if sess is None or sess.revoked_at is not None or sess.expires_at <= now:
+            return False
+    if actor.token_id is not None:
+        token = await session.get(PersonalAccessToken, actor.token_id)
+        if (
+            token is None
+            or token.revoked_at is not None
+            or (token.expires_at is not None and token.expires_at <= now)
+        ):
+            return False
+    return True
 
 
 @router.get("/{session_id}/stream")
@@ -663,16 +752,24 @@ async def stream_session_events(
     async def generator() -> AsyncIterator[str]:
         position = cursor
         last_sent = time.monotonic()
+        last_auth_check = time.monotonic()
         while not await request.is_disconnected():
+            check_auth = time.monotonic() - last_auth_check >= 30.0
             async with factory() as stream_session:
+                if check_auth:
+                    last_auth_check = time.monotonic()
+                    if not await _session_stream_auth_valid(stream_session, actor):
+                        return
+                current = await stream_session.get(AgentSession, session_id)
+                if current is None:
+                    return
                 events = await read_events(
                     stream_session,
                     session_id=session_id,
                     after_seq=position,
                     limit=STREAM_BATCH_SIZE,
                 )
-                current = await stream_session.get(AgentSession, session_id)
-                expired = current is not None and await cursor_expired(
+                expired = await cursor_expired(
                     stream_session, agent_session=current, cursor=position
                 )
                 active = await find_active_turn(stream_session, session_id=session_id) is not None

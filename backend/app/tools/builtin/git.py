@@ -101,13 +101,13 @@ class GitLogTool:
 
 
 class GitCommitTool:
-    """Коммит всех изменений ветки песочницы: аргумент message."""
+    """Коммит изменений ветки песочницы: аргумент `message` и опциональные `paths`."""
 
     name = GIT_COMMIT_SPEC.name
     spec = GIT_COMMIT_SPEC
 
     async def execute(self, arguments: dict[str, Any], ctx: ToolRunContext) -> ToolResult:
-        """Фиксирует изменения рабочей копии одним коммитом."""
+        """Фиксирует изменения рабочей копии выборочно по `paths` или целиком."""
 
         message = str(arguments.get("message", "")).strip()
         if not message:
@@ -115,6 +115,14 @@ class GitCommitTool:
                 content="Текст коммита не указан",
                 is_error=True,
                 error_code="invalid_arguments",
+            )
+        raw_paths = arguments.get("paths")
+        paths: list[str] | None = None
+        if isinstance(raw_paths, list) and raw_paths:
+            paths = [str(item) for item in raw_paths]
+        if paths is not None:
+            return await call_git(
+                ctx, lambda service: service.commit(ctx, message=message, paths=paths)
             )
         return await call_git(ctx, lambda service: service.commit(ctx, message=message))
 
@@ -149,9 +157,19 @@ class GitOpenPrTool:
             )
         body = str(arguments.get("body", ""))
         base = arguments.get("base")
-        return await call_git(
-            ctx,
-            lambda service: service.open_pr(
+        draft = bool(arguments.get("draft", False))
+
+        async def _open(service: GitService) -> ToolResult:
+            if draft:
+                return await service.open_pr(  # type: ignore[call-arg]
+                    ctx,
+                    title=title,
+                    body=body,
+                    base=str(base) if base else None,
+                    draft=True,
+                )
+            return await service.open_pr(
                 ctx, title=title, body=body, base=str(base) if base else None
-            ),
-        )
+            )
+
+        return await call_git(ctx, _open)

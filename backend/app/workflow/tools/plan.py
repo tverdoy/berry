@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from app.office.roles import ROLES
+from app.office.profiles import known_profile_keys
 from app.office.tasks import OfficeError, OfficeValidationError
 from app.office.tools.base import (
     ERROR_INVALID_ARGUMENTS,
@@ -100,13 +100,17 @@ class WorkflowPlanTool:
                         "Планирование доступно только из шага задачи",
                         office_code=ERROR_INVALID_ARGUMENTS,
                     )
+                known_roles = await known_profile_keys(
+                    session, workspace_id=ctx.workspace_id, project_id=ctx.project_id
+                )
                 version = await save_version(
                     session,
                     workspace_id=ctx.workspace_id,
                     task_id=task.id,
                     definition=definition,
-                    known_roles=frozenset(ROLES),
+                    known_roles=known_roles,
                     created_by_step_id=step_context.step.id if step_context.step else None,
+                    created_by_execution_id=step_context.node_execution_id,
                     summary=summary,
                 )
                 run = await start_run_for_version(

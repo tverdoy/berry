@@ -153,7 +153,7 @@ async def test_worktree_is_created_on_sandbox_branch(
         )
     )
     await db_session.commit()
-    ctx, session_hex, turn_hex = await _prepare(
+    ctx, session_hex, _turn_hex = await _prepare(
         db_session,
         workspace_id=workspace_id,
         project_id=project_id,
@@ -170,7 +170,7 @@ async def test_worktree_is_created_on_sandbox_branch(
 
     info = await manager.ensure(ctx)
 
-    assert info.branch == f"agent/{session_hex[:8]}/{turn_hex[:8]}"
+    assert info.branch == f"berry/session-{session_hex[:8]}"
     assert info.base_commit == seed_sha
     workspace = Path(info.workspace_path)
     assert (workspace / ".git").is_file()

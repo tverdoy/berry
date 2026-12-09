@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent.models import AgentSession
 from app.core.db import session_scope
 from app.office.models import Task, TaskStep
-from app.office.roles import ROLE_CEO
+from app.office.roles import ROLE_COORDINATOR
 from app.office.tasks import OfficeValidationError, office_code_of
 from app.tools.contracts import ToolResult, ToolRunContext
 
@@ -37,22 +37,19 @@ ERROR_TOOL_FAILED = "tool_failed"
 
 @dataclass(frozen=True, slots=True)
 class StepContext:
-    """Контекст вызова тулза офиса: сессия хода, роль, задача и шаг (D3, D4).
-
-    Сессия без `role_key` — основная сессия проекта: она исполняется в роли `ceo`
-    (D4, «Роль ассистента»). Задача и шаг есть только у сессии роли.
-    """
+    """Контекст вызова тулза офиса: сессия хода, профиль, задача, узел и legacy-шаг (v2, D1)."""
 
     agent_session: AgentSession
     role_key: str
     task: Task | None
     step: TaskStep | None
+    node_execution_id: uuid.UUID | None = None
 
     @property
     def in_step(self) -> bool:
-        """Вызов идёт из шага задачи."""
+        """Вызов идёт из узла прогона или шага задачи."""
 
-        return self.step is not None
+        return self.node_execution_id is not None or self.step is not None
 
 
 @asynccontextmanager
@@ -64,7 +61,7 @@ async def office_session() -> AsyncIterator[AsyncSession]:
 
 
 async def load_step_context(session: AsyncSession, ctx: ToolRunContext) -> StepContext:
-    """Контекст шага по сессии хода: роль, задача и шаг (D3, D4)."""
+    """Контекст узла/шага по сессии хода: профиль, задача, `node_execution_id` и шаг."""
 
     agent_session = await session.get(AgentSession, ctx.session_id)
     if agent_session is None:
@@ -73,9 +70,10 @@ async def load_step_context(session: AsyncSession, ctx: ToolRunContext) -> StepC
     step = await session.get(TaskStep, agent_session.step_id) if agent_session.step_id else None
     return StepContext(
         agent_session=agent_session,
-        role_key=agent_session.role_key or ROLE_CEO,
+        role_key=agent_session.role_key or ROLE_COORDINATOR,
         task=task,
         step=step,
+        node_execution_id=agent_session.node_execution_id,
     )
 
 

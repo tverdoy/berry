@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -21,7 +20,6 @@ from app.agent.models import (
     AgentStreamEvent,
     AgentTurn,
 )
-from app.core.db import session_scope
 from app.core.errors import ConflictError
 from app.events.models import Event
 from app.identity.models import Workspace
@@ -33,7 +31,6 @@ from app.office.approvals import (
     create_approval,
     decide_approval,
     expire_approval,
-    wait_for_decision,
 )
 from app.office.events import (
     APPROVAL_APPROVED as EVENT_APPROVAL_APPROVED,
@@ -59,8 +56,6 @@ from app.tools.contracts import (
     APPROVAL_PENDING,
     TOOL_CALL_PENDING_APPROVAL,
     TOOL_KIND_BUILTIN,
-    ApprovalExpired,
-    ToolCancelled,
 )
 from app.tools.models import AgentToolCall
 from sqlalchemy import select
@@ -401,11 +396,16 @@ async def test_wait_returns_after_approval(
     decider_id: uuid.UUID,
     request_context: None,
 ) -> None:
-    """Исполнитель дожидается решения и получает подтверждение."""
+    """Решение человека по `waiting_human` ходу переводит approval и ставит `agent.resume_turn`."""
+
+    from app.agent.models import TURN_WAITING_HUMAN
+    from app.agent.turns import RESUME_TURN_JOB
+    from app.worker.models import Job
 
     agent_session, turn, call = await _seed_call(
         db_session, workspace_id=workspace_id, project_id=project_id
     )
+    turn.status = TURN_WAITING_HUMAN
     approval = await create_approval(
         db_session,
         workspace_id=workspace_id,
@@ -417,29 +417,20 @@ async def test_wait_returns_after_approval(
     )
     await db_session.commit()
 
-    waiting = asyncio.create_task(
-        wait_for_decision(
-            approval_id=approval.id,
-            turn_id=turn.id,
-            workspace_id=workspace_id,
-            poll_seconds=0.05,
-        )
+    decided = await decide_approval(
+        db_session,
+        workspace_id=workspace_id,
+        approval=approval,
+        decision=DECISION_APPROVE,
+        decided_by=decider_id,
     )
-    await asyncio.sleep(0.1)
-    async with session_scope() as scope:
-        stored = await scope.get(Approval, approval.id)
-        assert stored is not None
-        await decide_approval(
-            scope,
-            workspace_id=workspace_id,
-            approval=stored,
-            decision=DECISION_APPROVE,
-            decided_by=decider_id,
-        )
+    await db_session.commit()
 
-    decision = await asyncio.wait_for(waiting, timeout=5)
-
-    assert decision.status == APPROVAL_APPROVED
+    assert decided.status == APPROVAL_APPROVED
+    jobs = list(
+        (await db_session.execute(select(Job).where(Job.type == RESUME_TURN_JOB))).scalars().all()
+    )
+    assert any(job.payload.get("turn_id") == str(turn.id) for job in jobs)
 
 
 async def test_wait_expires_after_timeout(
@@ -449,7 +440,7 @@ async def test_wait_expires_after_timeout(
     decider_id: uuid.UUID,
     request_context: None,
 ) -> None:
-    """Истечение срока поднимает ошибку и переводит запрос в expired."""
+    """Попытка решить просроченный approval фиксирует `expired` в БД ДО возврата 409."""
 
     agent_session, turn, call = await _seed_call(
         db_session, workspace_id=workspace_id, project_id=project_id
@@ -464,17 +455,20 @@ async def test_wait_expires_after_timeout(
         arguments=ARGUMENTS,
         timeout_seconds=0,
     )
+    approval_id = approval.id
     await db_session.commit()
 
-    with pytest.raises(ApprovalExpired):
-        await wait_for_decision(
-            approval_id=approval.id,
-            turn_id=turn.id,
+    with pytest.raises(ConflictError):
+        await decide_approval(
+            db_session,
             workspace_id=workspace_id,
-            poll_seconds=0.05,
+            approval=approval,
+            decision=DECISION_APPROVE,
+            decided_by=decider_id,
         )
+    await db_session.rollback()
 
-    stored = await _reload(db_session, approval.id)
+    stored = await _reload(db_session, approval_id)
     assert stored is not None
     assert stored.status == APPROVAL_EXPIRED
 
@@ -486,7 +480,7 @@ async def test_wait_cancels_when_turn_is_cancelled(
     decider_id: uuid.UUID,
     request_context: None,
 ) -> None:
-    """Отмена хода во время ожидания переводит запрос в cancelled."""
+    """Отмена подтверждения переводит запрос в `cancelled` и публикует событие."""
 
     agent_session, turn, call = await _seed_call(
         db_session, workspace_id=workspace_id, project_id=project_id
@@ -501,30 +495,23 @@ async def test_wait_cancels_when_turn_is_cancelled(
         arguments=ARGUMENTS,
         deadline=datetime.now(UTC) + timedelta(minutes=5),
     )
-    turn.cancel_requested = True
     await db_session.commit()
 
-    with pytest.raises(ToolCancelled):
-        await wait_for_decision(
-            approval_id=approval.id,
-            turn_id=turn.id,
-            workspace_id=workspace_id,
-            poll_seconds=0.05,
-        )
+    await cancel_approval(db_session, workspace_id=workspace_id, approval=approval)
+    await db_session.commit()
 
     stored = await _reload(db_session, approval.id)
     assert stored is not None
     assert stored.status == APPROVAL_CANCELLED
 
 
-async def test_wait_reports_cancellation_when_expiry_loses_the_race(
+async def test_expire_does_not_override_cancelled_approval(
     db_session: AsyncSession,
     workspace_id: uuid.UUID,
     project_id: uuid.UUID,
     request_context: None,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Отмена, пришедшая раньше истечения срока, не превращается в таймаут (D4)."""
+    """Отмена, пришедшая раньше истечения срока, не превращается в `expired` (D4)."""
 
     agent_session, turn, call = await _seed_call(
         db_session, workspace_id=workspace_id, project_id=project_id
@@ -539,24 +526,11 @@ async def test_wait_reports_cancellation_when_expiry_loses_the_race(
         arguments=ARGUMENTS,
         timeout_seconds=0,
     )
+    await cancel_approval(db_session, workspace_id=workspace_id, approval=approval)
     await db_session.commit()
 
-    async def cancelled_first(*_args: object, **_kwargs: object) -> bool:
-        async with session_scope() as scope:
-            stored = await scope.get(Approval, approval.id)
-            assert stored is not None
-            await cancel_approval(scope, workspace_id=workspace_id, approval=stored)
-        return False
-
-    monkeypatch.setattr("app.office.approvals._expire_in_own_transaction", cancelled_first)
-
-    with pytest.raises(ToolCancelled):
-        await wait_for_decision(
-            approval_id=approval.id,
-            turn_id=turn.id,
-            workspace_id=workspace_id,
-            poll_seconds=0.05,
-        )
+    await expire_approval(db_session, workspace_id=workspace_id, approval=approval)
+    await db_session.commit()
 
     stored = await _reload(db_session, approval.id)
     assert stored.status == APPROVAL_CANCELLED

@@ -29,6 +29,7 @@ from app.tools.contracts import ExecResult, SandboxProcess, SandboxSpec, ToolsEr
 from app.tools.sandbox.daemon import (
     CONTAINER_MODE_ENV,
     SANDBOX_DOCKER_MODE_LOCAL_ROOTFUL,
+    SANDBOX_DOCKER_MODE_ROOTLESS,
     DaemonStatus,
     SandboxDaemon,
     parse_daemon_info,
@@ -37,10 +38,23 @@ from app.tools.sandbox.daemon import (
 
 log = get_logger(__name__)
 
+# Унифицированные метки управляемых Docker-ресурсов berry (v2, D4).
+MANAGED_LABEL = "berry.managed"
+RESOURCE_KIND_LABEL = "berry.resource_kind"
+RESOURCE_KIND_SANDBOX = "sandbox"
+RESOURCE_KIND_SIDECAR = "sidecar"
+RESOURCE_KIND_MCP_STDIO = "mcp_stdio"
+RESOURCE_KIND_WORKSPACE_VOLUME = "workspace_volume"
+RESOURCE_KIND_INTERNAL_NETWORK = "internal_network"
+RESOURCE_KIND_AGENT_BINARY = "agent_binary"
+RESOURCE_KIND_CACHE = "cache"
+
 # Метки контейнера песочницы: по ним работает уборка (D5, D17).
 SANDBOX_LABEL = "berry.sandbox"
 RUN_ID_LABEL = "berry.run_id"
 CONTAINER_PREFIX = "berry-sandbox"
+VOLUME_PREFIX = "berry-ws"
+NETWORK_PREFIX = "berry-net"
 # `timeout` внутри контейнера добивает команду сигналом KILL через столько секунд.
 TIMEOUT_KILL_SECONDS = 5
 # Запас сверх срока команды: хост терпимо ждёт, пока `timeout` в контейнере добьёт процесс.
@@ -203,6 +217,12 @@ class SubprocessCommandRunner:
             process.kill()
             await process.communicate()
             raise CommandTimeoutError("Процесс не завершился за отведённое время") from None
+        except asyncio.CancelledError:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(process.wait(), timeout=2.0)
+            raise
         returncode = process.returncode if process.returncode is not None else 0
         return CommandResult(returncode=returncode, stdout=stdout, stderr=stderr)
 
@@ -264,8 +284,19 @@ def run_dir_tmpfs(mcp_uid: int | None) -> str:
     """
 
     if mcp_uid is None:
-        return RUN_DIR
-    return f"{RUN_DIR}:uid={mcp_uid},gid={mcp_uid},mode=0700"
+        return f"{RUN_DIR}:rw,noexec,nosuid,size=16m"
+    return f"{RUN_DIR}:uid={mcp_uid},gid={mcp_uid},mode=0700,noexec,nosuid,size=16m"
+
+
+def normalize_docker_arch(raw_arch: str) -> str:
+    """Нормализует архитектуру демона Docker к `amd64` или `arm64`."""
+
+    cleaned = raw_arch.strip().lower()
+    if cleaned in ("x86_64", "amd64"):
+        return "amd64"
+    if cleaned in ("aarch64", "arm64", "arm64/v8"):
+        return "arm64"
+    return cleaned or "amd64"
 
 
 def truncate_output(data: bytes, limit: int) -> tuple[str, bool]:
@@ -358,6 +389,8 @@ class DockerSandboxDriver:
         self._daemon = daemon or SandboxDaemon(mode=SANDBOX_DOCKER_MODE_LOCAL_ROOTFUL)
         # Долгоживущие процессы контейнера: по контейнеру их список, порядок — по запуску.
         self._processes: dict[str, list[SpawnedProcess]] = {}
+        self._cached_arch: str | None = None
+        self._rootless_verified: bool = False
 
     @property
     def daemon(self) -> SandboxDaemon:
@@ -377,10 +410,10 @@ class DockerSandboxDriver:
         return self._daemon.env()
 
     async def daemon_status(self) -> DaemonStatus:
-        """Проверка демона песочницы: доступность и признак rootless (D7).
+        """Проверка демона песочницы: доступность и строгий признак rootless (D4, D7).
 
-        Недоступный демон не останавливает воркер: тулзы песочницы отвечают кодом
-        `sandbox_unavailable`, а результат проверки виден в логе и метриках.
+        Если настроен режим `rootless`, но демон работает не в rootless-режиме,
+        проверка помечает демон недоступным (`reachable=False`) и запрещает запуск.
         """
 
         try:
@@ -397,7 +430,281 @@ class DockerSandboxDriver:
         if result.returncode != 0:
             return DaemonStatus(reachable=False, error=_daemon_message(result))
         rootless, version = parse_daemon_info(result.stdout.decode("utf-8", errors="replace"))
+        if self._daemon.mode == SANDBOX_DOCKER_MODE_ROOTLESS and not rootless:
+            return DaemonStatus(
+                reachable=False,
+                rootless=False,
+                version=version,
+                error="Демон Docker работает не в режиме rootless",
+            )
         return DaemonStatus(reachable=True, rootless=rootless, version=version)
+
+    async def daemon_arch(self) -> str:
+        """Архитектура демона Docker (`amd64` или `arm64`) с кэшированием."""
+
+        if self._cached_arch is not None:
+            return self._cached_arch
+        try:
+            result = await self._runner.run(
+                [self._docker, "info", "--format", "{{.Architecture}}"],
+                timeout_seconds=DAEMON_TIMEOUT_SECONDS,
+                env=self._env(),
+            )
+        except CommandTimeoutError:
+            return "amd64"
+        if result.returncode == 0:
+            self._cached_arch = normalize_docker_arch(
+                result.stdout.decode("utf-8", errors="replace")
+            )
+            return self._cached_arch
+        return "amd64"
+
+    async def run_docker(
+        self,
+        args: Sequence[str],
+        *,
+        stdin: bytes | None = None,
+        timeout_seconds: float = DAEMON_TIMEOUT_SECONDS,
+    ) -> CommandResult:
+        """Выполняет команду `docker` в окружении настроенного демона."""
+
+        try:
+            return await self._runner.run(
+                [self._docker, *args],
+                stdin=stdin,
+                timeout_seconds=timeout_seconds,
+                env=self._env(),
+            )
+        except CommandTimeoutError as exc:
+            raise SandboxUnavailableError("Демон Docker не ответил за отведённое время") from exc
+
+    async def create_volume(
+        self,
+        name: str,
+        *,
+        run_id: str | None = None,
+        resource_kind: str = RESOURCE_KIND_WORKSPACE_VOLUME,
+        disk_quota_mb: int | None = None,
+    ) -> str:
+        """Создаёт управляемый daemon-local том с метками и опциональной квотой размера (D4)."""
+
+        base_args = [
+            "volume",
+            "create",
+            "--label",
+            f"{MANAGED_LABEL}=true",
+            "--label",
+            f"{RESOURCE_KIND_LABEL}={resource_kind}",
+        ]
+        if run_id:
+            base_args += ["--label", f"{RUN_ID_LABEL}={run_id}"]
+
+        if disk_quota_mb and disk_quota_mb > 0:
+            quota_args = [*base_args, "--opt", "type=tmpfs", "--opt", f"o=size={disk_quota_mb}m"]
+            # Пробуем создать том с квотой; при отказе драйвера — обычный локальный том.
+            result = await self.run_docker([*quota_args, name])
+            if result.returncode == 0:
+                return name
+            log.debug("sandbox.volume_quota_fallback", volume=name, reason=_daemon_message(result))
+
+        result = await self.run_docker([*base_args, name])
+        if result.returncode != 0:
+            raise SandboxUnavailableError(_daemon_message(result))
+        return name
+
+    async def remove_volume(self, name: str) -> None:
+        """Удаляет управляемый том Docker (идемпотентно, если том уже отсутствует)."""
+
+        result = await self.run_docker(["volume", "rm", "-f", name])
+        if result.returncode != 0 and not _is_missing_container(result):
+            stderr_low = _stderr_text(result).lower()
+            if "no such volume" not in stderr_low:
+                log.warning(
+                    "sandbox.volume_remove_failed", volume=name, error=_daemon_message(result)
+                )
+
+    async def create_internal_network(self, name: str, *, run_id: str | None = None) -> str:
+        """Создаёт изолированную `--internal` сеть Docker без выхода во внешний интернет (D4)."""
+
+        args = [
+            "network",
+            "create",
+            "--internal",
+            "--label",
+            f"{MANAGED_LABEL}=true",
+            "--label",
+            f"{RESOURCE_KIND_LABEL}={RESOURCE_KIND_INTERNAL_NETWORK}",
+        ]
+        if run_id:
+            args += ["--label", f"{RUN_ID_LABEL}={run_id}"]
+        args.append(name)
+        result = await self.run_docker(args)
+        if result.returncode != 0:
+            raise SandboxUnavailableError(_daemon_message(result))
+        return name
+
+    async def remove_network(self, name: str) -> None:
+        """Удаляет управляемую `--internal` сеть Docker (идемпотентно)."""
+
+        result = await self.run_docker(["network", "rm", name])
+        if result.returncode != 0:
+            stderr_low = _stderr_text(result).lower()
+            if "not found" not in stderr_low and "no such network" not in stderr_low:
+                log.warning(
+                    "sandbox.network_remove_failed", network=name, error=_daemon_message(result)
+                )
+
+    async def list_managed_networks(self) -> list[str]:
+        """Имена всех управляемых `--internal` сетей для уборки (D4)."""
+
+        result = await self.run_docker(
+            [
+                "network",
+                "ls",
+                "--filter",
+                f"label={MANAGED_LABEL}=true",
+                "--filter",
+                f"label={RESOURCE_KIND_LABEL}={RESOURCE_KIND_INTERNAL_NETWORK}",
+                "--format",
+                "{{.Name}}",
+            ]
+        )
+        if _is_daemon_error(result):
+            raise SandboxUnavailableError(_daemon_message(result))
+        if result.returncode != 0:
+            return []
+        return [
+            line.strip()
+            for line in result.stdout.decode("utf-8", errors="replace").splitlines()
+            if line.strip()
+        ]
+
+    async def list_managed_ephemeral_volumes(self) -> list[str]:
+        """Имена эфемерных рабочих томов (не затрагивает `agent_binary` и `cache`, D4)."""
+
+        result = await self.run_docker(
+            [
+                "volume",
+                "ls",
+                "--filter",
+                f"label={MANAGED_LABEL}=true",
+                "--filter",
+                f"label={RESOURCE_KIND_LABEL}={RESOURCE_KIND_WORKSPACE_VOLUME}",
+                "--format",
+                "{{.Name}}",
+            ]
+        )
+        if _is_daemon_error(result):
+            raise SandboxUnavailableError(_daemon_message(result))
+        if result.returncode != 0:
+            return []
+        return [
+            line.strip()
+            for line in result.stdout.decode("utf-8", errors="replace").splitlines()
+            if line.strip()
+        ]
+
+    async def stream_exec_to_file(
+        self,
+        container_name: str,
+        command_args: Sequence[str],
+        *,
+        stdout_path: Path,
+        max_bytes: int,
+        timeout_seconds: float = 120.0,
+        user: str | None = None,
+    ) -> tuple[int, int, str]:
+        """Потоково читает stdout `docker exec` в файл с жёстким лимитом байт."""
+
+        args = [self._docker, "exec"]
+        if user:
+            args += ["--user", user]
+        args += [container_name, *command_args]
+        proc = await asyncio.create_subprocess_exec(
+            *args,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=_merged_env(self._env()),
+        )
+        written = 0
+        stderr_chunks: list[bytes] = []
+
+        async def _pump() -> None:
+            nonlocal written
+            stdout_pipe = proc.stdout
+            stderr_pipe = proc.stderr
+            if stdout_pipe is None or stderr_pipe is None:
+                raise SandboxUnavailableError("Потоки docker exec недоступны")
+
+            async def _read_err() -> None:
+                while True:
+                    chunk = await stderr_pipe.read(8192)
+                    if not chunk:
+                        break
+                    if sum(len(c) for c in stderr_chunks) < 16384:
+                        stderr_chunks.append(chunk)
+
+            err_task = asyncio.create_task(_read_err())
+            try:
+                with stdout_path.open("wb") as out_file:
+                    while True:
+                        chunk = await stdout_pipe.read(65536)
+                        if not chunk:
+                            break
+                        written += len(chunk)
+                        if written > max_bytes:
+                            proc.kill()
+                            await proc.wait()
+                            raise ToolsError(f"Поток превысил предельный размер {max_bytes} байт")
+                        out_file.write(chunk)
+                await proc.wait()
+            finally:
+                await err_task
+
+        try:
+            await asyncio.wait_for(_pump(), timeout=timeout_seconds)
+        except TimeoutError as exc:
+            proc.kill()
+            await proc.wait()
+            raise SandboxExecTimeoutError(
+                "Потоковая операция в песочнице не завершилась за отведённое время"
+            ) from exc
+        stderr_text = redact(b"".join(stderr_chunks).decode("utf-8", errors="replace"))
+        return proc.returncode or 0, written, stderr_text
+
+    async def stream_file_to_exec(
+        self,
+        container_name: str,
+        command_args: Sequence[str],
+        *,
+        stdin_path: Path,
+        timeout_seconds: float = 120.0,
+        user: str | None = None,
+    ) -> CommandResult:
+        """Потоково подаёт файл в stdin `docker exec -i` без загрузки целиком в RAM."""
+
+        args = [self._docker, "exec", "-i"]
+        if user:
+            args += ["--user", user]
+        args += [container_name, *command_args]
+        with stdin_path.open("rb") as in_file:
+            proc = await asyncio.create_subprocess_exec(
+                *args,
+                stdin=in_file,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=_merged_env(self._env()),
+            )
+            try:
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_seconds)
+            except TimeoutError as exc:
+                proc.kill()
+                await proc.communicate()
+                raise SandboxExecTimeoutError(
+                    "Потоковая загрузка в песочницу не завершилась за отведённое время"
+                ) from exc
+        return CommandResult(returncode=proc.returncode or 0, stdout=stdout, stderr=stderr)
 
     def _write_workspace_marker(self, spec: SandboxSpec) -> Path | None:
         """Метка рабочей копии для проверки на хосте демона (D6).
@@ -463,9 +770,10 @@ class DockerSandboxDriver:
         return path
 
     async def start(self, spec: SandboxSpec) -> str:
-        """Запускает контейнер песочницы и возвращает его имя."""
+        """Запускает усиленный контейнер песочницы и возвращает его имя (v2, D4)."""
 
         name, run_label = container_identity(spec.run_id)
+        use_volume = bool(spec.workspace_volume)
         args = [
             self._docker,
             "run",
@@ -474,10 +782,18 @@ class DockerSandboxDriver:
             name,
             "--network",
             spec.network,
+        ]
+        if spec.read_only_rootfs:
+            args.append("--read-only")
+        args += [
             "--cap-drop",
             "ALL",
             "--security-opt",
             "no-new-privileges",
+            "--ipc",
+            spec.ipc_mode,
+            "--ulimit",
+            f"nofile={spec.nofile_limit}:{spec.nofile_limit}",
             "--memory",
             spec.memory,
             "--cpus",
@@ -487,7 +803,7 @@ class DockerSandboxDriver:
             "--user",
             spec.user,
             "--tmpfs",
-            "/tmp",  # noqa: S108 - tmpfs контейнера, а не каталог на хосте
+            f"/tmp:rw,noexec,nosuid,size={spec.tmpfs_size_mb}m",  # noqa: S108 - tmpfs контейнера
             "--tmpfs",
             run_dir_tmpfs(spec.mcp_uid),
             "-e",
@@ -495,18 +811,30 @@ class DockerSandboxDriver:
             "-e",
             f"{CONTAINER_MODE_ENV}={self._daemon.mode}",
             "--label",
+            f"{MANAGED_LABEL}=true",
+            "--label",
+            f"{RESOURCE_KIND_LABEL}={spec.resource_kind}",
+            "--label",
             f"{SANDBOX_LABEL}=true",
             "--label",
             f"{RUN_ID_LABEL}={run_label}",
             "--workdir",
             "/workspace",
-            "-v",
-            f"{self.host_path(spec.workspace_path)}:/workspace",
         ]
-        if spec.mirror_path:
+        if use_volume:
+            args += ["-v", f"{spec.workspace_volume}:/workspace"]
+        else:
+            args += ["-v", f"{self.host_path(spec.workspace_path)}:/workspace"]
+        if spec.agent_volume:
+            args += ["-v", f"{spec.agent_volume}:/opt/berry:ro"]
+        if spec.mirror_path and not use_volume:
             args += ["-v", f"{self.host_path(spec.mirror_path)}:{spec.mirror_path}:ro"]
+        for mount in spec.extra_mounts:
+            args += ["-v", mount]
+        for env_key, env_value in spec.extra_env:
+            args += ["-e", f"{env_key}={env_value}"]
         args += [spec.image, *KEEPALIVE_COMMAND]
-        marker = self._write_workspace_marker(spec)
+        marker = None if use_volume else self._write_workspace_marker(spec)
         try:
             try:
                 result = await self._runner.run(
@@ -524,8 +852,10 @@ class DockerSandboxDriver:
                 image=spec.image,
                 docker_mode=self._daemon.mode,
                 docker_address=self._daemon.safe_address,
+                network_mode=spec.network,
+                mount_mode="volume" if use_volume else "bind",
             )
-            if self._daemon.is_remote:
+            if self._daemon.is_remote and not use_volume:
                 await self._check_workspace_on_daemon(name, spec)
             return name
         finally:
@@ -653,28 +983,36 @@ class DockerSandboxDriver:
         return result.stdout.strip() == b"true"
 
     async def list_sandbox_containers(self) -> list[str]:
-        """Имена всех контейнеров с меткой песочницы: по ним работает уборка."""
+        """Имена всех управляемых контейнеров (`berry.managed=true` или `berry.sandbox=true`)."""
 
-        try:
-            result = await self._runner.run(
-                [
-                    self._docker,
-                    "ps",
-                    "-a",
-                    "--filter",
-                    f"label={SANDBOX_LABEL}=true",
-                    "--format",
-                    "{{.Names}}",
-                ],
-                timeout_seconds=DAEMON_TIMEOUT_SECONDS,
-                env=self._env(),
-            )
-        except CommandTimeoutError as exc:
-            raise SandboxUnavailableError("Демон Docker не ответил за отведённое время") from exc
-        if _is_daemon_error(result):
-            raise SandboxUnavailableError(_daemon_message(result))
-        names = result.stdout.decode("utf-8", errors="replace")
-        return [line.strip() for line in names.splitlines() if line.strip()]
+        found: set[str] = set()
+        for label_filter in (f"label={MANAGED_LABEL}=true", f"label={SANDBOX_LABEL}=true"):
+            try:
+                result = await self._runner.run(
+                    [
+                        self._docker,
+                        "ps",
+                        "-a",
+                        "--filter",
+                        label_filter,
+                        "--format",
+                        "{{.Names}}",
+                    ],
+                    timeout_seconds=DAEMON_TIMEOUT_SECONDS,
+                    env=self._env(),
+                )
+            except CommandTimeoutError as exc:
+                raise SandboxUnavailableError(
+                    "Демон Docker не ответил за отведённое время"
+                ) from exc
+            if _is_daemon_error(result):
+                raise SandboxUnavailableError(_daemon_message(result))
+            names = result.stdout.decode("utf-8", errors="replace")
+            for line in names.splitlines():
+                stripped = line.strip()
+                if stripped:
+                    found.add(stripped)
+        return sorted(found)
 
     async def process_for(self, container_name: str) -> SpawnedProcess | None:
         """Последний запущенный процесс контейнера: нужен MCP-серверу stdio (D8)."""

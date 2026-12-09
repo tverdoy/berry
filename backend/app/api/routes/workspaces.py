@@ -15,7 +15,7 @@ from app.core.db import get_db_session
 from app.core.errors import NotFoundError
 from app.events.publisher import publish
 from app.identity.events import WORKSPACE_CREATED, WORKSPACE_DELETED, WORKSPACE_UPDATED
-from app.identity.policy import Action, ActorContext, authorize
+from app.identity.policy import Action, ActorContext, authorize, authorize_token_scope
 from app.identity.workspaces import (
     create_workspace,
     delete_workspace,
@@ -50,6 +50,7 @@ async def list_my_workspaces(
 ) -> list[WorkspaceResponse]:
     """Список workspaces, в которых состоит пользователь."""
 
+    await authorize_token_scope(actor, Action.WORKSPACE_READ, resource_type="workspace")
     rows = await list_workspaces_for_user(session, user_id=actor.user_id)
     return [
         WorkspaceResponse(
@@ -70,8 +71,9 @@ async def create_workspace_endpoint(
     session: AsyncSession = Depends(get_db_session),
     _: None = Depends(require_csrf),
 ) -> WorkspaceResponse:
-    """Создаёт workspace: создатель становится его owner."""
+    """Создаёт workspace: создатель становится его owner (не суперадмином)."""
 
+    await authorize_token_scope(actor, Action.WORKSPACE_CREATE, resource_type="workspace")
     workspace = await create_workspace(session, name=payload.name, created_by=actor.user_id)
     await publish(
         session,

@@ -15,6 +15,7 @@ from app.workflow.validation import (
     PROBLEM_LIMIT_ABOVE_DEFAULT,
     PROBLEM_PLAN_TOO_LARGE,
     PROBLEM_UNBOUNDED_CYCLE,
+    PROBLEM_UNREACHABLE_NODE,
     PROBLEM_UNKNOWN_EDGE_SOURCE,
     PROBLEM_UNKNOWN_EDGE_TARGET,
     PROBLEM_UNKNOWN_NODE_TYPE,
@@ -124,17 +125,24 @@ def test_start_node_must_exist() -> None:
     assert _validate(_plan(start="missing")) == (PROBLEM_INVALID_START_NODE,)
 
 
-def test_acceptance_must_be_reachable() -> None:
+def test_acceptance_is_optional_and_must_be_reachable_when_present() -> None:
+    """В v2 `human_approval` опционален (например, для `code_review`), но если присутствует — достижим."""
+
     plan = _plan()
     plan["nodes"] = [
         {"key": "analyst", "type": "agent", "title": "Аналитик", "role": "analyst"},
         {"key": "developer", "type": "agent", "title": "Разработчик", "role": "developer"},
     ]
     plan["edges"] = [{"from_key": "analyst", "to_key": "developer", "condition": "success"}]
+    assert _validate(plan) == ()
 
-    codes = _validate(plan)
-    assert PROBLEM_ACCEPTANCE_UNREACHABLE in codes
-    assert codes.count(PROBLEM_ACCEPTANCE_UNREACHABLE) == 2
+    # Если нода `human_approval` объявлена, но недостижима от `start`, валидация отклоняет план.
+    plan_with_unreachable = _plan()
+    plan_with_unreachable["edges"] = [
+        {"from_key": "analyst", "to_key": "developer", "condition": "success"}
+    ]
+    codes = _validate(plan_with_unreachable)
+    assert PROBLEM_UNREACHABLE_NODE in codes
 
 
 def test_cycle_without_rework_is_unbounded() -> None:

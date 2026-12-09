@@ -23,6 +23,7 @@ EXPECTED_RETRYABLE = frozenset(
         "provider_bad_request",
         "context_too_large",
         "provider_protocol",
+        "incomplete_stream",
     }
 )
 
@@ -37,6 +38,8 @@ EXPECTED_NON_RETRYABLE = frozenset(
         "tool_iteration_limit",
         "unexpected_tool_call",
         "model_not_configured",
+        "command_gate_forbidden",
+        "node_execution_error",
         "cancelled",
     }
 )
@@ -94,8 +97,17 @@ def test_attempt_statuses_and_active_subset() -> None:
 
 
 def test_outcomes_and_node_types() -> None:
-    assert contracts.OUTCOMES == ("success", "rework", "failure", "human_reject")
-    assert contracts.NODE_TYPES == ("agent", "human_approval", "gate", "question")
+    assert contracts.OUTCOMES == ("success", "rework", "failure", "human_reject", "conflict")
+    assert contracts.NODE_TYPES == (
+        "agent",
+        "human_approval",
+        "gate",
+        "command_gate",
+        "question",
+        "parallel_fanout",
+        "join",
+        "merge",
+    )
 
 
 def test_version_statuses() -> None:
@@ -104,6 +116,7 @@ def test_version_statuses() -> None:
         "active",
         "superseded",
         "rejected",
+        "expired",
     )
 
 

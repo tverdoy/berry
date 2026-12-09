@@ -17,6 +17,7 @@ class ProviderErrorCode(StrEnum):
     BAD_REQUEST = "provider_bad_request"
     CONTEXT_TOO_LARGE = "context_too_large"
     PROTOCOL = "provider_protocol"
+    INCOMPLETE_STREAM = "incomplete_stream"
 
 
 class ProviderError(Exception):
@@ -32,10 +33,12 @@ class ProviderError(Exception):
         *,
         message: str = "",
         status_code: int | None = None,
+        retry_after: float | None = None,
     ) -> None:
         self.code = code
         self.message = message or code.value
         self.status_code = status_code
+        self.retry_after = retry_after
         super().__init__(self.message)
 
 

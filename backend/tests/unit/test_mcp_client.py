@@ -39,7 +39,6 @@ from app.tools.mcp.client import (
     truncate_text,
 )
 from app.tools.mcp.service import (
-    MCP_STDIO_REQUIRES_TURN,
     McpToolService,
     SandboxStdioChannel,
     env_aad,
@@ -120,18 +119,18 @@ def _asgi_transport() -> httpx.AsyncBaseTransport:
 
 
 async def test_initialize_sends_protocol_and_initialized_notification() -> None:
-    """Инициализация передаёт версию протокола и подтверждает готовность."""
+    """Инициализация передаёт версию протокола `2025-03-26` и подтверждает готовность."""
 
-    transport = StubTransport({"initialize": {"protocolVersion": "2024-11-05"}})
+    transport = StubTransport({"initialize": {"protocolVersion": "2025-03-26"}})
     client = McpClient(transport)
 
     result = await client.initialize()
 
-    assert result == {"protocolVersion": "2024-11-05"}
+    assert result == {"protocolVersion": "2025-03-26"}
     method, params = transport.calls[0]
     assert method == "initialize"
     assert params is not None
-    assert params["protocolVersion"] == "2024-11-05"
+    assert params["protocolVersion"] == "2025-03-26"
     assert transport.notifications == [("notifications/initialized", None)]
 
 
@@ -493,14 +492,26 @@ async def test_stdio_channel_prepares_secrets_as_server_uid() -> None:
 
 
 async def test_check_server_for_stdio_without_turn_reports_code() -> None:
-    """Проверка stdio-сервера без контекста хода отвечает отдельным кодом."""
+    """Проверка stdio-сервера без контекста хода поднимает одноразовый контейнер (v2, D6)."""
 
-    service = McpToolService(project_id=uuid.uuid4())
+    from app.tools.sandbox.driver import CommandResult, DockerSandboxDriver
+
+    class OfflineDockerRunner:
+        async def run(self, *_args: Any, **_kwargs: Any) -> CommandResult:
+            return CommandResult(
+                returncode=1, stdout=b"", stderr=b"cannot connect to the docker daemon"
+            )
+
+        async def spawn(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("spawn не вызывается при недоступном демоне")
+
+    driver = DockerSandboxDriver(runner=OfflineDockerRunner())
+    service = McpToolService(project_id=uuid.uuid4(), docker_driver=driver)
 
     result = await service.check_server(_stdio_server())
 
     assert result.ok is False
-    assert result.error_code == MCP_STDIO_REQUIRES_TURN
+    assert result.error_code == MCP_UNAVAILABLE
     assert result.message is not None
     assert result.tools == ()
 

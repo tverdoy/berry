@@ -1,9 +1,9 @@
 """Периодическое восстановление прогонов workflow: потерянный исполнитель и сигнал (D11).
 
-Проверяется страховка движка: попытка с истёкшим lease и попытка с истёкшим сроком
-переходят в отказ, попытка с завершённым ходом закрывается по итогу хода, завершённая
-попытка не меняется, а прогон без задачи продвижения снова получает `workflow.advance`.
-Истёкшие вопросы и подтверждения нод без модели закрываются по сроку.
+Проверяется страховка единого движка `execution.recover`: исполнение узла с истёкшим lease
+и исполнение с истёкшим сроком переходят в отказ, узел с завершённым ходом закрывается по
+итогу хода, завершённый узел не меняется, а прогон без задачи `execution.tick` снова
+получает её. Истёкшие вопросы и подтверждения безмодельных узлов закрываются по сроку.
 """
 
 from __future__ import annotations
@@ -34,10 +34,10 @@ from app.workflow.contracts import (
     OUTCOME_SUCCESS,
     RUN_WAITING_HUMAN,
 )
-from app.workflow.engine import WORKFLOW_ADVANCE_JOB
-from app.workflow.models import NodeAttempt, WorkflowRun, WorkflowVersion
+from app.workflow.engine import EXECUTION_TICK_JOB
+from app.workflow.events import NODE_FINISHED
+from app.workflow.models import ExecutionRun, NodeExecution, WorkflowVersion
 from app.workflow.recover import RECOVER_INTERVAL_SECONDS, RECOVER_JOB, recover_runs
-from app.workflow.steps import create_attempt_step
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -66,7 +66,7 @@ def _plan() -> dict[str, Any]:
 
 async def _run(
     db_session: AsyncSession, *, workspace_id: uuid.UUID, project_id: uuid.UUID
-) -> tuple[WorkflowRun, WorkflowVersion]:
+) -> tuple[ExecutionRun, WorkflowVersion]:
     """Задача с активной версией плана и прогоном: их читает восстановление."""
 
     task = Task(workspace_id=workspace_id, project_id=project_id, title="Задача с прогоном")
@@ -85,9 +85,9 @@ async def _run(
 
 
 async def _attempt(
-    db_session: AsyncSession, *, run: WorkflowRun, version: WorkflowVersion, node_key: str
-) -> NodeAttempt:
-    """Попытка ноды плана: её создаёт движок."""
+    db_session: AsyncSession, *, run: ExecutionRun, version: WorkflowVersion, node_key: str
+) -> NodeExecution:
+    """Исполнение узла плана: его создаёт движок."""
 
     node = PlanDefinition.model_validate(version.definition).node(node_key)
     assert node is not None
@@ -100,7 +100,7 @@ async def _advance_jobs(db_session: AsyncSession, *, run_id: uuid.UUID) -> list[
     """Задачи продвижения прогона в очереди: их ждёт воркер."""
 
     result = await db_session.execute(
-        select(Job).where(Job.type == WORKFLOW_ADVANCE_JOB, Job.status == STATUS_QUEUED)
+        select(Job).where(Job.type == EXECUTION_TICK_JOB, Job.status == STATUS_QUEUED)
     )
     return [job for job in result.scalars().all() if job.payload.get("run_id") == str(run_id)]
 
@@ -116,24 +116,13 @@ async def _drop_advance_jobs(db_session: AsyncSession, *, run_id: uuid.UUID) -> 
 async def _waiting_attempt(
     db_session: AsyncSession,
     *,
-    workspace_id: uuid.UUID,
-    project_id: uuid.UUID,
-    run: WorkflowRun,
+    run: ExecutionRun,
     version: WorkflowVersion,
-) -> NodeAttempt:
-    """Попытка ноды без модели: шаг, сессия и ход, ожидание человека."""
+    node_key: str = "ask",
+) -> NodeExecution:
+    """Безмодельный узел в ожидании человека: `session_id=None`, `turn_id=None`."""
 
-    attempt = await _attempt(db_session, run=run, version=version, node_key="ask")
-    task = await db_session.get(Task, run.task_id)
-    assert task is not None
-    await create_attempt_step(
-        db_session,
-        run=run,
-        attempt=attempt,
-        task=task,
-        role_key="ceo",
-        model_runs=False,
-    )
+    attempt = await _attempt(db_session, run=run, version=version, node_key=node_key)
     attempt.status = ATTEMPT_WAITING_HUMAN
     run.status = RUN_WAITING_HUMAN
     await db_session.flush()
@@ -141,7 +130,7 @@ async def _waiting_attempt(
 
 
 def test_workflow_recover_is_periodic_and_registered() -> None:
-    """Задача `workflow.recover` ставится раз в 30 секунд и имеет обработчик (D11)."""
+    """Задача `execution.recover` ставится раз в 30 секунд и имеет обработчик (D11)."""
 
     assert PERIODIC_JOBS[RECOVER_JOB] == RECOVER_INTERVAL_SECONDS
     assert RECOVER_INTERVAL_SECONDS == 30
@@ -154,7 +143,7 @@ async def test_recover_marks_attempt_with_expired_lease_as_executor_lost(
     project_id: uuid.UUID,
     request_context: None,
 ) -> None:
-    """Истёкший lease — потерянный исполнитель: попытка отказывает (D11)."""
+    """Истёкший lease — потерянный исполнитель: узел отказывает (D11)."""
 
     now = datetime.now(UTC)
     run, version = await _run(db_session, workspace_id=workspace_id, project_id=project_id)
@@ -168,11 +157,10 @@ async def test_recover_marks_attempt_with_expired_lease_as_executor_lost(
     await db_session.commit()
 
     assert report.attempts_lost == 1
-    stored = await db_session.get(NodeAttempt, attempt.id, populate_existing=True)
+    stored = await db_session.get(NodeExecution, attempt.id, populate_existing=True)
     assert stored is not None
     assert stored.status == ATTEMPT_FAILED
     assert stored.error_code == ERROR_EXECUTOR_LOST
-    # Сигнал о завершении попытки доставлен: задача продвижения снова в очереди.
     assert len(await _advance_jobs(db_session, run_id=run.id)) == 1
 
 
@@ -182,7 +170,7 @@ async def test_recover_expires_attempt_by_deadline(
     project_id: uuid.UUID,
     request_context: None,
 ) -> None:
-    """Истёкший срок ноды — таймаут: попытка отказывает (D11)."""
+    """Истёкший срок узла — таймаут: узел отказывает (D11)."""
 
     now = datetime.now(UTC)
     run, version = await _run(db_session, workspace_id=workspace_id, project_id=project_id)
@@ -196,7 +184,7 @@ async def test_recover_expires_attempt_by_deadline(
     await db_session.commit()
 
     assert report.attempts_expired == 1
-    stored = await db_session.get(NodeAttempt, attempt.id, populate_existing=True)
+    stored = await db_session.get(NodeExecution, attempt.id, populate_existing=True)
     assert stored is not None
     assert stored.status == ATTEMPT_FAILED
     assert stored.error_code == ERROR_NODE_TIMEOUT
@@ -209,13 +197,18 @@ async def test_recover_finishes_attempt_with_completed_turn(
     project_id: uuid.UUID,
     request_context: None,
 ) -> None:
-    """Ход завершён, а попытка осталась работать: она закрывается по итогу хода (D11)."""
+    """Ход завершён, а узел остался работать: он закрывается по итогу хода (D11)."""
 
     now = datetime.now(UTC)
     run, version = await _run(db_session, workspace_id=workspace_id, project_id=project_id)
     attempt = await _attempt(db_session, run=run, version=version, node_key="analyst")
     agent_session = AgentSession(
-        workspace_id=workspace_id, project_id=project_id, title="Роль", kind="role"
+        workspace_id=workspace_id,
+        project_id=project_id,
+        task_id=run.task_id,
+        node_execution_id=attempt.id,
+        title="Роль",
+        kind="role",
     )
     db_session.add(agent_session)
     await db_session.flush()
@@ -233,7 +226,7 @@ async def test_recover_finishes_attempt_with_completed_turn(
     await db_session.commit()
 
     assert report.attempts_finished == 1
-    stored = await db_session.get(NodeAttempt, attempt.id, populate_existing=True)
+    stored = await db_session.get(NodeExecution, attempt.id, populate_existing=True)
     assert stored is not None
     assert stored.status == ATTEMPT_SUCCEEDED
     assert stored.outcome == OUTCOME_SUCCESS
@@ -246,7 +239,7 @@ async def test_recover_keeps_finished_attempt_unchanged(
     project_id: uuid.UUID,
     request_context: None,
 ) -> None:
-    """Завершённая попытка восстановление не меняет (D11)."""
+    """Завершённый узел восстановление не меняет (D11)."""
 
     now = datetime.now(UTC)
     run, version = await _run(db_session, workspace_id=workspace_id, project_id=project_id)
@@ -255,7 +248,7 @@ async def test_recover_keeps_finished_attempt_unchanged(
         db_session, attempt=attempt, status=ATTEMPT_SUCCEEDED, outcome=OUTCOME_SUCCESS
     )
     await db_session.flush()
-    events_before = len(await read_events(db_session, event_type="workflow.attempt_finished"))
+    events_before = len(await read_events(db_session, event_type=NODE_FINISHED))
 
     report = await recover_runs(db_session, now=now)
     await db_session.commit()
@@ -263,13 +256,11 @@ async def test_recover_keeps_finished_attempt_unchanged(
     assert report.attempts_lost == 0
     assert report.attempts_expired == 0
     assert report.attempts_finished == 0
-    stored = await db_session.get(NodeAttempt, attempt.id, populate_existing=True)
+    stored = await db_session.get(NodeExecution, attempt.id, populate_existing=True)
     assert stored is not None
     assert stored.status == ATTEMPT_SUCCEEDED
     assert stored.outcome == OUTCOME_SUCCESS
-    assert (
-        len(await read_events(db_session, event_type="workflow.attempt_finished")) == events_before
-    )
+    assert len(await read_events(db_session, event_type=NODE_FINISHED)) == events_before
 
 
 async def test_recover_reenqueues_advance_for_run_without_signal(
@@ -278,7 +269,7 @@ async def test_recover_reenqueues_advance_for_run_without_signal(
     project_id: uuid.UUID,
     request_context: None,
 ) -> None:
-    """Сигнал о продвижении потерян: задача продвижения ставится снова (D11)."""
+    """Сигнал о продвижении потерян: задача `execution.tick` ставится снова (D11)."""
 
     now = datetime.now(UTC)
     run, version = await _run(db_session, workspace_id=workspace_id, project_id=project_id)
@@ -304,24 +295,19 @@ async def test_recover_expires_question_of_waiting_run(
     project_id: uuid.UUID,
     request_context: None,
 ) -> None:
-    """Истёкший вопрос ноды без модели закрывается по сроку (D11)."""
+    """Истёкший вопрос безмодельного узла закрывается по сроку (D11)."""
 
     now = datetime.now(UTC)
     run, version = await _run(db_session, workspace_id=workspace_id, project_id=project_id)
-    attempt = await _waiting_attempt(
-        db_session,
-        workspace_id=workspace_id,
-        project_id=project_id,
-        run=run,
-        version=version,
-    )
+    attempt = await _waiting_attempt(db_session, run=run, version=version, node_key="ask")
     question = Question(
         workspace_id=workspace_id,
         project_id=project_id,
         task_id=run.task_id,
-        step_id=attempt.step_id,
-        session_id=attempt.session_id,
-        turn_id=attempt.turn_id,
+        step_id=None,
+        node_execution_id=attempt.id,
+        session_id=None,
+        turn_id=None,
         question="Продолжаем?",
         status=QUESTION_PENDING,
         asked_at=now,
@@ -351,20 +337,16 @@ async def test_recover_expires_approval_of_waiting_run(
 
     now = datetime.now(UTC)
     run, version = await _run(db_session, workspace_id=workspace_id, project_id=project_id)
-    attempt = await _waiting_attempt(
-        db_session,
-        workspace_id=workspace_id,
-        project_id=project_id,
-        run=run,
-        version=version,
-    )
+    attempt = await _waiting_attempt(db_session, run=run, version=version, node_key="approve")
     approval = Approval(
         kind=APPROVAL_KIND_TASK_ACCEPTANCE,
-        session_id=attempt.session_id,
-        turn_id=attempt.turn_id,
+        session_id=None,
+        turn_id=None,
         task_id=run.task_id,
-        step_id=attempt.step_id,
-        run_id=run.id,
+        step_id=None,
+        run_id=None,
+        execution_run_id=run.id,
+        node_execution_id=attempt.id,
         status=APPROVAL_PENDING,
         requested_at=now,
         expires_at=now - timedelta(seconds=1),

@@ -13,21 +13,25 @@ from fastapi.responses import JSONResponse, Response
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
 from app import __version__
+from app.agent.adapters import close_shared_clients
 from app.api import health
 from app.api.middleware import RequestContextMiddleware
 from app.api.routes import (
     activity,
+    admin,
     agent_sessions,
     approvals,
     artifacts,
     auth,
     coo,
     diagnostics,
+    environments,
     events,
     improvements,
     mcp_servers,
     members,
     notifications,
+    playbooks,
     projects,
     providers,
     questions,
@@ -38,16 +42,19 @@ from app.api.routes import (
     tasks,
     tokens,
     tools,
+    webhooks,
     workflow,
     workspaces,
 )
 from app.api.transactions import TransactionalRoute
+from app.bootstrap import ensure_bootstrapped
 from app.core.config import Settings, get_settings, validate_settings
 from app.core.context import get_correlation_id
 from app.core.db import dispose_engine
 from app.core.errors import AppError
 from app.core.logging import configure_logging, get_logger
 from app.core.redaction import redact_path
+from app.events.fanout import EventFanout
 from app.identity.recipients import ProjectRecipientResolver
 from app.observability.metrics import render_metrics
 from app.observability.tracing import configure_tracing, shutdown_tracing
@@ -80,14 +87,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Резолвер получателей уведомлений: офисный слой выбирает участников с правом
     # на действие через контракт, а слой идентичности решает, кому это право есть (D10).
     set_recipient_resolver(ProjectRecipientResolver())
+    ensure_bootstrapped()
+
+    event_fanout = EventFanout(database_url=settings.database_url)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         log.info("api.start", version=__version__, environment=settings.environment)
+        await event_fanout.ensure_started()
         try:
             yield
         finally:
             log.info("api.stop")
+            await event_fanout.stop()
+            await close_shared_clients()
             shutdown_tracing()
             await dispose_engine()
 
@@ -109,6 +122,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # уже после ответа, и клиент, читающий результат сразу после записи, успевал получить 401
     # или 404 (решение D18 в design.md). Роутеры задают тот же класс у себя: include_router
     # сохраняет класс маршрута исходного роутера.
+    app.state.event_fanout = event_fanout
     app.router.route_class = TransactionalRoute
     app.add_middleware(RequestContextMiddleware)
     app.add_middleware(
@@ -153,6 +167,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(activity.router, prefix="/api")
     app.include_router(members.router, prefix="/api")
     app.include_router(projects.router, prefix="/api")
+    app.include_router(projects.project_members_router, prefix="/api")
     app.include_router(coo.router, prefix="/api")
     app.include_router(improvements.router, prefix="/api")
     app.include_router(providers.router, prefix="/api")
@@ -168,16 +183,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(workflow.router, prefix="/api")
     app.include_router(artifacts.router, prefix="/api")
     app.include_router(roles.router, prefix="/api")
+    app.include_router(roles.skills_router, prefix="/api")
+    app.include_router(playbooks.router, prefix="/api")
     app.include_router(notifications.router, prefix="/api")
     # Реестр поверхностей проекта (Phase 6): ключи, маршруты, права и параметры.
     app.include_router(surfaces.router, prefix="/api")
     # Очереди человека workspace (Phase 6): вопросы и подтверждения одним ответом.
     app.include_router(queues.router, prefix="/api")
     app.include_router(repositories.router, prefix="/api")
+    app.include_router(environments.router, prefix="/api")
+    app.include_router(webhooks.router, prefix="/api")
     app.include_router(mcp_servers.router, prefix="/api")
     app.include_router(tokens.router, prefix="/api")
     app.include_router(events.router, prefix="/api")
     app.include_router(diagnostics.router, prefix="/api")
+    app.include_router(admin.router, prefix="/api")
 
     @app.get("/metrics", tags=["observability"], include_in_schema=False)
     async def metrics() -> Response:

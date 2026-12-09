@@ -1,28 +1,56 @@
-"""Контракт адаптера модели: нейтральные сообщения, события и общий HTTP-слой.
+"""Контракт адаптера модели v2: структурированные блоки, пул HTTP, ретраи и `Retry-After` (D8).
 
-Адаптер переводит нейтральный запрос в формат провайдера и отдаёт поток событий
-`text_delta`, `tool_call`, `usage` и `done` (D5). Ошибки нормализованы в коды: текст
-ошибки не содержит ни ключа, ни тела запроса, ни тела ответа провайдера.
+Ключевые изменения v2:
+- добавлены `ThinkingBlock`, `ThinkingDelta`, `cache_creation_tokens`, `reasoning_tokens`;
+- удалён глобальный сторонний заголовок `x-opencode-session`: передаются только
+  настроенные на провайдере `extra_headers`;
+- общий пул `httpx.AsyncClient` с раздельными таймаутами `connect`/`read`/`write` и
+  `PinnedSSRFTransport` (`follow_redirects=False`, `trust_env=False`);
+- `ValidationError` при проверке адреса преобразуется в `ProviderError`;
+- транзиентные сбои (`429`, `500/502/503/529`, сеть) до первого чанка повторяются с
+  backoff и учётом заголовка `Retry-After`.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import AsyncGenerator, AsyncIterator, Iterator
-from dataclasses import dataclass
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any, Literal, NoReturn, Protocol
 
 import httpx
 
 from app.agent.errors import ProviderError, ProviderErrorCode, error_code_for_status
 from app.agent.sse import iter_sse_frames
-from app.agent.urls import validate_provider_base_url
+from app.agent.urls import PinnedSSRFTransport, validate_provider_base_url
+from app.core.config import get_settings
+from app.core.errors import ValidationError
 
 ANTHROPIC_VERSION = "2023-06-01"
 
-# Шлюзы, которые маршрутизируют диалог по идентификатору сессии (OpenCode Go), отклоняют
-# запрос без него: заголовок отправляется со стабильным ID сессии агента (D5).
-SESSION_HEADER = "x-opencode-session"
+# Заголовки, которые запрещено переопределять через `ModelProvider.extra_headers`.
+FORBIDDEN_PROVIDER_HEADERS = frozenset(
+    {
+        "host",
+        "content-length",
+        "transfer-encoding",
+        "connection",
+        "keep-alive",
+        "upgrade",
+        "authorization",
+        "x-api-key",
+    }
+)
+
+# Максимальная задержка ретрая по `Retry-After` (сек).
+MAX_RETRY_AFTER_SECONDS = 30.0
+BASE_RETRY_BACKOFF_SECONDS = 0.5
+
+# Статусы HTTP, подлежащие повтору до получения первого чанка.
+_RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 529})
 
 # Признаки переполнения контекста в теле ответа: тело нужно только для выбора кода и
 # в ошибку не попадает.
@@ -34,6 +62,49 @@ _CONTEXT_TOO_LARGE_MARKERS = (
     "too many tokens",
 )
 
+# Общий пул `httpx.AsyncClient` по ключу (loop_id, allow_private, connect, read, write).
+_SHARED_CLIENTS: dict[tuple[int, bool, float, float, float], httpx.AsyncClient] = {}
+
+
+def _get_shared_client(
+    *,
+    allow_private: bool,
+    connect_timeout: float,
+    read_timeout: float,
+    write_timeout: float,
+) -> httpx.AsyncClient:
+    """Возвращает переиспользуемый `httpx.AsyncClient` с `PinnedSSRFTransport`."""
+
+    loop = asyncio.get_running_loop()
+    key = (id(loop), allow_private, connect_timeout, read_timeout, write_timeout)
+    client = _SHARED_CLIENTS.get(key)
+    if client is not None and not client.is_closed:
+        return client
+    client = httpx.AsyncClient(
+        timeout=httpx.Timeout(
+            connect=connect_timeout,
+            read=read_timeout,
+            write=write_timeout,
+            pool=connect_timeout,
+        ),
+        transport=PinnedSSRFTransport(allow_private=allow_private),
+        follow_redirects=False,
+        trust_env=False,
+        limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
+    )
+    _SHARED_CLIENTS[key] = client
+    return client
+
+
+async def close_shared_clients() -> None:
+    """Закрывает все общие HTTP-клиенты пула (вызывается на остановке приложения/воркера)."""
+
+    clients = list(_SHARED_CLIENTS.values())
+    _SHARED_CLIENTS.clear()
+    for client in clients:
+        if not client.is_closed:
+            await client.aclose()
+
 
 @dataclass(frozen=True, slots=True)
 class TextBlock:
@@ -41,30 +112,44 @@ class TextBlock:
 
 
 @dataclass(frozen=True, slots=True)
+class ThinkingBlock:
+    """Блок рассуждений модели (`thinking` + `signature` для Anthropic / reasoning для OpenAI)."""
+
+    thinking: str
+    signature: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ToolCallBlock:
-    """Вызов тулза в сообщении ассистента."""
+    """Вызов тулза в сообщении ассистента с оригинальным `id` провайдера."""
 
     id: str
     name: str
     arguments: dict[str, Any]
+    execution_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class ToolResultBlock:
-    """Результат вызова тулза в сообщении пользователя."""
+    """Результат вызова тулза с кодом ошибки и флагом усечения."""
 
     tool_call_id: str
     content: str
     is_error: bool = False
+    error_code: str | None = None
+    execution_id: str | None = None
+    name: str | None = None
+    truncated: bool = False
+    artifact_id: str | None = None
 
 
-ContentBlock = TextBlock | ToolCallBlock | ToolResultBlock
+ContentBlock = TextBlock | ThinkingBlock | ToolCallBlock | ToolResultBlock
 Role = Literal["system", "user", "assistant", "tool"]
 
 
 @dataclass(frozen=True, slots=True)
 class Message:
-    """Нейтральное сообщение: роль и блоки содержимого."""
+    """Нейтральное сообщение: роль и кортеж типизированных блоков содержимого."""
 
     role: Role
     content: tuple[ContentBlock, ...]
@@ -85,7 +170,7 @@ class ToolDefinition:
 
 @dataclass(frozen=True, slots=True)
 class ModelRequest:
-    """Нейтральный запрос к модели: сообщения, параметры и флаги."""
+    """Нейтральный запрос к модели: сообщения, диалектные параметры и capability-флаги."""
 
     model: str
     messages: tuple[Message, ...]
@@ -95,6 +180,10 @@ class ModelRequest:
     tools: tuple[ToolDefinition, ...] = ()
     prompt_caching: bool = False
     session_id: str | None = None
+    max_tokens_param: str = "max_tokens"
+    supports_temperature: bool = True
+    supports_stream_options: bool = True
+    extended_thinking: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,30 +193,41 @@ class TextDelta:
 
 
 @dataclass(frozen=True, slots=True)
+class ThinkingDelta:
+    """Потоковая дельта рассуждений (`thinking`/`reasoning_content`) и подпись."""
+
+    thinking: str
+    signature: str | None = None
+    type: Literal["thinking_delta"] = "thinking_delta"
+
+
+@dataclass(frozen=True, slots=True)
 class ToolCall:
+    """Собранный вызов тулза; при битом JSON заполняется `arguments_error`."""
+
     id: str
     name: str
     arguments: dict[str, Any]
+    raw_arguments: str | None = None
+    arguments_error: str | None = None
     type: Literal["tool_call"] = "tool_call"
 
 
 @dataclass(frozen=True, slots=True)
 class Usage:
-    """Токены вызова: `input_tokens` включает кэшированные, `cached_tokens` — их часть."""
+    """Токены вызова: `input_tokens` включает кэш; отдельно `cache_creation` и `reasoning`."""
 
     input_tokens: int
     output_tokens: int
     cached_tokens: int = 0
+    cache_creation_tokens: int = 0
+    reasoning_tokens: int = 0
     type: Literal["usage"] = "usage"
 
 
 @dataclass(frozen=True, slots=True)
 class ServedModel:
-    """Идентификатор модели, сообщённый провайдером в ответе (D15).
-
-    Настроенный идентификатор — это запрос; шлюз может обслужить другую модель, и
-    тогда это значение — единственный источник истины о том, кто ответил.
-    """
+    """Идентификатор модели, сообщённый провайдером в ответе (D15)."""
 
     model: str
     type: Literal["served_model"] = "served_model"
@@ -139,7 +239,7 @@ class Done:
     type: Literal["done"] = "done"
 
 
-ModelEvent = TextDelta | ToolCall | Usage | ServedModel | Done
+ModelEvent = TextDelta | ThinkingDelta | ToolCall | Usage | ServedModel | Done
 
 
 class ModelAdapter(Protocol):
@@ -150,52 +250,155 @@ class ModelAdapter(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class AdapterConfig:
-    """Параметры вызова: адрес, ключ на время вызова, таймаут и транспорт для тестов."""
+    """Параметры вызова: адрес, ключ, раздельные таймауты, `extra_headers`, ретраи и транспорт."""
 
     base_url: str
     api_key: str
     timeout_seconds: float
     transport: httpx.AsyncBaseTransport | None = None
+    extra_headers: Mapping[str, str] = field(default_factory=dict)
+    connect_timeout_seconds: float | None = None
+    write_timeout_seconds: float | None = None
+    max_retries: int | None = None
 
 
 class BaseAdapter:
-    """Общий HTTP-слой адаптеров: проверка адреса, таймауты и нормализация ошибок."""
+    """Общий HTTP-слой адаптеров: пул, SSRF-проверка, ретраи с `Retry-After` и нормализация."""
 
     def __init__(self, config: AdapterConfig) -> None:
         self._config = config
 
     async def stream(self, request: ModelRequest) -> AsyncGenerator[ModelEvent, None]:
-        """Вызывает модель и отдаёт события по мере получения."""
+        """Вызывает модель с ретраями транзиентных сбоев до первого чанка."""
 
-        # Адрес проверяется перед каждым вызовом: пользовательский base URL не должен
-        # уводить сервер во внутреннюю сеть (D9).
-        url = await validate_provider_base_url(self._config.base_url)
-        body = self._build_body(request)
-        headers = self._headers()
-        if request.session_id:
-            headers[SESSION_HEADER] = request.session_id
         try:
-            async with httpx.AsyncClient(
-                timeout=self._config.timeout_seconds, transport=self._config.transport
-            ) as client:
-                if request.stream:
-                    async with client.stream(
-                        "POST", self._endpoint(url), headers=headers, json=body
-                    ) as response:
-                        if response.status_code != 200:
-                            await self._raise_for_status(response, await response.aread())
-                        async for event in self._parse_stream(response):
-                            yield event
-                else:
-                    response = await client.post(self._endpoint(url), headers=headers, json=body)
-                    if response.status_code != 200:
-                        await self._raise_for_status(response, response.content)
-                    for event in self._parse_response(response):
+            url = await validate_provider_base_url(self._config.base_url)
+        except ValidationError as exc:
+            raise ProviderError(ProviderErrorCode.UNAVAILABLE, message=exc.message) from exc
+
+        body = self._build_body(request)
+        headers = self._merged_headers()
+        settings = get_settings()
+        max_retries = (
+            self._config.max_retries
+            if self._config.max_retries is not None
+            else (0 if self._config.transport is not None else settings.agent_provider_max_retries)
+        )
+        connect_timeout = (
+            self._config.connect_timeout_seconds
+            if self._config.connect_timeout_seconds is not None
+            else settings.agent_provider_connect_timeout_seconds
+        )
+        write_timeout = (
+            self._config.write_timeout_seconds
+            if self._config.write_timeout_seconds is not None
+            else settings.agent_provider_write_timeout_seconds
+        )
+
+        attempt = 0
+        while True:
+            emitted = False
+            try:
+                async for event in self._execute_once(
+                    url=url,
+                    headers=headers,
+                    body=body,
+                    stream=request.stream,
+                    connect_timeout=connect_timeout,
+                    write_timeout=write_timeout,
+                    allow_private=settings.agent_allow_private_provider_urls,
+                ):
+                    if isinstance(event, TextDelta | ThinkingDelta | ToolCall):
+                        emitted = True
+                    yield event
+                return
+            except ProviderError as exc:
+                if not emitted and attempt < max_retries and _is_retryable_error(exc):
+                    delay = _retry_delay(attempt, exc.retry_after)
+                    attempt += 1
+                    await asyncio.sleep(delay)
+                    continue
+                raise
+
+    async def _execute_once(
+        self,
+        *,
+        url: str,
+        headers: dict[str, str],
+        body: dict[str, Any],
+        stream: bool,
+        connect_timeout: float,
+        write_timeout: float,
+        allow_private: bool,
+    ) -> AsyncGenerator[ModelEvent, None]:
+        endpoint = self._endpoint(url)
+        try:
+            if self._config.transport is not None:
+                async with httpx.AsyncClient(
+                    timeout=httpx.Timeout(
+                        connect=connect_timeout,
+                        read=self._config.timeout_seconds,
+                        write=write_timeout,
+                        pool=connect_timeout,
+                    ),
+                    transport=self._config.transport,
+                    follow_redirects=False,
+                    trust_env=False,
+                ) as client:
+                    async for event in self._send(
+                        client, endpoint=endpoint, headers=headers, body=body, stream=stream
+                    ):
                         yield event
+                return
+
+            client = _get_shared_client(
+                allow_private=allow_private,
+                connect_timeout=connect_timeout,
+                read_timeout=self._config.timeout_seconds,
+                write_timeout=write_timeout,
+            )
+            async for event in self._send(
+                client, endpoint=endpoint, headers=headers, body=body, stream=stream
+            ):
+                yield event
         except httpx.TimeoutException as exc:
             raise ProviderError(ProviderErrorCode.TIMEOUT) from exc
         except httpx.HTTPError as exc:
             raise ProviderError(ProviderErrorCode.UNAVAILABLE) from exc
+
+    async def _send(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        endpoint: str,
+        headers: dict[str, str],
+        body: dict[str, Any],
+        stream: bool,
+    ) -> AsyncGenerator[ModelEvent, None]:
+        if stream:
+            async with client.stream("POST", endpoint, headers=headers, json=body) as response:
+                if response.status_code != 200:
+                    await self._raise_for_status(response, await response.aread())
+                async for event in self._parse_stream(response):
+                    yield event
+        else:
+            response = await client.post(endpoint, headers=headers, json=body)
+            if response.status_code != 200:
+                await self._raise_for_status(response, response.content)
+            for event in self._parse_response(response):
+                yield event
+
+    def _merged_headers(self) -> dict[str, str]:
+        headers = self._headers()
+        for raw_key, raw_val in (self._config.extra_headers or {}).items():
+            key = str(raw_key).strip()
+            val = str(raw_val)
+            if not key or key.lower() in FORBIDDEN_PROVIDER_HEADERS:
+                continue
+            if "\r" in key or "\n" in key or "\r" in val or "\n" in val:
+                continue
+            headers[key] = val
+        return headers
 
     def _endpoint(self, base_url: str) -> str:
         raise NotImplementedError
@@ -215,14 +418,57 @@ class BaseAdapter:
 
     async def _raise_for_status(self, response: httpx.Response, body: bytes) -> NoReturn:
         text = body.decode("utf-8", errors="replace")
+        retry_after = parse_retry_after(response.headers.get("retry-after"))
         raise ProviderError(
-            _code_for_failure(response.status_code, text), status_code=response.status_code
+            _code_for_failure(response.status_code, text),
+            status_code=response.status_code,
+            retry_after=retry_after,
         )
+
+
+def parse_retry_after(value: str | None) -> float | None:
+    """Разбирает заголовок `Retry-After` (секунды или HTTP-date) с ограничением сверху."""
+
+    if not value:
+        return None
+    stripped = value.strip()
+    try:
+        seconds = float(stripped)
+        if seconds >= 0:
+            return min(seconds, MAX_RETRY_AFTER_SECONDS)
+    except ValueError:
+        pass
+    try:
+        target = parsedate_to_datetime(stripped)
+        if target.tzinfo is None:
+            target = target.replace(tzinfo=UTC)
+        delta = (target - datetime.now(UTC)).total_seconds()
+        return max(0.0, min(delta, MAX_RETRY_AFTER_SECONDS))
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_retryable_error(exc: ProviderError) -> bool:
+    if exc.status_code in _RETRYABLE_STATUS_CODES:
+        return True
+    return exc.code in (
+        ProviderErrorCode.RATE_LIMITED,
+        ProviderErrorCode.UNAVAILABLE,
+        ProviderErrorCode.TIMEOUT,
+    )
+
+
+def _retry_delay(attempt: int, retry_after: float | None) -> float:
+    if retry_after is not None:
+        return min(retry_after, MAX_RETRY_AFTER_SECONDS)
+    return float(min(BASE_RETRY_BACKOFF_SECONDS * (2**attempt), MAX_RETRY_AFTER_SECONDS))
 
 
 def _code_for_failure(status_code: int, body: str) -> ProviderErrorCode:
     if status_code == 400 and mentions_context_limit(body):
         return ProviderErrorCode.CONTEXT_TOO_LARGE
+    if status_code == 529:
+        return ProviderErrorCode.UNAVAILABLE
     return error_code_for_status(status_code)
 
 
@@ -271,6 +517,20 @@ def parse_tool_arguments(raw: str) -> dict[str, Any]:
     if not raw.strip():
         return {}
     return decode_json_object(raw)
+
+
+def parse_tool_arguments_safe(raw: str) -> tuple[dict[str, Any], str | None]:
+    """Безопасный разбор JSON аргументов тулза: при ошибке возвращает `( {}, error_msg )`."""
+
+    if not raw.strip():
+        return {}, None
+    try:
+        payload = json.loads(raw)
+    except ValueError as exc:
+        return {}, f"Невалидный JSON аргументов тулза: {exc}"
+    if not isinstance(payload, dict):
+        return {}, "Аргументы тулза должны быть JSON-объектом"
+    return payload, None
 
 
 def code_for_error_payload(error: Any) -> ProviderErrorCode:

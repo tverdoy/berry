@@ -1,4 +1,4 @@
-"""Определение источника запроса: X-Forwarded-For учитывается только при доверии прокси."""
+"""Определение источника запроса: X-Forwarded-For справа по trusted_proxy_hops."""
 
 from __future__ import annotations
 
@@ -24,8 +24,12 @@ def _request(headers: dict[str, str] | None = None) -> Request:
     )
 
 
-def _use_settings(monkeypatch: pytest.MonkeyPatch, *, trust: bool) -> None:
-    monkeypatch.setattr(deps, "get_settings", lambda: Settings(trust_proxy_headers=trust))
+def _use_settings(monkeypatch: pytest.MonkeyPatch, *, trust: bool, hops: int = 1) -> None:
+    monkeypatch.setattr(
+        deps,
+        "get_settings",
+        lambda: Settings(trust_proxy_headers=trust, trusted_proxy_hops=hops),
+    )
 
 
 def test_forwarded_header_is_ignored_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -34,10 +38,22 @@ def test_forwarded_header_is_ignored_by_default(monkeypatch: pytest.MonkeyPatch)
     assert client_ip(_request({"X-Forwarded-For": "198.51.100.7"})) == CLIENT[0]
 
 
-def test_forwarded_header_is_used_when_proxy_is_trusted(monkeypatch: pytest.MonkeyPatch) -> None:
-    _use_settings(monkeypatch, trust=True)
+def test_forwarded_header_extracts_rightmost_hop_against_spoofing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _use_settings(monkeypatch, trust=True, hops=1)
 
-    request = _request({"X-Forwarded-For": "198.51.100.7, 10.0.0.1"})
+    # Атакующий подставил 1.2.3.4 слева, прокси дописал реальный IP 198.51.100.7 справа.
+    request = _request({"X-Forwarded-For": "1.2.3.4, 198.51.100.7"})
+
+    assert client_ip(request) == "198.51.100.7"
+
+
+def test_forwarded_header_respects_trusted_proxy_hops(monkeypatch: pytest.MonkeyPatch) -> None:
+    _use_settings(monkeypatch, trust=True, hops=2)
+
+    # Два доверенных прокси (CDN + Nginx): реальный клиент — второй элемент с правого края.
+    request = _request({"X-Forwarded-For": "9.9.9.9, 198.51.100.7, 10.0.0.1"})
 
     assert client_ip(request) == "198.51.100.7"
 

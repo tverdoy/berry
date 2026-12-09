@@ -114,8 +114,10 @@ async def test_retention_keeps_events_above_projection_boundary(
 ) -> None:
     now = datetime.now(UTC)
     workspace_id = uuid.uuid4()
+    # Два просроченных месяца: первый полностью потреблён проекцией (отсоединяется),
+    # второй содержит неприменённое событие (защищён целиком на уровне партиции).
     await _publish(
-        db_session, key="consumed", workspace_id=workspace_id, occurred_at=now - timedelta(days=200)
+        db_session, key="consumed", workspace_id=workspace_id, occurred_at=now - timedelta(days=240)
     )
     await catch_up(db_session, PROJECTION)
     await db_session.commit()
@@ -124,7 +126,7 @@ async def test_retention_keeps_events_above_projection_boundary(
         db_session,
         key="not-consumed",
         workspace_id=workspace_id,
-        occurred_at=now - timedelta(days=200),
+        occurred_at=now - timedelta(days=180),
     )
     result = await apply_retention(db_session, now=now, projections=[PROJECTION])
     await db_session.commit()

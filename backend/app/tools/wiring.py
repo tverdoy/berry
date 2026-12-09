@@ -1,42 +1,39 @@
-"""Сборка исполнителя хода: реализации тулзов, сервисы и реестр по политике проекта.
+"""Сборка исполнителя хода через протокол `ToolProvider` без импорта доменных слоёв (v2, D7).
 
-Модуль — единственное место, где ход получает настоящие сервисы слоя тулзов:
-песочницу, git, MCP и реестр по политике проекта. Рантайм хода (`app.agent.runtime`)
-знает только контракты, поэтому сборка живёт в слое тулзов, а воркер подключает её
-одним вызовом (D1, D3).
-
-Песочница и транспорты MCP принадлежат ходу и закрываются в любом исходе: успех,
-отказ, отмена, таймаут (D1, D5). Саб-агенты работают в песочнице родителя и получают
-те же сервисы, но закрывает их только корневой исполнитель хода (D9).
+Модуль не импортирует `app.office`, `app.workflow` и `app.coo`:
+- `CoreToolProvider` регистрирует базовые тулзы кодирования, файловой системы, shell, git
+  и саб-агентов;
+- доменные провайдеры (`office`, `workflow`, `coo`) и резолвер контекста сессии
+  подключаются в композиционном корне `app/bootstrap.py`.
 """
 
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import httpx
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent.models import AgentSession, AgentTurn
 from app.agent.turns import FINAL_STATUSES
-from app.coo.tools.imp_create import ImpCreateTool
 from app.core.config import Settings, get_settings
 from app.core.db import get_session_factory
 from app.core.logging import get_logger
-from app.office.contracts import RoleContext
-from app.office.roles import OFFICE_TOOL_REQUEST_ACCEPTANCE, ROLE_CEO, get_role
-from app.office.runner import turn_system_prompt
-from app.office.tools.artifacts import ArtifactCreateTool, ArtifactListTool
-from app.office.tools.ask_human import AskHumanTool
-from app.office.tools.open_surface import OpenSurfaceTool
-from app.office.tools.request_acceptance import RequestAcceptanceTool
-from app.office.tools.tasks import HandoffTool, TaskCommentTool, TaskCreateTool
+from app.tools.builtin.coding import (
+    ApplyPatchTool,
+    DeleteFileTool,
+    EditFileTool,
+    GlobFilesTool,
+    GrepSearchTool,
+    MoveFileTool,
+    ReadFileTool,
+    WriteFileTool,
+)
 from app.tools.builtin.fs import FsListTool, FsReadTool, FsSearchTool, FsWriteTool
 from app.tools.builtin.git import (
     GitCommitTool,
@@ -48,6 +45,7 @@ from app.tools.builtin.git import (
 )
 from app.tools.builtin.shell import ShellExecTool
 from app.tools.builtin.subagent import SubagentSpawnTool
+from app.tools.catalog import CORE_BUILTIN_SPECS
 from app.tools.contracts import (
     BuiltinTool,
     ExecResult,
@@ -59,29 +57,35 @@ from app.tools.contracts import (
     SandboxRunInfo,
     ToolBinding,
     ToolExecutor,
+    ToolRegistryBuilder,
     ToolResult,
+    ToolRoleScope,
     ToolRunContext,
     ToolServices,
+    ToolSpec,
+    TurnBootstrapContext,
     TurnToolScope,
 )
 from app.tools.executor import TurnToolExecutor
 from app.tools.git.providers import GitHubProvider, GitProvider
 from app.tools.git.service import GitToolService
+from app.tools.hooks import (
+    get_turn_context_resolver,
+    registered_providers,
+)
 from app.tools.mcp.service import McpToolService
 from app.tools.registry import TurnToolRegistry, build_registry
+from app.tools.sandbox.agent_client import SandboxAgentClient
 from app.tools.sandbox.daemon import sandbox_daemon
 from app.tools.sandbox.driver import DockerSandboxDriver
 from app.tools.sandbox.git import HostGitService
 from app.tools.sandbox.manager import SandboxManagerImpl
-from app.workflow.contracts import ATTEMPT_ACTIVE_STATUSES
-from app.workflow.models import NodeAttempt
-from app.workflow.tools.handoff import WorkflowHandoffTool
-from app.workflow.tools.plan import WorkflowPlanTool
 
 log = get_logger(__name__)
 
 # Причина остановки песочницы при завершении хода.
 REASON_TURN_FINISHED = "turn_finished"
+REASON_WAITING_HUMAN = "waiting_human"
 
 # Обнаружение тулзов MCP происходит до первого вызова: вызова тулза ещё нет.
 DISCOVERY_TOOL_CALL_ID = uuid.UUID(int=0)
@@ -93,10 +97,18 @@ def sandbox_root(settings: Settings) -> Path:
     return Path(settings.sandbox_root).resolve()
 
 
-def builtin_tools() -> dict[str, BuiltinTool]:
-    """Реализации встроенных тулзов каталога по именам (D3)."""
+def core_builtin_tools() -> dict[str, BuiltinTool]:
+    """Базовые реализации тулзов слоя `app.tools` (кодирование, fs, shell, git, subagent)."""
 
     tools: tuple[BuiltinTool, ...] = (
+        ReadFileTool(),
+        EditFileTool(),
+        ApplyPatchTool(),
+        WriteFileTool(),
+        DeleteFileTool(),
+        MoveFileTool(),
+        GlobFilesTool(),
+        GrepSearchTool(),
         FsReadTool(),
         FsListTool(),
         FsSearchTool(),
@@ -109,73 +121,45 @@ def builtin_tools() -> dict[str, BuiltinTool]:
         GitPushTool(),
         GitOpenPrTool(),
         SubagentSpawnTool(),
-        # Тулзы офиса: реестр сужает их по набору роли (D2, D7).
-        TaskCreateTool(),
-        TaskCommentTool(),
-        HandoffTool(),
-        AskHumanTool(),
-        RequestAcceptanceTool(),
-        ArtifactCreateTool(),
-        ArtifactListTool(),
-        OpenSurfaceTool(),
-        # Тулз планирования движка: он доступен только роли с правом планирования (D2, D6).
-        WorkflowPlanTool(),
-        # Тулз слоя COO: реестр сужает его до набора роли `coo` (D12, D13).
-        ImpCreateTool(),
     )
     return {tool.name: tool for tool in tools}
 
 
-def _turn_role(agent_session: AgentSession) -> RoleContext | None:
-    """Контекст роли сессии хода: None — у сессии нет роли (D1, D4).
+class CoreToolProvider:
+    """Провайдер базовых тулзов слоя `app.tools` (v2, D7)."""
 
-    Каталог ролей живёт в слое офиса, а слой тулзов берёт его по ключу сессии:
-    неизвестный ключ означает обычную сессию без набора тулзов (D2).
+    name = "core"
 
-    Основная сессия проекта — сессия ассистента: она исполняется в роли `ceo` с набором
-    тулзов CEO (D4, «Роль ассистента»). Системный промпт хода собирает офис
-    (`app.office.runner.turn_system_prompt`): он же решает, входит ли в промпт блок задачи.
-    """
+    def specs(self) -> Sequence[ToolSpec]:
+        return CORE_BUILTIN_SPECS
 
-    if agent_session.role_key is None:
-        assistant = get_role(ROLE_CEO)
-        return assistant.to_context() if assistant is not None else None
-    definition = get_role(agent_session.role_key)
-    if definition is None:
-        log.warning("wiring.role_unknown", role_key=agent_session.role_key)
-        return None
-    return definition.to_context()
+    def register_tools(self, builder: ToolRegistryBuilder, ctx: TurnBootstrapContext) -> None:
+        _ = ctx
+        for tool in core_builtin_tools().values():
+            builder.register(tool)
 
 
-async def _step_in_workflow_run(session: AsyncSession, *, step_id: uuid.UUID | None) -> bool:
-    """Шаг принадлежит активной попытке прогона: в прогоне приёмка идёт через ноду (D6).
+def builtin_tools(ctx: TurnBootstrapContext | None = None) -> dict[str, BuiltinTool]:
+    """Собирает все реализации встроенных тулзов из зарегистрированных `ToolProvider` (D7)."""
 
-    Признак — попытка прогона со ссылкой на шаг и активным статусом: прогоны ведёт
-    движок, а слой тулзов только спрашивает его о шаге сессии (D1).
-    """
-
-    if step_id is None:
-        return False
-    attempt_id = (
-        await session.execute(
-            select(NodeAttempt.id)
-            .where(
-                NodeAttempt.step_id == step_id,
-                NodeAttempt.status.in_(ATTEMPT_ACTIVE_STATUSES),
-            )
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    return attempt_id is not None
+    builder = ToolRegistryBuilder()
+    bootstrap_ctx = ctx or TurnBootstrapContext(
+        workspace_id=uuid.UUID(int=0),
+        project_id=uuid.UUID(int=0),
+        session_id=uuid.UUID(int=0),
+        turn_id=uuid.UUID(int=0),
+    )
+    providers = registered_providers()
+    if not providers:
+        CoreToolProvider().register_tools(builder, bootstrap_ctx)
+    else:
+        for provider in providers:
+            provider.register_tools(builder, bootstrap_ctx)
+    return builder.tools()
 
 
 class _TurnSandbox:
-    """Песочница корневого хода: вызовы саб-агентов идут в ту же песочницу (D9).
-
-    Менеджер песочницы один на ход, а идентификаторы хода и сессии в его записях
-    всегда принадлежат корневому ходу: ветка песочницы и запись `sandbox_runs` не зависят
-    от того, кто обратился первым — родитель или его саб-агент.
-    """
+    """Песочница корневого хода: вызовы саб-агентов идут в ту же песочницу (D9)."""
 
     __slots__ = ("_sandbox", "_session_id", "_turn_id")
 
@@ -191,9 +175,15 @@ class _TurnSandbox:
         self._turn_id = turn_id
 
     async def ensure(self, ctx: ToolRunContext) -> SandboxRunInfo:
-        """Создаёт песочницу при первом обращении и возвращает её состояние."""
-
         return await self._sandbox.ensure(self._root(ctx))
+
+    async def agent_client(self, ctx: ToolRunContext) -> SandboxAgentClient | None:
+        getter = getattr(self._sandbox, "agent_client", None)
+        if callable(getter):
+            client = await getter(self._root(ctx))
+            if isinstance(client, SandboxAgentClient):
+                return client
+        return None
 
     async def exec(
         self,
@@ -204,8 +194,6 @@ class _TurnSandbox:
         user: str | None = None,
         stdin: bytes | None = None,
     ) -> ExecResult:
-        """Выполняет команду в песочнице хода, создавая её при необходимости."""
-
         return await self._sandbox.exec(
             self._root(ctx),
             command,
@@ -217,25 +205,24 @@ class _TurnSandbox:
     async def spawn(
         self, ctx: ToolRunContext, command: str, *, user: str | None = None
     ) -> SandboxProcess:
-        """Запускает долгоживущий процесс в песочнице хода."""
-
         return await self._sandbox.spawn(self._root(ctx), command, user=user)
 
     async def open_channel(
         self, ctx: ToolRunContext, command: str, *, user: str | None = None
     ) -> SandboxChannel:
-        """Открывает построчный канал к процессу в песочнице хода (D8)."""
-
         return await self._sandbox.open_channel(self._root(ctx), command, user=user)
 
-    async def stop(self, reason: str) -> None:
-        """Останавливает песочницу с указанием причины."""
+    async def snapshot_wip(self, turn_id: uuid.UUID) -> str | None:
+        fn = getattr(self._sandbox, "snapshot_wip", None)
+        if callable(fn):
+            result = await fn(turn_id)
+            return str(result) if isinstance(result, str) else None
+        return None
 
+    async def stop(self, reason: str) -> None:
         await self._sandbox.stop(reason)
 
     def _root(self, ctx: ToolRunContext) -> ToolRunContext:
-        """Контекст корневого хода: песочница принадлежит ходу родителя (D9)."""
-
         if ctx.session_id == self._session_id and ctx.turn_id == self._turn_id:
             return ctx
         return replace(ctx, session_id=self._session_id, turn_id=self._turn_id)
@@ -258,25 +245,17 @@ class _TurnMcp:
         self._turn_id = turn_id
 
     async def discover(self, session: AsyncSession) -> tuple[ToolBinding, ...]:
-        """Тулзы MCP-серверов проекта; недоступный сервер пропускается."""
-
         return await self._mcp.discover(session)
 
     async def call(
         self, binding: ToolBinding, arguments: dict[str, Any], ctx: ToolRunContext
     ) -> ToolResult:
-        """Вызывает тулз MCP-сервера в контексте корневого хода."""
-
         return await self._mcp.call(binding, arguments, self._root(ctx))
 
     async def aclose(self) -> None:
-        """Закрывает транспорты клиента."""
-
         await self._mcp.aclose()
 
     def _root(self, ctx: ToolRunContext) -> ToolRunContext:
-        """Контекст корневого хода: stdio-сервер запускается в песочнице родителя (D9)."""
-
         if ctx.session_id == self._session_id and ctx.turn_id == self._turn_id:
             return ctx
         return replace(ctx, session_id=self._session_id, turn_id=self._turn_id)
@@ -292,13 +271,20 @@ class _TurnExecutor(TurnToolExecutor):
         services: ToolServices,
         settings: Settings,
         on_close: Callable[[], Awaitable[None]] | None,
+        on_suspend: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         super().__init__(scope=scope, services=services, settings=settings)
         self._on_close = on_close
+        self._on_suspend = on_suspend
+
+    async def suspend_resources(self) -> None:
+        """Фаза 1 durable suspend: останавливает контейнер и MCP без отмены батча/approval."""
+
+        self.mark_suspended()
+        if self._on_suspend is not None:
+            await self._on_suspend()
 
     async def aclose(self) -> None:
-        """Освобождает ресурсы исполнителя и, для корневого хода, ресурсы сборки."""
-
         try:
             await super().aclose()
         finally:
@@ -332,7 +318,7 @@ class TurnWiring:
         sandbox: SandboxManager | None,
         mcp: McpService | None,
         settings: Settings | None = None,
-        role: RoleContext | None = None,
+        role: ToolRoleScope | None = None,
         system_prompt: str | None = None,
     ) -> None:
         self._session_id = session_id
@@ -348,50 +334,48 @@ class TurnWiring:
 
     @property
     def registry(self) -> TurnToolRegistry:
-        """Реестр тулзов хода: описания для модели и привязки по имени (D3)."""
-
         return self._registry
 
     @property
     def services(self) -> ToolServices:
-        """Сервисы хода: песочница, git и MCP; саб-агент берётся из зависимостей хода (D9)."""
-
         return self._services
 
     @property
-    def role(self) -> RoleContext | None:
-        """Контекст роли сессии хода: у основной сессии — `ceo`, None — роль неизвестна (D1, D4)."""
-
+    def role(self) -> ToolRoleScope | None:
         return self._role
 
     @property
     def system_prompt(self) -> str | None:
-        """Системный промпт хода: промпт роли или None у сессии с неизвестной ролью (D4)."""
-
         return self._system_prompt
 
     def executor_factory(self, scope: TurnToolScope) -> ToolExecutor:
-        """Исполнитель хода или саб-агента на общих сервисах (D1, D9).
-
-        Ресурсы сборки закрывает только исполнитель корневого хода: завершение
-        саб-агента не должно останавливать песочницу родителя.
-        """
-
         root = scope.session_id == self._session_id and scope.turn_id == self._turn_id
         return _TurnExecutor(
             scope=scope,
             services=self._services,
             settings=self._settings,
             on_close=self.aclose if root else None,
+            on_suspend=self.suspend_resources if root else None,
         )
 
+    async def suspend_resources(self) -> None:
+        """Останавливает контейнер с причиной `waiting_human` и закрывает MCP-клиенты."""
+
+        if self._closed:
+            return
+        self._closed = True
+        if self._mcp is not None:
+            try:
+                await self._mcp.aclose()
+            except Exception as exc:
+                log.warning("wiring.mcp_close_failed", error=type(exc).__name__)
+        if self._sandbox is not None:
+            try:
+                await self._sandbox.stop(REASON_WAITING_HUMAN)
+            except Exception as exc:
+                log.warning("wiring.sandbox_stop_failed", error=type(exc).__name__)
+
     async def aclose(self) -> None:
-        """Закрывает транспорты MCP и останавливает песочницу: один раз, в любом исходе (D1, D5).
-
-        Отказ закрытия не меняет итог уже завершённого хода: песочница, которую не
-        удалось остановить, убирается периодической задачей `sandbox.cleanup` (D17).
-        """
-
         if self._closed:
             return
         self._closed = True
@@ -417,18 +401,12 @@ async def build_turn_wiring(
     http_transport: httpx.AsyncBaseTransport | None = None,
     settings: Settings | None = None,
 ) -> TurnWiring | None:
-    """Собирает исполнитель хода: реестр, сервисы песочницы, git и MCP (D1, D3, D5, D8).
-
-    None — ход не исполняется: его нет, он завершён или отменён до начала. Обнаружение
-    тулзов MCP происходит в начале хода; недоступный сервер пропускается (D8).
-
-    Сессия роли офиса задаёт набор тулзов реестра и системный промпт роли. Основная
-    сессия проекта — сессия ассистента: она исполняется в роли `ceo` (D2, D4). Ход с
-    неизвестной ролью получает весь каталог и встроенный промпт ассистента.
-    """
+    """Собирает исполнитель хода через зарегистрированные `ToolProvider` и хуки (v2, D7)."""
 
     config = settings if settings is not None else get_settings()
     factory = session_factory if session_factory is not None else get_session_factory()
+    resolver = get_turn_context_resolver()
+
     async with factory() as session:
         turn = await session.get(AgentTurn, turn_id)
         agent_session = (
@@ -441,10 +419,26 @@ async def build_turn_wiring(
         workspace_id = agent_session.workspace_id
         project_id = agent_session.project_id
         session_id = agent_session.id
-        # Роль сессии задаёт реестр хода, а промпт с контекстом шага собирает офис (D2, D4).
-        role = _turn_role(agent_session)
-        system_prompt = await turn_system_prompt(session, agent_session=agent_session)
-        in_workflow_run = await _step_in_workflow_run(session, step_id=agent_session.step_id)
+        role_key = agent_session.role_key
+        task_id = agent_session.task_id
+        step_id = agent_session.step_id
+        node_execution_id = agent_session.node_execution_id
+        if resolver is not None:
+            resolved = await resolver.resolve(session, agent_session=agent_session)
+            role = resolved.role
+            system_prompt = resolved.system_prompt
+            in_workflow_run = resolved.in_workflow_run
+            resolver_excluded = resolved.excluded_tools
+            node_execution_id = resolved.node_execution_id or node_execution_id
+            allowed_outcomes = resolved.allowed_outcomes
+            output_schema = resolved.output_schema
+        else:
+            role = None
+            system_prompt = None
+            in_workflow_run = False
+            resolver_excluded = ()
+            allowed_outcomes = ()
+            output_schema = None
 
     host_git = (
         git
@@ -481,8 +475,6 @@ async def build_turn_wiring(
         else GitHubProvider(base_url=config.git_api_base_url),
         settings=config,
     )
-    # Контекст обнаружения: stdio-сервер запускается в песочнице хода, а вызова тулза
-    # в этот момент ещё нет. Из сервисов ему нужна только песочница (D8).
     discovery_ctx = ToolRunContext(
         workspace_id=workspace_id,
         project_id=project_id,
@@ -499,22 +491,46 @@ async def build_turn_wiring(
     )
     turn_mcp = _TurnMcp(mcp, session_id=session_id, turn_id=turn_id)
     services = ToolServices(sandbox=turn_sandbox, git=git_service, mcp=turn_mcp)
-    builtins = builtin_tools()
-    if in_workflow_run:
-        # В прогоне handoff выбирает ребро плана и пишет исход в попытку (D5).
-        builtins = {**builtins, WorkflowHandoffTool.name: WorkflowHandoffTool()}
+
+    bootstrap_ctx = TurnBootstrapContext(
+        workspace_id=workspace_id,
+        project_id=project_id,
+        session_id=session_id,
+        turn_id=turn_id,
+        role_key=role_key,
+        task_id=task_id,
+        step_id=step_id,
+        node_execution_id=node_execution_id,
+        in_workflow_run=in_workflow_run,
+        allowed_outcomes=allowed_outcomes,
+        output_schema=output_schema,
+    )
+    builder = ToolRegistryBuilder()
+    providers = registered_providers()
+    if not providers:
+        CoreToolProvider().register_tools(builder, bootstrap_ctx)
+    else:
+        for tool_provider in providers:
+            tool_provider.register_tools(builder, bootstrap_ctx)
+    builtins = builder.tools()
+    specs = builder.specs()
+    excluded = tuple(dict.fromkeys((*resolver_excluded, *builder.excluded())))
+
+    # Обнаружение тулзов MCP выполняется строго вне транзакции БД (D11).
+    mcp_bindings: tuple[ToolBinding, ...] = ()
+    if role is None or role.allow_mcp:
+        mcp_bindings = await mcp.discover_detached()
     async with factory() as session:
         registry = await build_registry(
             session,
             project_id=project_id,
             builtins=builtins,
-            mcp=turn_mcp,
+            mcp_bindings=mcp_bindings,
+            specs=specs,
             role=role,
         )
-        if in_workflow_run:
-            # В прогоне приёмка приходит через ноду human_approval: тулз скрыт из реестра,
-            # и его вызов даёт модели tool_not_found (D6).
-            registry = registry.scope(exclude=(OFFICE_TOOL_REQUEST_ACCEPTANCE,))
+        if excluded:
+            registry = registry.scope(exclude=excluded)
     return TurnWiring(
         session_id=session_id,
         turn_id=turn_id,

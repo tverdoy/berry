@@ -10,6 +10,8 @@ Payload — только идентификаторы, имена, статус�
 
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 from app.events.registry import EventDefinition, register
@@ -24,6 +26,9 @@ REPOSITORY_CONFIGURED = "repository.configured"
 REPOSITORY_UPDATED = "repository.updated"
 REPOSITORY_REMOVED = "repository.removed"
 GIT_PULL_REQUEST_OPENED = "git.pull_request_opened"
+GIT_PULL_REQUEST_UPDATED = "git.pull_request_updated"
+ENVIRONMENT_CONFIGURED = "environment.configured"
+ENVIRONMENT_BUILT = "environment.built"
 MCP_SERVER_CREATED = "mcp.server_created"
 MCP_SERVER_UPDATED = "mcp.server_updated"
 MCP_SERVER_DELETED = "mcp.server_deleted"
@@ -53,6 +58,8 @@ class ToolCallCompletedPayload(BaseModel):
     duration_ms: int | None = Field(default=None, ge=0)
     # Длина результата вместо самого результата (D10).
     result_length: int = Field(default=0, ge=0)
+    full_result_length: int | None = Field(default=None, ge=0)
+    truncated: bool = False
     error_code: str | None = None
 
 
@@ -63,6 +70,7 @@ class ToolPolicyUpdatedPayload(BaseModel):
     tool_name: str
     mode: str
     previous_mode: str | None = None
+    command_rules: dict[str, Any] | None = None
 
 
 class SandboxRunStartedPayload(BaseModel):
@@ -75,13 +83,12 @@ class SandboxRunStartedPayload(BaseModel):
 
 
 class SandboxRunStartedPayloadV2(SandboxRunStartedPayload):
-    """Версия 2: к запуску песочницы добавлен режим демона (D3).
-
-    Версия 1 остаётся зарегистрированной: события, опубликованные до Phase 8,
-    читаются как записанные, а история журнала не переписывается.
-    """
+    """Версия 2: режим демона, контейнер, сеть и монтирование без путей хоста (D4)."""
 
     docker_mode: str
+    container_id: str | None = None
+    network_mode: str = "none"
+    mount_mode: str = "volume"
 
 
 class SandboxRunStoppedPayload(BaseModel):
@@ -141,6 +148,37 @@ class GitPullRequestOpenedPayload(BaseModel):
     title_length: int = Field(default=0, ge=0)
     head_branch: str
     base_branch: str
+
+
+class GitPullRequestUpdatedPayload(BaseModel):
+    entity_type: str = "pull_request"
+    entity_id: str
+    project_id: str
+    provider: str
+    repository: str
+    number: int | None = Field(default=None, ge=1)
+    url: str | None = None
+    head_branch: str
+    base_branch: str
+    status: str = "open"
+    ci_status: str | None = None
+
+
+class EnvironmentConfiguredPayload(BaseModel):
+    entity_type: str = "project_environment"
+    entity_id: str
+    project_id: str
+    base_image: str
+    sidecars_count: int = Field(default=0, ge=0)
+
+
+class EnvironmentBuiltPayload(BaseModel):
+    entity_type: str = "project_environment"
+    entity_id: str
+    project_id: str
+    build_status: str
+    built_image_tag: str | None = None
+    built_commit_sha: str | None = None
 
 
 class McpServerCreatedPayload(BaseModel):
@@ -254,6 +292,24 @@ DEFINITIONS: tuple[EventDefinition, ...] = (
         payload_model=GitPullRequestOpenedPayload,
         retention_class="audit",
         description="Открытие pull request",
+    ),
+    EventDefinition(
+        type=GIT_PULL_REQUEST_UPDATED,
+        payload_model=GitPullRequestUpdatedPayload,
+        retention_class="audit",
+        description="Обновление pull request или статуса CI/ревью",
+    ),
+    EventDefinition(
+        type=ENVIRONMENT_CONFIGURED,
+        payload_model=EnvironmentConfiguredPayload,
+        retention_class="audit",
+        description="Изменение конфигурации среды выполнения проекта",
+    ),
+    EventDefinition(
+        type=ENVIRONMENT_BUILT,
+        payload_model=EnvironmentBuiltPayload,
+        retention_class="audit",
+        description="Сборка образа среды выполнения проекта",
     ),
     EventDefinition(
         type=MCP_SERVER_CREATED,

@@ -17,6 +17,7 @@ from app.agent.adapters import (
     ToolDefinition,
     ToolResultBlock,
     Usage,
+    create_adapter,
 )
 from app.agent.errors import ProviderError, ProviderErrorCode
 
@@ -90,9 +91,12 @@ async def test_frames_split_across_network_chunks() -> None:
     assert any(isinstance(event, Usage) for event in events)
 
 
+_EMPTY_DONE = b"data: [DONE]\n\n"
+
+
 async def test_request_is_built_for_openai() -> None:
     captured: list[httpx.Request] = []
-    instance = adapter("openai_compatible", stream_handler(b"", captured=captured))
+    instance = adapter("openai_compatible", stream_handler(_EMPTY_DONE, captured=captured))
     await collect(
         instance,
         request(
@@ -144,7 +148,7 @@ async def test_non_stream_call_returns_single_delta() -> None:
 
 async def test_tool_call_and_result_are_sent_in_openai_format() -> None:
     captured: list[httpx.Request] = []
-    instance = adapter("openai_compatible", stream_handler(b"", captured=captured))
+    instance = adapter("openai_compatible", stream_handler(_EMPTY_DONE, captured=captured))
     await collect(
         instance,
         request(
@@ -210,17 +214,27 @@ async def test_reading_stops_after_done_frame() -> None:
 
 
 async def test_session_header_is_sent_with_session_id() -> None:
+    """Глобальный `x-opencode-session` удалён в v2; заголовки задаются через `extra_headers`."""
+
     captured: list[httpx.Request] = []
-    instance = adapter("openai_compatible", stream_handler(b"", captured=captured))
+    instance = create_adapter(
+        "openai_compatible",
+        base_url=BASE_URL,
+        api_key=API_KEY,
+        timeout_seconds=10.0,
+        transport=httpx.MockTransport(stream_handler(_EMPTY_DONE, captured=captured)),
+        extra_headers={"x-custom-gateway": "berry-v2"},
+    )
 
     await collect(instance, request(session_id="session-1"))
 
-    assert captured[0].headers["x-opencode-session"] == "session-1"
+    assert captured[0].headers["x-custom-gateway"] == "berry-v2"
+    assert "x-opencode-session" not in captured[0].headers
 
 
 async def test_session_header_is_absent_without_session_id() -> None:
     captured: list[httpx.Request] = []
-    instance = adapter("openai_compatible", stream_handler(b"", captured=captured))
+    instance = adapter("openai_compatible", stream_handler(_EMPTY_DONE, captured=captured))
 
     await collect(instance, request())
 

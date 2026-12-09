@@ -82,12 +82,21 @@ async def get_assignment(
     workspace_id: uuid.UUID,
     project_id: uuid.UUID | None,
     role_key: str | None = None,
+    fallback_role_keys: Sequence[str] = (),
 ) -> ModelAssignment | None:
-    """Эффективное назначение: роль, затем проект, затем workspace."""
+    """Эффективное назначение: роль (и псевдонимы), затем проект, затем workspace."""
 
     if role_key is not None:
         role_assignment = await find_assignment(
             session, workspace_id=workspace_id, project_id=project_id, role_key=role_key
+        )
+        if role_assignment is not None:
+            return role_assignment
+    for fallback_key in fallback_role_keys:
+        if fallback_key == role_key:
+            continue
+        role_assignment = await find_assignment(
+            session, workspace_id=workspace_id, project_id=project_id, role_key=fallback_key
         )
         if role_assignment is not None:
             return role_assignment
@@ -110,6 +119,21 @@ async def list_chain(session: AsyncSession, *, assignment: ModelAssignment) -> l
         .order_by(ModelAssignmentTarget.position)
     )
     return list(result.scalars().all())
+
+
+async def list_chain_with_providers(
+    session: AsyncSession, *, assignment: ModelAssignment
+) -> list[ResolvedModel]:
+    """Модели назначения вместе с провайдерами в заданном порядке."""
+
+    result = await session.execute(
+        select(ProviderModel, ModelProvider)
+        .join(ModelAssignmentTarget, ModelAssignmentTarget.model_id == ProviderModel.id)
+        .join(ModelProvider, ModelProvider.id == ProviderModel.provider_id)
+        .where(ModelAssignmentTarget.assignment_id == assignment.id)
+        .order_by(ModelAssignmentTarget.position)
+    )
+    return [ResolvedModel(model=model, provider=provider) for model, provider in result.all()]
 
 
 async def replace_chain(
@@ -172,6 +196,7 @@ async def resolve_chain(
     workspace_id: uuid.UUID,
     project_id: uuid.UUID | None,
     role_key: str | None = None,
+    fallback_role_keys: Sequence[str] = (),
 ) -> list[ResolvedModel]:
     """Цепочка моделей для хода: назначение роли, иначе project, иначе workspace.
 
@@ -179,7 +204,11 @@ async def resolve_chain(
     """
 
     assignment = await get_assignment(
-        session, workspace_id=workspace_id, project_id=project_id, role_key=role_key
+        session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        role_key=role_key,
+        fallback_role_keys=fallback_role_keys,
     )
     if assignment is None:
         return []

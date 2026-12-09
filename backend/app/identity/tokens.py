@@ -5,7 +5,8 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -15,6 +16,7 @@ from app.identity.policy import TOKEN_SCOPES
 from app.identity.secrets import generate_token, hash_token
 
 PAT_PREFIX = "ber_pat_"
+LAST_USED_THROTTLE_SECONDS = 60
 
 
 def _now() -> datetime:
@@ -43,13 +45,17 @@ async def issue_token(
 
     settings = get_settings()
     ttl = expires_in_seconds if expires_in_seconds is not None else settings.pat_default_ttl_seconds
+    if ttl <= 0 or ttl > settings.pat_max_ttl_seconds:
+        raise ValidationError(
+            f"Срок действия токена должен быть от 1 до {settings.pat_max_ttl_seconds} секунд"
+        )
     raw_token = generate_token(PAT_PREFIX)
     token = PersonalAccessToken(
         user_id=user_id,
         name=name,
         token_hash=hash_token(raw_token),
         scopes=validate_scopes(scopes),
-        expires_at=_now() + timedelta(seconds=ttl) if ttl > 0 else None,
+        expires_at=_now() + timedelta(seconds=ttl),
     )
     session.add(token)
     await session.flush()
@@ -71,8 +77,12 @@ async def resolve_token(session: AsyncSession, raw_token: str) -> PersonalAccess
     now = _now()
     if token.expires_at is not None and token.expires_at <= now:
         return None
-    token.last_used_at = now
-    await session.flush()
+    if (
+        token.last_used_at is None
+        or (now - token.last_used_at).total_seconds() >= LAST_USED_THROTTLE_SECONDS
+    ):
+        token.last_used_at = now
+        await session.flush()
     return token
 
 
@@ -102,3 +112,18 @@ async def revoke_token(
         token.revoked_at = _now()
         await session.flush()
     return token
+
+
+async def revoke_user_tokens(session: AsyncSession, *, user_id: uuid.UUID) -> int:
+    """Отзывает все активные PAT пользователя. Возвращает число отозванных токенов."""
+
+    now = _now()
+    result = await session.execute(
+        update(PersonalAccessToken)
+        .where(
+            PersonalAccessToken.user_id == user_id,
+            PersonalAccessToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=now)
+    )
+    return result.rowcount if isinstance(result, CursorResult) else 0

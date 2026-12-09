@@ -538,7 +538,14 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
     handlersRef.current = { frame: handleFrame, cursorExpired: handleCursorExpired };
   }, [handleFrame, handleCursorExpired]);
 
-  // Смена сессии: состояние переписки начинается заново.
+  // Смена проекта: очищаем проектные подтверждения версий плана и очереди.
+  useEffect(() => {
+    setPlanVersionRecords(new Map());
+    setSubmittedPlanVersions(new Map());
+    setBusyPlanVersionId(null);
+  }, [workspaceId, projectId]);
+
+  // Смена сессии: состояние переписки начинается заново, но проектные planVersionRecords сохраняются.
   useEffect(() => {
     setMessages([]);
     setStreaming(null);
@@ -565,9 +572,6 @@ export function useAgentChat({ workspaceId, projectId, sessionId }: ChatParams):
     setBusyQuestionId(null);
     setSubmittedAcceptances(new Map());
     setBusyAcceptanceId(null);
-    setPlanVersionRecords(new Map());
-    setSubmittedPlanVersions(new Map());
-    setBusyPlanVersionId(null);
     completedTurnsRef.current = new Set();
     setLoaded(false);
     if (!sessionId) {

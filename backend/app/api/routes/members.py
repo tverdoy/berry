@@ -12,10 +12,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_actor, require_csrf
 from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
-from app.core.errors import ConflictError, NotFoundError
+from app.core.errors import ConflictError, NotFoundError, PermissionDeniedError
 from app.events.publisher import publish
-from app.identity.audit import audit_key
+from app.identity.audit import audit_key, publish_audit
 from app.identity.events import (
+    ACCESS_DENIED,
     GLOBAL_SESSION_REVOKED,
     INVITE_ISSUED,
     INVITE_REVOKED,
@@ -281,12 +282,27 @@ async def revoke_member_session(
 ) -> None:
     """Администратор отзывает сессию участника своего workspace."""
 
-    await authorize(session, actor, Action.SESSION_REVOKE, workspace_id=workspace_id)
+    auth = await authorize(session, actor, Action.SESSION_REVOKE, workspace_id=workspace_id)
     row = await session.get(Session, session_id)
     if row is None:
         raise NotFoundError("Сессия не найдена")
-    if await get_member(session, workspace_id=workspace_id, user_id=row.user_id) is None:
+    target_membership = await get_member(session, workspace_id=workspace_id, user_id=row.user_id)
+    if target_membership is None:
         raise NotFoundError("Сессия не найдена")
+    if target_membership.role == Role.OWNER.value and auth.role != Role.OWNER:
+        await publish_audit(
+            event_type=ACCESS_DENIED,
+            payload={
+                "action": Action.SESSION_REVOKE.value,
+                "resource_type": "session",
+                "resource_id": str(session_id),
+                "reason": "cannot_revoke_owner_session",
+                "role": auth.role.value,
+            },
+            workspace_id=workspace_id,
+            actor=actor.as_actor(),
+        )
+        raise PermissionDeniedError("Администратор не может отзывать сессии владельца workspace")
     revoked = await revoke_session(session, session_id)
     if revoked is not None:
         await publish(

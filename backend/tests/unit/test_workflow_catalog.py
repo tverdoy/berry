@@ -10,7 +10,7 @@ from app.workflow import catalog
 from app.workflow.contracts import NODE_TYPES
 from pydantic import ValidationError
 
-COMMON_FIELDS = {"key", "title", "max_attempts", "type"}
+COMMON_FIELDS = {"key", "title", "max_attempts", "max_retries", "type"}
 
 
 def _plan() -> dict[str, Any]:

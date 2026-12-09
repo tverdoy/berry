@@ -93,7 +93,7 @@ async def _issue_token(team: Team, *, scopes: list[str], name: str = "cli") -> s
 
 
 async def test_catalog_returns_six_builtin_roles(client_factory: ClientFactory) -> None:
-    """Каталог отдаёт шесть встроенных ролей с полным контрактом каждой роли."""
+    """Каталог отдаёт шесть канонических встроенных профилей v2 с полным контрактом."""
 
     team = await create_team(client_factory, roles=())
     project_id = await _create_project(team)
@@ -102,7 +102,9 @@ async def test_catalog_returns_six_builtin_roles(client_factory: ClientFactory) 
 
     assert response.status_code == 200, response.text
     body = response.json()
-    assert [item["role_key"] for item in body] == list(ROLES)
+    from app.office.roles import CANONICAL_ROLE_KEYS
+
+    assert [item["role_key"] for item in body] == list(CANONICAL_ROLE_KEYS)
     assert len(body) == 6
     for item in body:
         role = ROLES[item["role_key"]]
@@ -119,7 +121,7 @@ async def test_catalog_returns_six_builtin_roles(client_factory: ClientFactory) 
 
 
 async def test_catalog_matches_design_tool_sets(client_factory: ClientFactory) -> None:
-    """Наборы тулзов, MCP и handoff ролей совпадают с таблицей D2."""
+    """Наборы тулзов, MCP и возможности встроенных профилей v2 соответствуют спецификации."""
 
     team = await create_team(client_factory, roles=())
     project_id = await _create_project(team)
@@ -128,26 +130,19 @@ async def test_catalog_matches_design_tool_sets(client_factory: ClientFactory) -
 
     assert response.status_code == 200, response.text
     roles = {item["role_key"]: item for item in response.json()}
-    assert roles["ceo"]["tool_names"] == [
-        "artifact_list",
-        "handoff",
-        "open_surface",
-        "task_comment",
-        "task_create",
-    ]
-    assert roles["ceo"]["handoff_targets"] == ["team_lead"]
-    assert roles["ceo"]["allow_mcp"] is False
-    assert roles["ceo"]["can_request_acceptance"] is False
-    assert sorted(roles["team_lead"]["handoff_targets"]) == ["analyst", "developer", "tester"]
-    assert sorted(roles["analyst"]["handoff_targets"]) == ["developer", "team_lead"]
-    assert sorted(roles["developer"]["handoff_targets"]) == ["analyst", "tester"]
-    assert sorted(roles["tester"]["handoff_targets"]) == ["developer", "team_lead"]
-    assert roles["coo"]["handoff_targets"] == []
-    assert roles["developer"]["allow_mcp"] is True
-    assert roles["tester"]["allow_mcp"] is True
-    assert roles["tester"]["can_request_acceptance"] is True
-    assert "request_acceptance" in roles["tester"]["tool_names"]
-    assert "subagent_spawn" in roles["developer"]["tool_names"]
+    assert {"artifact_list", "handoff", "open_surface", "task_comment", "task_create"} <= set(
+        roles["coordinator"]["tool_names"]
+    )
+    assert "read_file" in roles["coordinator"]["tool_names"]
+    assert "shell_exec" not in roles["coordinator"]["tool_names"]
+    assert roles["coordinator"]["allow_mcp"] is False
+    assert roles["coordinator"]["can_request_acceptance"] is False
+    assert roles["ops"]["handoff_targets"] == []
+    assert roles["engineer"]["allow_mcp"] is True
+    assert roles["qa_e2e"]["allow_mcp"] is True
+    assert roles["qa_e2e"]["can_request_acceptance"] is True
+    assert "request_acceptance" in roles["qa_e2e"]["tool_names"]
+    assert "subagent_spawn" in roles["engineer"]["tool_names"]
 
 
 async def test_catalog_shows_effective_chain_of_project(client_factory: ClientFactory) -> None:
@@ -182,10 +177,10 @@ async def test_catalog_shows_role_chain_over_project_chain(client_factory: Clien
 
     assert response.status_code == 200, response.text
     roles = {item["role_key"]: item for item in response.json()}
-    assert roles["developer"]["effective_scope"] == "role"
-    assert roles["developer"]["effective_model_ids"] == [role_model["id"]]
-    assert roles["tester"]["effective_scope"] == "project"
-    assert roles["tester"]["effective_model_ids"] == [project_model["id"]]
+    assert roles["engineer"]["effective_scope"] == "role"
+    assert roles["engineer"]["effective_model_ids"] == [role_model["id"]]
+    assert roles["qa_e2e"]["effective_scope"] == "project"
+    assert roles["qa_e2e"]["effective_model_ids"] == [project_model["id"]]
 
 
 async def test_catalog_falls_back_to_workspace_chain(client_factory: ClientFactory) -> None:

@@ -24,7 +24,8 @@ from app.agent.models import STREAM_TOOL_CALL_COMPLETED, STREAM_TOOL_CALL_STARTE
 from app.agent.stream import append_event, tool_call_completed_data, tool_call_started_data
 from app.agent.turns import is_turn_cancelled
 from app.core.db import session_scope
-from app.office.approvals import create_approval, wait_for_decision
+from app.office.approvals import create_approval
+from app.office.models import Approval
 from app.tools.contracts import (
     APPROVAL_DENIED,
     TOOL_CALL_CANCELLED,
@@ -110,7 +111,27 @@ class FakeRegistry:
         tool = self._tools.get(name)
         if tool is None:
             return None
-        return ToolBinding(spec=tool.tool_spec(), builtin=tool.builtin)
+
+    async def _poll_test_approval(self, approval_id: uuid.UUID) -> Approval:
+        """Тестовый цикл ожидания для фейкового исполнителя (без production polling)."""
+
+        while True:
+            async with session_scope() as session:
+                if await is_turn_cancelled(session, self.scope.turn_id):
+                    raise ToolCancelled("Ход отменён во время ожидания подтверждения")
+                row = await session.get(Approval, approval_id)
+                if row is None:
+                    raise ToolCancelled("Запрос подтверждения удалён")
+                if row.status == "expired" or (
+                    row.status == "pending" and datetime.now(UTC) >= row.expires_at
+                ):
+                    raise ApprovalExpired("Срок ожидания подтверждения истёк")
+                if row.status == "cancelled":
+                    raise ToolCancelled("Запрос подтверждения отменён")
+                if row.status in ("approved", "denied"):
+                    session.expunge(row)
+                    return row
+            await asyncio.sleep(max(self.poll_seconds, 0.01))
 
 
 @dataclass
@@ -349,12 +370,7 @@ class FakeExecutor:
                 call.approval_id = approval.id
                 await session.flush()
         try:
-            decision = await wait_for_decision(
-                approval_id=approval.id,
-                turn_id=self.scope.turn_id,
-                workspace_id=self.scope.workspace_id,
-                poll_seconds=self.poll_seconds,
-            )
+            decision = await self._poll_test_approval(approval.id)
         except ApprovalExpired:
             await self._finish_call(
                 call_id=call_id,
@@ -402,6 +418,27 @@ class FakeExecutor:
                 approval_id=approval.id,
             )
         return None
+
+    async def _poll_test_approval(self, approval_id: uuid.UUID) -> Approval:
+        """Тестовый цикл ожидания для фейкового исполнителя (без production polling)."""
+
+        while True:
+            async with session_scope() as session:
+                if await is_turn_cancelled(session, self.scope.turn_id):
+                    raise ToolCancelled("Ход отменён во время ожидания подтверждения")
+                row = await session.get(Approval, approval_id)
+                if row is None:
+                    raise ToolCancelled("Запрос подтверждения удалён")
+                if row.status == "expired" or (
+                    row.status == "pending" and datetime.now(UTC) >= row.expires_at
+                ):
+                    raise ApprovalExpired("Срок ожидания подтверждения истёк")
+                if row.status == "cancelled":
+                    raise ToolCancelled("Запрос подтверждения отменён")
+                if row.status in ("approved", "denied"):
+                    session.expunge(row)
+                    return row
+            await asyncio.sleep(max(self.poll_seconds, 0.01))
 
     async def _wait(self, seconds: float) -> None:
         """Ждёт исполнение тулза и проверяет отмену хода во время ожидания."""

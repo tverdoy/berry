@@ -6,10 +6,9 @@ import time
 import uuid
 
 from app.core.context import Actor
-from app.events.publisher import EVENT_LOG_LOCK_KEY
+from app.events.publisher import publish
 from app.identity.audit import publish_audit
 from app.identity.events import ACCESS_DENIED
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.helpers import (
@@ -133,15 +132,23 @@ async def test_all_access_actions_are_audited(
     assert DEFAULT_PASSWORD not in str([event.payload for event in events])
 
 
-async def test_audit_publication_does_not_hang_when_log_lock_is_held(
+async def test_audit_publication_does_not_block_on_concurrent_publish(
     session_factory: async_sessionmaker[AsyncSession],
     request_context: None,
 ) -> None:
-    """Ожидание блокировки журнала в аудите ограничено: запрос не зависает."""
+    """Без глобальной advisory-блокировки параллельный аудит не ждёт другие транзакции."""
 
     async with session_factory() as holder:
-        await holder.execute(
-            text("SELECT pg_advisory_xact_lock(:key)"), {"key": EVENT_LOG_LOCK_KEY}
+        await publish(
+            holder,
+            event_type=ACCESS_DENIED,
+            payload={
+                "action": "workspace.read",
+                "resource_type": "workspace",
+                "reason": "other_tx_in_flight",
+            },
+            idempotency_key=f"concurrent-holder-{uuid.uuid4()}",
+            actor=Actor(type="user", id=str(uuid.uuid4())),
         )
         started = time.monotonic()
 
@@ -150,12 +157,12 @@ async def test_audit_publication_does_not_hang_when_log_lock_is_held(
             payload={
                 "action": "workspace.read",
                 "resource_type": "workspace",
-                "reason": "lock_is_held",
+                "reason": "independent_audit",
             },
             actor=Actor(type="user", id=str(uuid.uuid4())),
         )
 
-        assert time.monotonic() - started < 10
+        assert time.monotonic() - started < 2.0
         await holder.rollback()
 
 

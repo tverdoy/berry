@@ -263,23 +263,14 @@ async def test_registry_is_limited_to_role_tool_set() -> None:
 
 
 async def test_assistant_role_set_has_no_sandbox_tools() -> None:
-    """Набор ассистента: тулзы офиса без файловых, командных, git и саб-агентов (D4).
-
-    Основная сессия проекта исполняется в роли `ceo`: её реестр ограничен набором
-    роли, поэтому песочница недоступна.
-    """
+    """Набор ассистента (`coordinator`/`ceo`): тулзы офиса + read-only репо без записи/shell."""
 
     registry = await build_registry(_session(), project_id=PROJECT_ID, role=_role(ROLE_CEO))
 
     names = _names(registry)
-    assert names == {
-        "task_create",
-        "task_comment",
-        "handoff",
-        "artifact_list",
-        "open_surface",
-    }
-    assert not names & {"fs_read", "fs_write", "shell_exec", "git_status", "subagent_spawn"}
+    assert {"task_create", "task_comment", "handoff", "artifact_list", "open_surface"} <= names
+    assert {"read_file", "grep_search", "glob_files", "git_status", "git_diff", "git_log"} <= names
+    assert not names & {"edit_file", "write_file", "fs_write", "shell_exec", "git_commit", "subagent_spawn"}
 
 
 async def test_tool_outside_role_set_is_unknown_to_registry() -> None:
@@ -288,7 +279,7 @@ async def test_tool_outside_role_set_is_unknown_to_registry() -> None:
     registry = await build_registry(_session(), project_id=PROJECT_ID, role=_role(ROLE_CEO))
 
     assert registry.get("shell_exec") is None
-    assert registry.get("fs_read") is None
+    assert registry.get("write_file") is None
 
 
 async def test_role_registry_keeps_role_tools_without_implementation() -> None:

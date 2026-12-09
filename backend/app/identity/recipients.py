@@ -89,7 +89,15 @@ class ProjectRecipientResolver:
                 and user_id not in granted
             ):
                 continue
-            if not role_allows(role, required):
+            allowed = role_allows(role, required)
+            if (
+                not allowed
+                and required == Action.APPROVAL_DECIDE_ACCEPTANCE
+                and role == Role.MEMBER
+                and project.allow_member_acceptance
+            ):
+                allowed = True
+            if not allowed:
                 continue
             recipients.append(user_id)
         # Порядок получателей не зависит от порядка строк выборки.

@@ -7,12 +7,13 @@ from typing import Any
 from app.agent.models import AgentTurn
 from app.agent.turns import complete_turn, mark_running
 from app.office.models import Task
+from app.office.roles import ROLE_KEYS
 from app.workflow import engine, plans, runs
-from app.workflow.models import NodeAttempt, WorkflowRun, WorkflowVersion
+from app.workflow.models import ExecutionRun, NodeExecution, WorkflowVersion
 from sqlalchemy.ext.asyncio import AsyncSession
 
-# Роли офиса, доступные плану теста.
-KNOWN_ROLES = frozenset({"ceo", "team_lead", "analyst", "developer", "tester"})
+# Роли офиса, доступные плану теста (канонические профили v2 + алиасы совместимости).
+KNOWN_ROLES = frozenset(ROLE_KEYS)
 
 # План теста: аналитик -> разработчик -> приёмка.
 DEFAULT_PLAN: dict[str, Any] = {
@@ -81,11 +82,11 @@ async def save_plan(
 async def finish_attempt_with_turn(
     db_session: AsyncSession,
     *,
-    run: WorkflowRun,
-    attempt: NodeAttempt,
+    run: ExecutionRun,
+    attempt: NodeExecution,
     outcome: str,
     payload: dict[str, Any] | None = None,
-) -> NodeAttempt:
+) -> NodeExecution:
     """Завершает попытку по итогу её хода: исход и payload пишет handoff (D4)."""
 
     attempt.outcome = outcome
@@ -102,7 +103,7 @@ async def finish_attempt_with_turn(
     return finished
 
 
-async def start_run(db_session: AsyncSession, *, workspace_id: Any, task_id: Any) -> WorkflowRun:
+async def start_run(db_session: AsyncSession, *, workspace_id: Any, task_id: Any) -> ExecutionRun:
     """Прогон плана на задаче."""
 
     return await runs.create_run(db_session, workspace_id=workspace_id, task_id=task_id)

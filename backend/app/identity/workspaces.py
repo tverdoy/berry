@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import uuid
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -134,10 +134,17 @@ async def visible_project_ids(
 
 
 async def update_project(
-    session: AsyncSession, *, project: Project, name: str, visibility: str
+    session: AsyncSession,
+    *,
+    project: Project,
+    name: str,
+    visibility: str,
+    allow_member_acceptance: bool | None = None,
 ) -> Project:
     project.name = name
     project.visibility = visibility
+    if allow_member_acceptance is not None:
+        project.allow_member_acceptance = allow_member_acceptance
     try:
         # Savepoint: конфликт откатывает только это изменение, а не всю транзакцию запроса.
         async with session.begin_nested():
@@ -145,6 +152,67 @@ async def update_project(
     except IntegrityError as exc:
         raise ConflictError("Проект с таким именем уже существует") from exc
     return project
+
+
+async def list_project_members(
+    session: AsyncSession, *, project_id: uuid.UUID
+) -> list[tuple[ProjectMember, User]]:
+    result = await session.execute(
+        select(ProjectMember, User)
+        .join(User, User.id == ProjectMember.user_id)
+        .where(ProjectMember.project_id == project_id)
+        .order_by(User.username)
+    )
+    return [(row[0], row[1]) for row in result.all()]
+
+
+async def add_project_member(
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    user_id: uuid.UUID,
+) -> tuple[ProjectMember, User]:
+    """Добавляет участника workspace в список доступа закрытого проекта."""
+
+    membership = await get_member(session, workspace_id=workspace_id, user_id=user_id)
+    if membership is None:
+        raise NotFoundError("Участник workspace не найден")
+    user = await session.get(User, user_id)
+    if user is None:
+        raise NotFoundError("Пользователь не найден")
+    existing = (
+        await session.execute(
+            select(ProjectMember).where(
+                ProjectMember.project_id == project_id, ProjectMember.user_id == user_id
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        return existing, user
+    grant = ProjectMember(project_id=project_id, user_id=user_id)
+    session.add(grant)
+    await session.flush()
+    return grant, user
+
+
+async def remove_project_member(
+    session: AsyncSession, *, project_id: uuid.UUID, user_id: uuid.UUID
+) -> bool:
+    """Удаляет участника из закрытого проекта; возвращает True, если запись существовала."""
+
+    grant = (
+        await session.execute(
+            select(ProjectMember).where(
+                ProjectMember.project_id == project_id, ProjectMember.user_id == user_id
+            )
+        )
+    ).scalar_one_or_none()
+    if grant is None:
+        raise NotFoundError("Участник проекта не найден")
+    await session.delete(grant)
+    await session.flush()
+    return True
 
 
 async def delete_project(session: AsyncSession, *, project: Project) -> None:
@@ -217,7 +285,7 @@ async def change_member_role(
 
 
 async def remove_member(session: AsyncSession, *, membership: Membership, actor_role: Role) -> None:
-    """Удаляет участника: владельца может удалить только владелец."""
+    """Удаляет участника workspace и очищает его доступы к закрытым проектам workspace."""
 
     if membership.role == Role.OWNER.value:
         if actor_role != Role.OWNER:
@@ -225,6 +293,15 @@ async def remove_member(session: AsyncSession, *, membership: Membership, actor_
         owners = await count_owners(session, workspace_id=membership.workspace_id)
         if owners <= 1:
             raise ConflictError("Нельзя удалить последнего владельца workspace")
+    workspace_project_ids = select(Project.id).where(
+        Project.workspace_id == membership.workspace_id
+    )
+    await session.execute(
+        delete(ProjectMember).where(
+            ProjectMember.user_id == membership.user_id,
+            ProjectMember.project_id.in_(workspace_project_ids),
+        )
+    )
     await session.delete(membership)
     await session.flush()
 

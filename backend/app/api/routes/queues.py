@@ -31,6 +31,8 @@ from app.api.deps import get_actor
 from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
 from app.core.errors import ValidationError
+from app.core.redaction import redact
+from app.events.reader import get_head_cursor
 from app.identity.policy import Action, ActorContext, authorize
 from app.identity.workspaces import visible_project_ids
 from app.observability.metrics import record_surface_queue_item
@@ -42,12 +44,13 @@ router = APIRouter(route_class=TransactionalRoute, tags=["office"])
 
 
 class QueueQuestionItem(BaseModel):
-    """Вопрос в очереди workspace: текст, контекст, задача, проект и срок (D7)."""
+    """Вопрос в очереди workspace: текст, контекст, задача, проект и срок (v2, D7)."""
 
     id: uuid.UUID
     task_id: uuid.UUID
     project_id: uuid.UUID
-    step_id: uuid.UUID
+    step_id: uuid.UUID | None
+    node_execution_id: uuid.UUID | None = None
     status: str
     question: str
     context: str | None
@@ -56,7 +59,7 @@ class QueueQuestionItem(BaseModel):
 
 
 class QueueApprovalItem(BaseModel):
-    """Подтверждение в очереди workspace: поля вида зависят от `kind` (D6, D7)."""
+    """Подтверждение в очереди workspace (`session_id`/`turn_id` nullable)."""
 
     id: uuid.UUID
     kind: str
@@ -65,16 +68,19 @@ class QueueApprovalItem(BaseModel):
     summary: str | None
     task_id: uuid.UUID | None
     step_id: uuid.UUID | None
+    node_execution_id: uuid.UUID | None = None
     requested_at: datetime
     expires_at: datetime
     decided_at: datetime | None
     decided_by: uuid.UUID | None
     comment: str | None
     project_id: uuid.UUID
-    session_id: uuid.UUID
-    turn_id: uuid.UUID
+    session_id: uuid.UUID | None
+    turn_id: uuid.UUID | None
     tool_call_id: uuid.UUID | None
     arguments: dict[str, Any] | None
+    run_id: uuid.UUID | None = None
+    plan_version_id: uuid.UUID | None = None
 
 
 class QueueCountsItem(BaseModel):
@@ -86,11 +92,12 @@ class QueueCountsItem(BaseModel):
 
 
 class WorkspaceQueuesResponse(BaseModel):
-    """Очереди workspace: списки и счётчики одним ответом (D7)."""
+    """Очереди workspace: списки, счётчики и `head_cursor` одним ответом (D7, D10)."""
 
     questions: list[QueueQuestionItem]
     approvals: list[QueueApprovalItem]
     counts: QueueCountsItem
+    head_cursor: str
 
 
 def _question_item(question: Question) -> QueueQuestionItem:
@@ -101,6 +108,7 @@ def _question_item(question: Question) -> QueueQuestionItem:
         task_id=question.task_id,
         project_id=question.project_id,
         step_id=question.step_id,
+        node_execution_id=question.node_execution_id,
         status=question.status,
         question=question.question,
         context=question.context,
@@ -110,9 +118,14 @@ def _question_item(question: Question) -> QueueQuestionItem:
 
 
 def _approval_item(entry: ApprovalEntry) -> QueueApprovalItem:
-    """Подтверждение в ответе очереди: поля вида зависят от `kind` (D6)."""
+    """Подтверждение в ответе очереди: аргументы строго отредактированы (D6)."""
 
     approval = entry.approval
+    safe_args = (
+        approval.arguments_redacted
+        if approval.arguments_redacted is not None
+        else (redact(approval.arguments) if approval.arguments is not None else None)
+    )
     return QueueApprovalItem(
         id=approval.id,
         kind=approval.kind,
@@ -121,6 +134,7 @@ def _approval_item(entry: ApprovalEntry) -> QueueApprovalItem:
         summary=approval.summary,
         task_id=approval.task_id,
         step_id=approval.step_id,
+        node_execution_id=approval.node_execution_id,
         requested_at=approval.requested_at,
         expires_at=approval.expires_at,
         decided_at=approval.decided_at,
@@ -130,42 +144,38 @@ def _approval_item(entry: ApprovalEntry) -> QueueApprovalItem:
         session_id=approval.session_id,
         turn_id=approval.turn_id,
         tool_call_id=approval.tool_call_id,
-        arguments=approval.arguments,
+        arguments=safe_args if isinstance(safe_args, dict) else None,
+        run_id=approval.execution_run_id or approval.run_id,
+        plan_version_id=approval.plan_version_id,
     )
 
 
 @lru_cache(maxsize=1)
 def _workflow_run_model() -> Any | None:
-    """Модель прогона workflow (Phase 5).
-
-    Слой `app.workflow` в этой ветке ещё не создан, поэтому модель ищется по
-    требованию: после слияния Phase 5 статус прогона появится в ответе без
-    изменения кода Phase 6. Импорт остаётся в точке композиции — слой офиса не
-    зависит от `app.workflow` (D1).
-    """
+    """Модель прогона `ExecutionRun` единого DAG-движка."""
 
     try:
         module = importlib.import_module("app.workflow.models")
     except ModuleNotFoundError:
         return None
-    model = getattr(module, "WorkflowRun", None)
+    model = getattr(module, "ExecutionRun", None) or getattr(module, "WorkflowRun", None)
     return model if isinstance(model, type) else None
 
 
 async def workflow_run_status(
     session: AsyncSession, *, task_id: uuid.UUID | None
 ) -> tuple[uuid.UUID | None, str | None]:
-    """Идентификатор и статус прогона задачи: прогона может не быть (D8).
-
-    Ответы на вопрос и решение по подтверждению возвращают статус прогона
-    вместе со статусом шага и задачи. Пока движка workflow нет (Phase 5),
-    прогон не существует и статус пустой.
-    """
+    """Идентификатор и статус последнего прогона задачи в порядке `(created_at DESC, id DESC)`."""
 
     model = _workflow_run_model()
     if model is None or task_id is None:
         return None, None
-    result = await session.execute(select(model).where(model.task_id == task_id).limit(1))
+    result = await session.execute(
+        select(model)
+        .where(model.task_id == task_id)
+        .order_by(model.created_at.desc(), model.id.desc())
+        .limit(1)
+    )
     run = result.scalars().first()
     if run is None:
         return None, None
@@ -216,6 +226,7 @@ async def workspace_queues_endpoint(
         record_surface_queue_item(kind="question", result="shown")
     for _ in queues.approvals:
         record_surface_queue_item(kind="approval", result="shown")
+    head = await get_head_cursor(session)
     return WorkspaceQueuesResponse(
         questions=[_question_item(question) for question in queues.questions],
         approvals=[_approval_item(entry) for entry in queues.approvals],
@@ -224,4 +235,5 @@ async def workspace_queues_endpoint(
             approvals=queues.counts.approvals,
             approvals_by_kind=queues.counts.approvals_by_kind,
         ),
+        head_cursor=head.format(),
     )

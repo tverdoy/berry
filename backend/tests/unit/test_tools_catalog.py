@@ -12,13 +12,14 @@ from __future__ import annotations
 import uuid
 from typing import Any, cast
 
+from app.bootstrap import all_tool_specs
 from app.office.contracts import ARTIFACT_KINDS
 from app.tools.builtin.subagent import SUBAGENT_SPEC
-from app.tools.catalog import BUILTIN_SPECS
 from app.tools.contracts import (
     TOOL_KIND_BUILTIN,
     TOOL_KIND_SUBAGENT,
     TOOL_MODE_ALLOWED,
+    TOOL_MODE_APPROVAL_REQUIRED,
     TOOL_MODE_DISABLED,
     ToolSpec,
 )
@@ -28,8 +29,16 @@ from app.tools.policy import effective_mode
 from app.tools.registry import build_registry
 from sqlalchemy.ext.asyncio import AsyncSession
 
-# Состав каталога по таблице тулзов design.md (D3).
+# Состав каталога v2: кодирование 2026 + совместимые fs_* + shell + git + офис + workflow + COO.
 EXPECTED_TOOLS = (
+    "read_file",
+    "edit_file",
+    "apply_patch",
+    "write_file",
+    "delete_file",
+    "move_file",
+    "glob_files",
+    "grep_search",
     "fs_read",
     "fs_list",
     "fs_search",
@@ -69,11 +78,16 @@ OFFICE_TOOLS = (
 # Тулз слоя COO: предложение улучшения по находкам анализа (D13).
 COO_TOOLS = ("imp_create",)
 
-# Тулзы, которые человек подтверждает всегда (D3).
-MANDATORY_APPROVAL_TOOLS = ("shell_exec", "git_push", "git_open_pr")
-
-# Обязательные аргументы по таблице аргументов design.md (D3).
+# Обязательные аргументы по таблице аргументов v2 (D7).
 REQUIRED_ARGUMENTS = {
+    "read_file": ("path",),
+    "edit_file": ("path", "old_string", "new_string"),
+    "apply_patch": ("diff",),
+    "write_file": ("path", "content"),
+    "delete_file": ("path",),
+    "move_file": ("src", "dst"),
+    "glob_files": ("pattern",),
+    "grep_search": ("pattern",),
     "fs_read": ("path",),
     "fs_list": (),
     "fs_search": ("pattern",),
@@ -88,7 +102,7 @@ REQUIRED_ARGUMENTS = {
     "subagent_spawn": ("task",),
     "task_create": ("title",),
     "task_comment": ("content",),
-    "handoff": ("to_role",),
+    "handoff": (),
     "ask_human": ("question",),
     "request_acceptance": ("summary",),
     "artifact_create": ("kind", "title"),
@@ -153,7 +167,7 @@ class _PolicySession:
 
 
 def _spec(name: str) -> ToolSpec:
-    for spec in BUILTIN_SPECS:
+    for spec in all_tool_specs():
         if spec.name == name:
             return spec
     raise AssertionError(f"Тулз {name} отсутствует в каталоге")
@@ -166,43 +180,70 @@ def _session(tool_name: str, mode: str) -> AsyncSession:
 
 
 def test_catalog_contains_all_builtin_tools() -> None:
-    """Каталог описывает все встроенные тулзы design.md."""
+    """Каталог описывает все встроенные тулзы v2 (D7)."""
 
-    assert sorted(spec.name for spec in BUILTIN_SPECS) == sorted(EXPECTED_TOOLS)
+    assert sorted(spec.name for spec in all_tool_specs()) == sorted(EXPECTED_TOOLS)
 
 
 def test_catalog_tool_names_are_unique() -> None:
     """Имена тулзов уникальны: реестр хода ищет привязку по имени."""
 
-    names = [spec.name for spec in BUILTIN_SPECS]
+    names = [spec.name for spec in all_tool_specs()]
     assert len(names) == len(set(names))
 
 
 def test_executor_reads_the_same_catalog() -> None:
     """Исполнитель и каталог видят один набор тулзов."""
 
-    assert tuple(catalog_specs()) == BUILTIN_SPECS
+    assert tuple(catalog_specs()) == all_tool_specs()
 
 
 def test_default_modes_match_design() -> None:
-    """Режимы по умолчанию: файловые и git — allowed, опасные — approval_required."""
+    """Режимы по умолчанию v2: кодирование и `shell_exec` — allowed; push/PR — approval_required."""
 
-    for name in ("fs_read", "fs_list", "fs_search", "fs_write"):
-        assert _spec(name).default_mode == "allowed"
+    for name in (
+        "read_file",
+        "edit_file",
+        "apply_patch",
+        "write_file",
+        "delete_file",
+        "move_file",
+        "glob_files",
+        "grep_search",
+        "fs_read",
+        "fs_list",
+        "fs_search",
+        "fs_write",
+        "shell_exec",
+    ):
+        assert _spec(name).default_mode == TOOL_MODE_ALLOWED, name
     for name in ("git_status", "git_diff", "git_log", "git_commit"):
-        assert _spec(name).default_mode == "allowed"
+        assert _spec(name).default_mode == TOOL_MODE_ALLOWED, name
+    for name in ("git_push", "git_open_pr"):
+        assert _spec(name).default_mode == TOOL_MODE_APPROVAL_REQUIRED, name
+    assert _spec("subagent_spawn").default_mode == TOOL_MODE_ALLOWED
+
+
+def test_configurable_trust_policies_and_read_only_flags() -> None:
+    """`shell_exec`, `git_push`, `git_open_pr` настраиваются политикой; read-only отмечены (D7)."""
+
     for name in ("shell_exec", "git_push", "git_open_pr"):
-        assert _spec(name).default_mode == "approval_required"
-    assert _spec("subagent_spawn").default_mode == "allowed"
-
-
-def test_mandatory_approval_tools_are_marked() -> None:
-    """Обязательный approval есть у команд, публикации ветки и PR (D3)."""
-
-    for name in MANDATORY_APPROVAL_TOOLS:
-        assert _spec(name).approval_mandatory is True
-    for name in ("fs_read", "fs_write", "git_commit", "subagent_spawn"):
-        assert _spec(name).approval_mandatory is False
+        assert _spec(name).approval_mandatory is False, name
+    for name in (
+        "read_file",
+        "glob_files",
+        "grep_search",
+        "fs_read",
+        "fs_list",
+        "fs_search",
+        "git_status",
+        "git_diff",
+        "git_log",
+        "artifact_list",
+    ):
+        assert _spec(name).read_only is True, name
+    for name in ("edit_file", "apply_patch", "write_file", "shell_exec", "git_commit"):
+        assert _spec(name).read_only is False, name
 
 
 def test_tools_requiring_sandbox_are_marked() -> None:
@@ -216,7 +257,7 @@ def test_tools_requiring_sandbox_are_marked() -> None:
 def test_all_schemas_forbid_additional_properties() -> None:
     """Лишний аргумент не проходит схему: additionalProperties выключен (D3)."""
 
-    for spec in BUILTIN_SPECS:
+    for spec in all_tool_specs():
         assert spec.parameters.get("type") == "object", spec.name
         assert spec.parameters.get("additionalProperties") is False, spec.name
 
@@ -241,7 +282,7 @@ def test_optional_arguments_have_design_defaults() -> None:
 def test_argument_properties_are_typed() -> None:
     """Каждый аргумент объявлен с типом: схема пригодна для проверки аргументов."""
 
-    for spec in BUILTIN_SPECS:
+    for spec in all_tool_specs():
         for argument, schema in spec.parameters.get("properties", {}).items():
             assert isinstance(schema, dict), f"{spec.name}.{argument}"
             assert "type" in schema, f"{spec.name}.{argument}"
@@ -250,14 +291,14 @@ def test_argument_properties_are_typed() -> None:
 def test_subagent_spec_is_reused_from_builtin() -> None:
     """Спека саб-агента переиспользуется из модуля реализации (D9)."""
 
-    assert SUBAGENT_SPEC in BUILTIN_SPECS
+    assert SUBAGENT_SPEC in all_tool_specs()
     assert _spec("subagent_spawn").kind == TOOL_KIND_SUBAGENT
 
 
 def test_office_tools_are_in_catalog() -> None:
     """Каталог содержит восемь тулзов офиса (D7)."""
 
-    names = {spec.name for spec in BUILTIN_SPECS}
+    names = {spec.name for spec in all_tool_specs()}
     for name in OFFICE_TOOLS:
         assert name in names, name
     assert len(OFFICE_TOOLS) == 8
@@ -335,7 +376,7 @@ def test_planning_tool_takes_plan_and_summary() -> None:
 def test_coo_tool_is_in_catalog() -> None:
     """Каталог содержит тулз создания предложения улучшения (D13)."""
 
-    names = {spec.name for spec in BUILTIN_SPECS}
+    names = {spec.name for spec in all_tool_specs()}
     for name in COO_TOOLS:
         assert name in names, name
 

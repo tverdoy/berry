@@ -7,6 +7,7 @@ import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
+from typing import Any
 
 from app.agent.adapters import AdapterConfig, BaseAdapter, ModelEvent, ModelRequest
 from app.agent.assignments import ResolvedModel, replace_chain
@@ -18,7 +19,7 @@ from app.agent.models import (
     ModelProvider,
     ProviderModel,
 )
-from app.agent.providers import create_model, create_provider, provider_aad
+from app.agent.providers import create_model, create_provider, provider_v2_aad
 from app.agent.sessions import create_session
 from app.agent.turns import send_message
 from app.core.crypto import encrypt_secret
@@ -88,7 +89,13 @@ class RecordingFactory:
     calls: list[dict[str, object]] = field(default_factory=list)
 
     def __call__(
-        self, provider_type: str, *, base_url: str, api_key: str, timeout_seconds: float
+        self,
+        provider_type: str,
+        *,
+        base_url: str,
+        api_key: str,
+        timeout_seconds: float,
+        **_extra: Any,
     ) -> BaseAdapter:
         self.calls.append(
             {
@@ -121,13 +128,16 @@ def resolved_model(
     """Модель с провайдером без БД: для unit-тестов вызова модели и стоимости."""
 
     provider_id = uuid.uuid4()
+    workspace_id = uuid.uuid4()
     provider = ModelProvider(
         id=provider_id,
-        workspace_id=uuid.uuid4(),
+        workspace_id=workspace_id,
         name="Test",
         type=provider_type,
         base_url=base_url,
-        encrypted_key=encrypt_secret(TEST_API_KEY, aad=provider_aad(provider_id)),
+        encrypted_key=encrypt_secret(
+            TEST_API_KEY, aad=provider_v2_aad(workspace_id=workspace_id, provider_id=provider_id)
+        ),
         key_mask="…-key",
         enabled=True,
     )

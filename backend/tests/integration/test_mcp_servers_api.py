@@ -292,10 +292,10 @@ async def test_check_reports_tools(
     assert body["error_code"] is None
 
 
-async def test_member_can_check_connection(
+async def test_member_cannot_check_connection(
     team: Team, project_id: uuid.UUID, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Проверка подключения доступна всем ролям с правом mcp.read."""
+    """Проверка подключения MCP требует права mcp.manage (owner/admin), member получает 403."""
 
     def factory(*, project_id: uuid.UUID) -> McpToolService:
         return McpToolService(
@@ -311,8 +311,7 @@ async def test_member_can_check_connection(
         headers=csrf_headers(member.csrf),
     )
 
-    assert response.status_code == 200, response.text
-    assert response.json()["ok"] is True
+    assert response.status_code == 403, response.text
 
 
 async def test_check_reports_error_for_unavailable_server(
@@ -391,10 +390,26 @@ async def test_too_many_arguments_are_rejected(team: Team, project_id: uuid.UUID
 
 
 async def test_check_for_stdio_server_without_turn_reports_code(
-    team: Team, project_id: uuid.UUID
+    team: Team, project_id: uuid.UUID, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Проверка stdio-сервера без контекста хода отвечает отдельным кодом."""
+    """Проверка stdio-сервера без контекста хода поднимает одноразовый контейнер (v2, D6)."""
 
+    from app.tools.sandbox.driver import CommandResult, DockerSandboxDriver
+
+    class OfflineRunner:
+        async def run(self, *_args: object, **_kwargs: object) -> CommandResult:
+            return CommandResult(returncode=1, stdout=b"", stderr=b"cannot connect to docker")
+
+        async def spawn(self, *_args: object, **_kwargs: object) -> object:
+            raise AssertionError("spawn не вызывается при недоступном демоне")
+
+    monkeypatch.setattr(
+        "app.api.routes.mcp_servers.build_mcp_service",
+        lambda *, project_id: McpToolService(
+            project_id=project_id,
+            docker_driver=DockerSandboxDriver(runner=OfflineRunner()),  # type: ignore[arg-type]
+        ),
+    )
     created = await _create_server(team, project_id, transport="stdio", command="server", url=None)
     assert created.status_code == 201, created.text
 
@@ -406,5 +421,5 @@ async def test_check_for_stdio_server_without_turn_reports_code(
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["ok"] is False
-    assert body["error_code"] == "mcp_stdio_requires_turn"
+    assert body["error_code"] == "mcp_unavailable"
     assert body["tools"] == []

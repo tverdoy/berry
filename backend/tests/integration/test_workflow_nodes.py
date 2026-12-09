@@ -41,7 +41,7 @@ from app.workflow.contracts import (
     RUN_FAILED,
     RUN_WAITING_HUMAN,
 )
-from app.workflow.models import WorkflowRun
+from app.workflow.models import ExecutionRun
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -149,7 +149,7 @@ async def _run_with_plan(
     workspace_id: uuid.UUID,
     project_id: uuid.UUID,
     definition: dict[str, Any],
-) -> WorkflowRun:
+) -> ExecutionRun:
     """Прогон с планом: первая попытка создаётся продвижением."""
 
     task = await create_task(db_session, workspace_id=workspace_id, project_id=project_id)
@@ -163,10 +163,10 @@ async def _run_with_plan(
     return run
 
 
-async def _run_of(db_session: AsyncSession, *, run: WorkflowRun) -> WorkflowRun:
+async def _run_of(db_session: AsyncSession, *, run: ExecutionRun) -> ExecutionRun:
     """Прогон заново: движок менял его состояние в своих транзакциях."""
 
-    stored = await db_session.get(WorkflowRun, run.id, populate_existing=True)
+    stored = await db_session.get(ExecutionRun, run.id, populate_existing=True)
     assert stored is not None
     return stored
 
@@ -202,9 +202,10 @@ async def test_gate_passes_with_artifact(
     assert gate.node_type == "gate"
     assert gate.status == ATTEMPT_SUCCEEDED
     assert gate.outcome == OUTCOME_SUCCESS
-    # Узлы без модели не держат lease: попытка завершена сразу.
+    # Узлы без модели не держат lease и не создают сессию/ход.
     assert gate.lease_owner is None
-    assert gate.step_id is None
+    assert gate.session_id is None
+    assert gate.turn_id is None
 
 
 async def test_gate_fails_without_artifact(
@@ -399,9 +400,10 @@ async def test_human_approval_creates_acceptance_and_waits(
         assert approval.kind == APPROVAL_KIND_TASK_ACCEPTANCE
         assert approval.status == "pending"
         assert approval.task_id == task.id
-        assert approval.step_id is not None
-        assert approval.session_id is not None
-        assert approval.turn_id is not None
+        assert approval.step_id is None
+        assert approval.session_id is None
+        assert approval.turn_id is None
+        assert approval.node_execution_id is not None
         # Описание результата: вход попытки и артефакты задачи (D6).
         assert approval.summary is not None
         assert "Собрать спецификацию" in approval.summary
@@ -546,7 +548,7 @@ async def test_human_approval_denied_returns_work_to_node(
     # Прогон следует ребру human_reject: работа возвращается ноде аналитика.
     again = next(item for item in created if item.node_key == "analyst" and item.attempt == 2)
     assert again.status == ATTEMPT_QUEUED
-    assert again.step_id is not None
+    assert again.turn_id is not None
     task_row = await db_session.get(Task, task.id, populate_existing=True)
     assert task_row is not None
     assert task_row.status == TASK_IN_PROGRESS

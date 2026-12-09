@@ -46,6 +46,13 @@ SESSION_KIND_ROLE = "role"
 SESSION_KINDS = (SESSION_KIND_MAIN, SESSION_KIND_SUBAGENT, SESSION_KIND_ROLE)
 # Ограничение вида сессии собирается из списка видов: набор один.
 SESSION_KIND_CHECK = "kind IN (" + ", ".join(f"'{value}'" for value in SESSION_KINDS) + ")"
+# Режим работы основной сессии проекта: координатор или парная разработка (v2, D1).
+ASSISTANT_MODE_COORDINATOR = "coordinator"
+ASSISTANT_MODE_PAIR = "pair"
+ASSISTANT_MODES = (ASSISTANT_MODE_COORDINATOR, ASSISTANT_MODE_PAIR)
+ASSISTANT_MODE_CHECK = (
+    "assistant_mode IN (" + ", ".join(f"'{value}'" for value in ASSISTANT_MODES) + ")"
+)
 MESSAGE_ROLE_USER = "user"
 MESSAGE_ROLE_ASSISTANT = "assistant"
 MESSAGE_ROLE_SUMMARY = "summary"
@@ -53,11 +60,14 @@ MESSAGE_ROLE_SUMMARY = "summary"
 MESSAGE_ROLE_TOOL = "tool"
 TURN_QUEUED = "queued"
 TURN_RUNNING = "running"
+TURN_WAITING_HUMAN = "waiting_human"
 TURN_SUCCEEDED = "succeeded"
 TURN_FAILED = "failed"
 TURN_CANCELLED = "cancelled"
 STREAM_TURN_STARTED = "turn_started"
 STREAM_DELTA = "delta"
+STREAM_THINKING_DELTA = "thinking_delta"
+STREAM_TURN_WAITING_HUMAN = "turn_waiting_human"
 STREAM_TURN_COMPLETED = "turn_completed"
 STREAM_TURN_FAILED = "turn_failed"
 STREAM_TURN_CANCELLED = "turn_cancelled"
@@ -72,6 +82,8 @@ STREAM_SUBAGENT_COMPLETED = "subagent_completed"
 STREAM_QUESTION_ASKED = "question_asked"
 STREAM_QUESTION_ANSWERED = "question_answered"
 STREAM_SURFACE_OPEN = "surface_open"
+# Потоковый вывод команд песочницы v2 (D7).
+STREAM_TOOL_OUTPUT_CHUNK = "tool_output_chunk"
 STREAM_EVENT_TYPES = (
     STREAM_TURN_STARTED,
     STREAM_DELTA,
@@ -87,6 +99,9 @@ STREAM_EVENT_TYPES = (
     STREAM_QUESTION_ASKED,
     STREAM_QUESTION_ANSWERED,
     STREAM_SURFACE_OPEN,
+    STREAM_TOOL_OUTPUT_CHUNK,
+    STREAM_THINKING_DELTA,
+    STREAM_TURN_WAITING_HUMAN,
 )
 # Ограничение типа события потока собирается из списка типов: набор один.
 STREAM_EVENT_TYPE_CHECK = (
@@ -122,6 +137,10 @@ class ModelProvider(Base):
     base_url: Mapped[str] = mapped_column(String(512), nullable=False)
     encrypted_key: Mapped[str] = mapped_column(Text, nullable=False)
     key_mask: Mapped[str] = mapped_column(String(32), nullable=False)
+    # Пользовательские HTTP-заголовки провайдера (v2, D8; без глобального x-opencode-session).
+    extra_headers: Mapped[dict[str, str]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -157,11 +176,29 @@ class ProviderModel(Base):
     supports_tools: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     supports_images: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     supports_prompt_caching: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    supports_extended_thinking: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    supports_stream_options: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    supports_temperature: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    max_tokens_param: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="max_tokens", server_default="max_tokens"
+    )
     context_window: Mapped[int] = mapped_column(Integer, nullable=False)
     max_output_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
     input_price_per_million: Mapped[Decimal | None] = mapped_column(Numeric(14, 6), nullable=True)
     output_price_per_million: Mapped[Decimal | None] = mapped_column(Numeric(14, 6), nullable=True)
     cached_price_per_million: Mapped[Decimal | None] = mapped_column(Numeric(14, 6), nullable=True)
+    cache_creation_price_per_million: Mapped[Decimal | None] = mapped_column(
+        Numeric(14, 6), nullable=True
+    )
+    reasoning_price_per_million: Mapped[Decimal | None] = mapped_column(
+        Numeric(14, 6), nullable=True
+    )
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default=CURRENCY_USD)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -267,6 +304,7 @@ class AgentSession(Base):
     __table_args__ = (
         CheckConstraint("status IN ('active', 'archived')", name="agent_sessions_status"),
         CheckConstraint(SESSION_KIND_CHECK, name="agent_sessions_kind"),
+        CheckConstraint(ASSISTANT_MODE_CHECK, name="agent_sessions_assistant_mode"),
         Index("ix_agent_sessions_workspace_id", "workspace_id"),
         Index("ix_agent_sessions_project_id", "project_id"),
     )
@@ -284,6 +322,13 @@ class AgentSession(Base):
     kind: Mapped[str] = mapped_column(
         String(16), nullable=False, default=SESSION_KIND_MAIN, server_default=SESSION_KIND_MAIN
     )
+    # Режим основной сессии ассистента: `coordinator` или `pair` (v2, D1).
+    assistant_mode: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default=ASSISTANT_MODE_COORDINATOR,
+        server_default=ASSISTANT_MODE_COORDINATOR,
+    )
     # Сессия и ход родителя: заполняются только для саб-агента (D9).
     # Ссылка на родительский ход soft: внешний ключ создал бы цикл со ссылкой
     # agent_turns.session_id -> agent_sessions.id, и Alembic перестал бы сверять
@@ -299,6 +344,8 @@ class AgentSession(Base):
         UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=True
     )
     step_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    # Soft-ссылка на узел DAG `node_executions` (без циклического FK).
+    node_execution_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
     )
@@ -320,16 +367,23 @@ class AgentTurn(Base):
     __tablename__ = "agent_turns"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')",
+            "status IN ('queued', 'running', 'waiting_human', 'succeeded', 'failed', 'cancelled')",
             name="agent_turns_status",
         ),
         Index(
             "uq_agent_turns_active",
             "session_id",
             unique=True,
-            postgresql_where=text("status IN ('queued', 'running')"),
+            postgresql_where=text("status IN ('queued', 'running', 'waiting_human')"),
         ),
         Index("ix_agent_turns_session_id", "session_id"),
+        Index(
+            "ix_agent_turns_lease",
+            "status",
+            "lease_expires_at",
+            postgresql_where=text("status = 'running'"),
+        ),
+        Index("ix_agent_turns_job_id", "job_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -344,8 +398,19 @@ class AgentTurn(Base):
     # моделью, что запрошена. Пусто, если провайдер не сообщил модель.
     served_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
     job_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("jobs.id"), nullable=True
+        UUID(as_uuid=True), ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True
     )
+    lease_owner: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    current_iteration: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    active_elapsed_ms: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    wip_ref: Mapped[str | None] = mapped_column(String(256), nullable=True)
     attempts: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -389,6 +454,7 @@ class AgentMessage(Base):
     )
     role: Mapped[str] = mapped_column(String(16), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    blocks: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
     seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
     client_message_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     covers_through_seq: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
@@ -463,6 +529,12 @@ class AgentUsage(Base):
     input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     cached_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cache_creation_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    reasoning_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     cost: Mapped[Decimal | None] = mapped_column(Numeric(14, 6), nullable=True)
     currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
     purpose: Mapped[str] = mapped_column(String(16), nullable=False, default=USAGE_PURPOSE_TURN)

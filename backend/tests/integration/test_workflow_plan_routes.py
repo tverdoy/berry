@@ -31,6 +31,7 @@ VERSION_FIELDS = {
     "decided_at",
     "approval_id",
     "created_by_step_id",
+    "created_by_execution_id",
     "created_by_user_id",
 }
 

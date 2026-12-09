@@ -11,10 +11,10 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,7 +33,8 @@ TOOL_KIND_MCP = "mcp"
 TOOL_KIND_SUBAGENT = "subagent"
 TOOL_KINDS = (TOOL_KIND_BUILTIN, TOOL_KIND_MCP, TOOL_KIND_SUBAGENT)
 
-# Статусы вызова тулза в таблице состояния (D2).
+# Статусы вызова тулза в таблице состояния (D2, D8).
+TOOL_CALL_QUEUED = "queued"
 TOOL_CALL_PENDING_APPROVAL = "pending_approval"
 TOOL_CALL_RUNNING = "running"
 TOOL_CALL_SUCCEEDED = "succeeded"
@@ -41,6 +42,7 @@ TOOL_CALL_FAILED = "failed"
 TOOL_CALL_DENIED = "denied"
 TOOL_CALL_CANCELLED = "cancelled"
 TOOL_CALL_STATUSES = (
+    TOOL_CALL_QUEUED,
     TOOL_CALL_PENDING_APPROVAL,
     TOOL_CALL_RUNNING,
     TOOL_CALL_SUCCEEDED,
@@ -81,6 +83,24 @@ SANDBOX_STATUSES = (
 MCP_TRANSPORT_HTTP = "http"
 MCP_TRANSPORT_STDIO = "stdio"
 MCP_TRANSPORTS = (MCP_TRANSPORT_HTTP, MCP_TRANSPORT_STDIO)
+
+# Сетевая политика stdio MCP-сервера (v2, D6).
+MCP_NETWORK_NONE = "none"
+MCP_NETWORK_EGRESS_PROXY = "egress_proxy"
+MCP_NETWORK_MODES = (MCP_NETWORK_NONE, MCP_NETWORK_EGRESS_PROXY)
+
+# Провайдеры git (v2, D5).
+GIT_PROVIDER_GITHUB = "github"
+GIT_PROVIDER_GITLAB = "gitlab"
+GIT_PROVIDER_GITEA = "gitea"
+GIT_PROVIDERS = (GIT_PROVIDER_GITHUB, GIT_PROVIDER_GITLAB, GIT_PROVIDER_GITEA)
+
+# Статусы сборки среды выполнения проекта (v2, D4).
+ENV_BUILD_IDLE = "idle"
+ENV_BUILD_BUILDING = "building"
+ENV_BUILD_READY = "ready"
+ENV_BUILD_FAILED = "failed"
+ENV_BUILD_STATUSES = (ENV_BUILD_IDLE, ENV_BUILD_BUILDING, ENV_BUILD_READY, ENV_BUILD_FAILED)
 
 
 class ToolsError(AppError):
@@ -133,11 +153,12 @@ class QuestionExpired(TurnFatalToolError):  # noqa: N818 - имя зафикси
 
 @dataclass(frozen=True, slots=True)
 class ToolSpec:
-    """Описание тулза для модели и для политики проекта.
+    """Описание тулза для модели и для политики проекта (v2, D7).
 
     `parameters` — JSON Schema параметров: она уходит провайдеру как есть.
-    `approval_mandatory` помечает тулзы, которые человек подтверждает всегда:
-    режим `allowed` для них отклоняется (D3).
+    `approval_mandatory` помечает системно-защищённые операции, для которых режим
+    `allowed` отклоняется. `read_only` разрешает параллельное исполнение смежных
+    безопасных вызовов в рамках итерации хода.
     """
 
     name: str
@@ -147,19 +168,24 @@ class ToolSpec:
     default_mode: str = TOOL_MODE_ALLOWED
     approval_mandatory: bool = False
     requires_sandbox: bool = False
+    read_only: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class ToolResult:
-    """Результат вызова тулза: текст для модели и признак ошибки.
+    """Результат вызова тулза: текст для модели, признак ошибки и метаданные усечения.
 
     Ошибка тулза — не отказ хода: результат с `is_error` возвращается модели, и ход
-    продолжается (D3).
+    продолжается (D3, D7).
     """
 
     content: str
     is_error: bool = False
     error_code: str | None = None
+    truncated: bool = False
+    full_length: int | None = None
+    preserve_tail: bool = False
+    output_ref: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,15 +266,15 @@ class SandboxRunInfo:
     image: str | None = None
     # uid процесса кода агента в контейнере: по нему проверяется изоляция stdio-сервера MCP (D8).
     sandbox_uid: int | None = None
+    workspace_volume: str | None = None
+    network_mode: str = "none"
+    mount_mode: str = "volume"
+    docker_mode: str = "unknown"
 
 
 @dataclass(frozen=True, slots=True)
 class SandboxSpec:
-    """Параметры контейнера песочницы: образ, лимиты и точки монтирования.
-
-    `workspace_path` — рабочая копия на хосте (rw), `mirror_path` — зеркало
-    репозитория, доступное только на чтение (D5, D6).
-    """
+    """Параметры контейнера песочницы: образ, лимиты, изоляция и точки монтирования (v2, D4)."""
 
     image: str
     workspace_path: str
@@ -263,6 +289,18 @@ class SandboxSpec:
     run_id: uuid.UUID | None = None
     # uid владельца tmpfs `/run/berry`: каталог секретов stdio-серверов MCP (D8).
     mcp_uid: int | None = None
+    # Усиленные параметры изоляции v2 (D4).
+    read_only_rootfs: bool = True
+    ipc_mode: str = "private"
+    nofile_limit: int = 1024
+    tmpfs_size_mb: int = 256
+    disk_quota_mb: int = 4096
+    mount_mode: str = "volume"
+    workspace_volume: str | None = None
+    agent_volume: str | None = None
+    extra_mounts: tuple[str, ...] = ()
+    extra_env: tuple[tuple[str, str], ...] = ()
+    resource_kind: str = "sandbox"
 
 
 @dataclass(frozen=True, slots=True)
@@ -374,7 +412,13 @@ class GitService(Protocol):
 
     async def log(self, ctx: ToolRunContext, *, limit: int = 20) -> ToolResult: ...
 
-    async def commit(self, ctx: ToolRunContext, *, message: str) -> ToolResult: ...
+    async def commit(
+        self,
+        ctx: ToolRunContext,
+        *,
+        message: str,
+        paths: Sequence[str] | None = None,
+    ) -> ToolResult: ...
 
     async def push(self, ctx: ToolRunContext, *, branch: str | None = None) -> ToolResult: ...
 
@@ -424,6 +468,10 @@ class ToolServices:
     subagent: SubagentService | None = None
 
 
+# Колбэк потоковой доставки отредактированных чанков вывода команды: (stream_name, text).
+ToolOutputChunkCallback = Callable[[str, str], Awaitable[None]]
+
+
 @dataclass(frozen=True, slots=True)
 class ToolRunContext:
     """Контекст вызова тулза: проект, сессия, ход, вызов и сервисы.
@@ -439,6 +487,47 @@ class ToolRunContext:
     services: ToolServices = field(default_factory=ToolServices)
     # Дедлайн хода: срок ожидания approval не выходит за него (D4).
     deadline: datetime | None = None
+    # Потоковый колбэк для `STREAM_TOOL_OUTPUT_CHUNK` (v2, D7).
+    emit_output_chunk: ToolOutputChunkCallback | None = None
+
+
+class TurnSuspendRequested(Exception):  # noqa: N818 - доменный сигнал приостановки хода
+    """Сигнал двухфазной приостановки хода (`tool_call`/`question`/`task_acceptance`)."""
+
+    def __init__(
+        self,
+        *,
+        call_id: uuid.UUID,
+        provider_call_id: str,
+        tool_name: str,
+        arguments: dict[str, Any],
+        kind: str,
+        mcp_server_id: uuid.UUID | None = None,
+        wait_kind: str = "tool_call",
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(f"Требуется ожидание человека для вызова {tool_name}")
+        self.call_id = call_id
+        self.provider_call_id = provider_call_id
+        self.tool_name = tool_name
+        self.arguments = arguments
+        self.kind = kind
+        self.mcp_server_id = mcp_server_id
+        self.wait_kind = wait_kind
+        self.extra = extra or {}
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedToolCall:
+    """Предзаписанный вызов тулза батча в статусе `queued` для durable suspend/resume."""
+
+    call_id: uuid.UUID
+    provider_call_id: str
+    name: str
+    arguments: dict[str, Any]
+    iteration: int
+    position: int
+    arguments_error: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -455,6 +544,7 @@ class ToolCallRequest:
     iteration: int
     position: int
     call_id: str
+    arguments_error: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -472,6 +562,7 @@ class ToolOutcome:
     sandbox_run_id: uuid.UUID | None = None
     subagent_session_id: uuid.UUID | None = None
     mcp_server_id: uuid.UUID | None = None
+    provider_call_id: str | None = None
 
 
 class ToolExecutor(Protocol):
@@ -501,7 +592,259 @@ class TurnToolScope:
     turn_id: uuid.UUID
     registry: ToolRegistry
     deadline: datetime | None = None
+    is_subagent: bool = False
 
 
 # Фабрика исполнителя хода: собирается на каждый ход из сервисов и реестра.
 ToolExecutorFactory = Callable[[TurnToolScope], ToolExecutor]
+
+
+@runtime_checkable
+class ToolRoleScope(Protocol):
+    """Ограничение реестра тулзов ролью или профилем без импорта доменных слоёв (v2, D7)."""
+
+    @property
+    def role_key(self) -> str: ...
+
+    @property
+    def tool_names(self) -> frozenset[str]: ...
+
+    @property
+    def allow_mcp(self) -> bool: ...
+
+
+@dataclass(frozen=True, slots=True)
+class TurnBootstrapContext:
+    """Контекст сборки тулзов хода для провайдеров `ToolProvider` (v2, D7)."""
+
+    workspace_id: uuid.UUID
+    project_id: uuid.UUID
+    session_id: uuid.UUID
+    turn_id: uuid.UUID
+    role_key: str | None = None
+    task_id: uuid.UUID | None = None
+    step_id: uuid.UUID | None = None
+    node_execution_id: uuid.UUID | None = None
+    in_workflow_run: bool = False
+    allowed_outcomes: tuple[str, ...] = ()
+    output_schema: dict[str, Any] | None = None
+
+
+class ToolRegistryBuilder:
+    """Сборщик спецификаций, реализаций и исключений для одного хода (v2, D7)."""
+
+    __slots__ = ("_excluded", "_specs", "_tools")
+
+    def __init__(self) -> None:
+        self._specs: dict[str, ToolSpec] = {}
+        self._tools: dict[str, BuiltinTool] = {}
+        self._excluded: set[str] = set()
+
+    def register(self, tool: BuiltinTool) -> None:
+        """Регистрирует реализацию тулза вместе с его спецификацией."""
+
+        self._specs[tool.spec.name] = tool.spec
+        self._tools[tool.name] = tool
+
+    def register_spec(self, spec: ToolSpec) -> None:
+        """Регистрирует спецификацию тулза (если реализация подключается отдельно)."""
+
+        self._specs[spec.name] = spec
+
+    def exclude(self, tool_name: str) -> None:
+        """Исключает тулз из итогового реестра хода."""
+
+        self._excluded.add(tool_name)
+
+    def specs(self) -> tuple[ToolSpec, ...]:
+        """Собранные спецификации в порядке регистрации."""
+
+        return tuple(self._specs.values())
+
+    def tools(self) -> dict[str, BuiltinTool]:
+        """Собранные реализации тулзов по именам."""
+
+        return dict(self._tools)
+
+    def excluded(self) -> tuple[str, ...]:
+        """Имена тулзов, исключённых из реестра хода."""
+
+        return tuple(sorted(self._excluded))
+
+
+@runtime_checkable
+class ToolProvider(Protocol):
+    """Провайдер тулзов доменного слоя для инверсии зависимостей (v2, D7)."""
+
+    name: str
+
+    def specs(self) -> Sequence[ToolSpec]:
+        """Полный набор спецификаций тулзов, предоставляемых слоем."""
+
+    def register_tools(self, builder: ToolRegistryBuilder, ctx: TurnBootstrapContext) -> None:
+        """Подключает реализации (и при необходимости исключения) тулзов к ходу."""
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalDecisionInfo:
+    """Результат ожидания подтверждения человека без прямой зависимости от ORM офиса."""
+
+    id: uuid.UUID
+    status: str
+    comment: str | None = None
+    expires_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class QuestionDecisionInfo:
+    """Результат ожидания ответа на вопрос человеку без прямой зависимости от ORM офиса."""
+
+    id: uuid.UUID
+    status: str
+    answer: str | None = None
+    answered_by: uuid.UUID | None = None
+    expires_at: datetime | None = None
+
+
+@runtime_checkable
+class ApprovalBackend(Protocol):
+    """Контракт durable suspend/resume ожиданий (`tool_call`, `question`, `task_acceptance`)."""
+
+    async def create_approval(
+        self,
+        session: AsyncSession,
+        *,
+        workspace_id: uuid.UUID,
+        session_id: uuid.UUID,
+        turn_id: uuid.UUID,
+        tool_call_id: uuid.UUID,
+        tool_name: str,
+        arguments: dict[str, Any],
+        deadline: datetime | None,
+    ) -> uuid.UUID: ...
+
+    async def create_acceptance_approval(
+        self,
+        session: AsyncSession,
+        *,
+        workspace_id: uuid.UUID,
+        session_id: uuid.UUID,
+        turn_id: uuid.UUID,
+        summary: str,
+        deadline: datetime | None,
+    ) -> uuid.UUID: ...
+
+    async def create_question(
+        self,
+        session: AsyncSession,
+        *,
+        workspace_id: uuid.UUID,
+        session_id: uuid.UUID,
+        turn_id: uuid.UUID,
+        question: str,
+        context: str | None,
+        deadline: datetime | None,
+    ) -> uuid.UUID: ...
+
+    async def get_approval(
+        self,
+        session: AsyncSession,
+        *,
+        approval_id: uuid.UUID,
+    ) -> ApprovalDecisionInfo | None: ...
+
+    async def expire_approval(
+        self,
+        session: AsyncSession,
+        *,
+        workspace_id: uuid.UUID,
+        approval_id: uuid.UUID,
+    ) -> ApprovalDecisionInfo | None: ...
+
+    async def get_question(
+        self,
+        session: AsyncSession,
+        *,
+        turn_id: uuid.UUID,
+    ) -> QuestionDecisionInfo | None: ...
+
+    async def expire_question(
+        self,
+        session: AsyncSession,
+        *,
+        workspace_id: uuid.UUID,
+        question_id: uuid.UUID,
+    ) -> QuestionDecisionInfo | None: ...
+
+    async def finalize_acceptance_decision(
+        self,
+        session: AsyncSession,
+        *,
+        workspace_id: uuid.UUID,
+        approval_id: uuid.UUID,
+    ) -> dict[str, Any]: ...
+
+    async def on_turn_waiting_human(
+        self,
+        session: AsyncSession,
+        *,
+        turn_id: uuid.UUID,
+        wait_kind: str,
+    ) -> None: ...
+
+    async def on_turn_resumed(
+        self,
+        session: AsyncSession,
+        *,
+        turn_id: uuid.UUID,
+    ) -> None: ...
+
+    async def cancel_pending_approvals(
+        self,
+        session: AsyncSession,
+        *,
+        workspace_id: uuid.UUID,
+        turn_id: uuid.UUID,
+    ) -> int: ...
+
+
+@runtime_checkable
+class TaskGitHook(Protocol):
+    """Хуки интеграции git/песочницы с задачами и артефактами без импорта `app.office`."""
+
+    async def resolve_task_branch(
+        self, session: AsyncSession, *, session_id: uuid.UUID
+    ) -> str | None: ...
+
+    async def update_task_head_commit(
+        self,
+        session: AsyncSession,
+        *,
+        session_id: uuid.UUID,
+        branch: str,
+        commit_sha: str,
+    ) -> None: ...
+
+    async def on_pull_request_recorded(self, session: AsyncSession, *, row: Any) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedTurnContext:
+    """Разрешённый доменный контекст хода: роль, промпт, граф и ограничения (v2, D7)."""
+
+    role: ToolRoleScope | None = None
+    system_prompt: str | None = None
+    in_workflow_run: bool = False
+    excluded_tools: tuple[str, ...] = ()
+    node_execution_id: uuid.UUID | None = None
+    allowed_outcomes: tuple[str, ...] = ()
+    output_schema: dict[str, Any] | None = None
+
+
+@runtime_checkable
+class TurnContextResolver(Protocol):
+    """Резолвер контекста сессии хода без импорта `office`/`workflow` из `app.tools`."""
+
+    async def resolve(
+        self, session: AsyncSession, *, agent_session: Any
+    ) -> ResolvedTurnContext: ...

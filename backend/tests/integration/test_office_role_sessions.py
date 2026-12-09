@@ -230,7 +230,7 @@ async def test_role_prompt_reaches_model_request(
     assert result == TURN_SUCCEEDED
     assert adapter.requests
     system_text = _system_text(adapter.requests[0])
-    assert "Ты — аналитик" in system_text
+    assert "Ты — Планировщик" in system_text
     assert TASK_TITLE in system_text
 
 
@@ -264,4 +264,4 @@ async def test_worker_handler_passes_role_system_prompt(
 
     await run_turn_handler(db_session, job)
 
-    assert "Ты — аналитик" in str(captured.get("system_prompt"))
+    assert "Ты — Планировщик" in str(captured.get("system_prompt"))

@@ -51,9 +51,14 @@ from app.agent.providers import (
     update_model,
     update_provider,
 )
-from app.api.deps import get_actor, require_csrf
+from app.api.deps import (
+    get_actor,
+    get_actor_short_lived,
+    require_csrf,
+    require_csrf_short_lived,
+)
 from app.api.transactions import TransactionalRoute
-from app.core.db import get_db_session
+from app.core.db import get_db_session, session_scope
 from app.core.errors import ConflictError
 from app.events.publisher import publish
 from app.identity.policy import Action, ActorContext, authorize
@@ -81,6 +86,7 @@ class ProviderRequest(BaseModel):
     base_url: str = Field(min_length=1, max_length=512)
     api_key: str = Field(min_length=1, max_length=512)
     enabled: bool = True
+    extra_headers: dict[str, str] = Field(default_factory=dict)
 
 
 class ProviderUpdateRequest(BaseModel):
@@ -89,6 +95,7 @@ class ProviderUpdateRequest(BaseModel):
     base_url: str | None = Field(default=None, min_length=1, max_length=512)
     api_key: str | None = Field(default=None, min_length=1, max_length=512)
     enabled: bool | None = None
+    extra_headers: dict[str, str] | None = None
 
 
 class ProviderResponse(BaseModel):
@@ -98,6 +105,7 @@ class ProviderResponse(BaseModel):
     type: str
     base_url: str
     key_mask: str
+    extra_headers: dict[str, str]
     enabled: bool
     created_at: datetime
     updated_at: datetime
@@ -112,9 +120,15 @@ class ModelRequest(BaseModel):
     supports_tools: bool = False
     supports_images: bool = False
     supports_prompt_caching: bool = False
+    supports_extended_thinking: bool = False
+    supports_stream_options: bool = True
+    supports_temperature: bool = True
+    max_tokens_param: str = "max_tokens"
     input_price_per_million: Decimal | None = None
     output_price_per_million: Decimal | None = None
     cached_price_per_million: Decimal | None = None
+    cache_creation_price_per_million: Decimal | None = None
+    reasoning_price_per_million: Decimal | None = None
     currency: str = "USD"
     enabled: bool = True
 
@@ -127,9 +141,15 @@ class ModelUpdateRequest(BaseModel):
     supports_tools: bool | None = None
     supports_images: bool | None = None
     supports_prompt_caching: bool | None = None
+    supports_extended_thinking: bool | None = None
+    supports_stream_options: bool | None = None
+    supports_temperature: bool | None = None
+    max_tokens_param: str | None = None
     input_price_per_million: Decimal | None = None
     output_price_per_million: Decimal | None = None
     cached_price_per_million: Decimal | None = None
+    cache_creation_price_per_million: Decimal | None = None
+    reasoning_price_per_million: Decimal | None = None
     enabled: bool | None = None
 
 
@@ -142,11 +162,17 @@ class ModelResponse(BaseModel):
     supports_tools: bool
     supports_images: bool
     supports_prompt_caching: bool
+    supports_extended_thinking: bool
+    supports_stream_options: bool
+    supports_temperature: bool
+    max_tokens_param: str
     context_window: int
     max_output_tokens: int
     input_price_per_million: float | None
     output_price_per_million: float | None
     cached_price_per_million: float | None
+    cache_creation_price_per_million: float | None
+    reasoning_price_per_million: float | None
     currency: str
     enabled: bool
     created_at: datetime
@@ -177,6 +203,7 @@ def _provider_response(provider: ModelProvider) -> ProviderResponse:
         type=provider.type,
         base_url=provider.base_url,
         key_mask=provider.key_mask,
+        extra_headers=dict(provider.extra_headers or {}),
         enabled=provider.enabled,
         created_at=provider.created_at,
         updated_at=provider.updated_at,
@@ -197,11 +224,17 @@ def _model_response(model: ProviderModel) -> ModelResponse:
         supports_tools=model.supports_tools,
         supports_images=model.supports_images,
         supports_prompt_caching=model.supports_prompt_caching,
+        supports_extended_thinking=model.supports_extended_thinking,
+        supports_stream_options=model.supports_stream_options,
+        supports_temperature=model.supports_temperature,
+        max_tokens_param=model.max_tokens_param,
         context_window=model.context_window,
         max_output_tokens=model.max_output_tokens,
         input_price_per_million=_price(model.input_price_per_million),
         output_price_per_million=_price(model.output_price_per_million),
         cached_price_per_million=_price(model.cached_price_per_million),
+        cache_creation_price_per_million=_price(model.cache_creation_price_per_million),
+        reasoning_price_per_million=_price(model.reasoning_price_per_million),
         currency=model.currency,
         enabled=model.enabled,
         created_at=model.created_at,
@@ -298,6 +331,7 @@ async def create_provider_endpoint(
         base_url=payload.base_url,
         api_key=payload.api_key,
         enabled=payload.enabled,
+        extra_headers=payload.extra_headers,
     )
     await publish(
         session,
@@ -347,6 +381,7 @@ async def update_provider_endpoint(
         base_url=payload.base_url,
         api_key=payload.api_key,
         enabled=payload.enabled,
+        extra_headers=payload.extra_headers,
     )
     if changed:
         await publish(
@@ -426,9 +461,15 @@ async def create_model_endpoint(
         supports_tools=payload.supports_tools,
         supports_images=payload.supports_images,
         supports_prompt_caching=payload.supports_prompt_caching,
+        supports_extended_thinking=payload.supports_extended_thinking,
+        supports_stream_options=payload.supports_stream_options,
+        supports_temperature=payload.supports_temperature,
+        max_tokens_param=payload.max_tokens_param,
         input_price_per_million=payload.input_price_per_million,
         output_price_per_million=payload.output_price_per_million,
         cached_price_per_million=payload.cached_price_per_million,
+        cache_creation_price_per_million=payload.cache_creation_price_per_million,
+        reasoning_price_per_million=payload.reasoning_price_per_million,
         currency=payload.currency,
         enabled=payload.enabled,
     )
@@ -479,9 +520,15 @@ async def update_model_endpoint(
         supports_tools=payload.supports_tools,
         supports_images=payload.supports_images,
         supports_prompt_caching=payload.supports_prompt_caching,
+        supports_extended_thinking=payload.supports_extended_thinking,
+        supports_stream_options=payload.supports_stream_options,
+        supports_temperature=payload.supports_temperature,
+        max_tokens_param=payload.max_tokens_param,
         input_price_per_million=payload.input_price_per_million,
         output_price_per_million=payload.output_price_per_million,
         cached_price_per_million=payload.cached_price_per_million,
+        cache_creation_price_per_million=payload.cache_creation_price_per_million,
+        reasoning_price_per_million=payload.reasoning_price_per_million,
         enabled=payload.enabled,
     )
     if changed:
@@ -533,18 +580,23 @@ async def delete_model_endpoint(
 async def check_connection_endpoint(
     workspace_id: uuid.UUID,
     provider_id: uuid.UUID,
-    actor: ActorContext = Depends(get_actor),
-    session: AsyncSession = Depends(get_db_session),
-    _: None = Depends(require_csrf),
+    actor: ActorContext = Depends(get_actor_short_lived),
+    _: None = Depends(require_csrf_short_lived),
 ) -> ConnectionCheckResponse:
-    """Проверка подключения: успех или тип ошибки, без значения ключа в ответе."""
+    """Проверка подключения вне транзакции БД: внешний HTTP-запрос не держит слот пула (D11)."""
 
-    await authorize(session, actor, Action.PROVIDER_MANAGE, workspace_id=workspace_id)
-    provider = await get_provider(session, workspace_id=workspace_id, provider_id=provider_id)
+    async with session_scope() as session:
+        await authorize(session, actor, Action.PROVIDER_MANAGE, workspace_id=workspace_id)
+        provider = await get_provider(session, workspace_id=workspace_id, provider_id=provider_id)
+        provider_type = provider.type
+        base_url = provider.base_url
+        api_key = provider_api_key(provider)
+        extra_headers = dict(provider.extra_headers or {})
     result = await check_connection(
-        provider_type=provider.type,
-        base_url=provider.base_url,
-        api_key=provider_api_key(provider),
+        provider_type=provider_type,
+        base_url=base_url,
+        api_key=api_key,
+        extra_headers=extra_headers,
     )
     return ConnectionCheckResponse(ok=result.ok, error=result.error)
 

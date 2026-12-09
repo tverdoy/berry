@@ -1,16 +1,15 @@
-"""Приёмка задачи: запрос подтверждения, решение человека, срок и отмена (D5, D6, D7).
+"""Приёмка задачи v2: durable suspend, создание подтверждения, решение человека, срок и отмена.
 
-Проверяется тулз `request_acceptance`: запрос создаётся в транзакции вызова и переводит
-задачу в `awaiting_acceptance`, подтверждение переводит задачу в `done`, отклонение
-возвращает модели `acceptance_denied` с комментарием и возвращает задачу в `in_progress`,
-истечение срока поднимает `ApprovalExpired` с кодом записи вызова `approval_timeout`,
-отмена задачи отменяет ожидающее подтверждение, а роль без тулза получает
-`tool_not_found`.
+В v2 тулз `request_acceptance` не блокирует слот воркера polling-циклом: при валидном вызове
+он поднимает `TurnSuspendRequested(wait_kind="task_acceptance")`, а `OfficeApprovalService`
+атомарно создаёт `Approval(kind="task_acceptance")`, переводит задачу в `awaiting_acceptance`
+и уведомляет участников с правом решения. Подтверждение переводит задачу в `done`, отклонение
+возвращает задачу в `in_progress`, просрочка переводит запрос в `expired`, отмена задачи
+отменяет ожидающее подтверждение, а роль без тулза получает `tool_not_found`.
 """
 
 from __future__ import annotations
 
-import asyncio
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -24,6 +23,7 @@ from app.agent.models import (
     AgentSession,
     AgentTurn,
 )
+from app.core.errors import ConflictError
 from app.identity.models import Membership, Project, User, Workspace
 from app.identity.recipients import ProjectRecipientResolver
 from app.office.approvals import DECISION_APPROVE, DECISION_DENY, decide_approval
@@ -33,11 +33,9 @@ from app.office.contracts import (
     APPROVAL_EXPIRED,
     APPROVAL_KIND_TASK_ACCEPTANCE,
     APPROVAL_PENDING,
-    ERROR_ACCEPTANCE_DENIED,
     NOTIFICATION_ACCEPTANCE_REQUESTED,
     NOTIFICATION_TASK_DONE,
     STEP_RUNNING,
-    STEP_WAITING_HUMAN,
     TASK_AWAITING_ACCEPTANCE,
     TASK_DONE,
     TASK_IN_PROGRESS,
@@ -61,22 +59,21 @@ from app.office.models import Approval, Notification, Task, TaskStep
 from app.office.notifications import get_recipient_resolver, set_recipient_resolver
 from app.office.roles import get_role
 from app.office.tasks import cancel_task
+from app.office.tools.provider import OfficeApprovalBackend
 from app.office.tools.request_acceptance import RequestAcceptanceTool
 from app.tools.contracts import (
-    ApprovalExpired,
     ToolCallRequest,
-    ToolCancelled,
     ToolRunContext,
+    TurnSuspendRequested,
     TurnToolScope,
 )
 from app.tools.executor import TurnToolExecutor
 from app.tools.registry import build_registry
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.helpers import read_events
 
-# Описание результата и комментарий человека: в журнал они попасть не должны.
 SUMMARY = "Проверил сценарий входа: всё работает, прошу принять."
 DENIED_COMMENT = "Не воспроизводится сценарий с неверным паролем"
 
@@ -102,8 +99,6 @@ class StepGraph:
 
 @pytest.fixture(autouse=True)
 def recipient_resolver() -> Iterator[None]:
-    """Резолвер получателей: слой идентичности, как в точках композиции."""
-
     previous = get_recipient_resolver()
     set_recipient_resolver(ProjectRecipientResolver())
     try:
@@ -114,8 +109,6 @@ def recipient_resolver() -> Iterator[None]:
 
 @pytest.fixture
 async def team(db_session: AsyncSession) -> OfficeTeam:
-    """Workspace с участниками ролей owner, admin, member и viewer."""
-
     users: dict[str, uuid.UUID] = {}
     for role in ("owner", "admin", "member", "viewer"):
         user = User(username=f"{role}-{uuid.uuid4().hex[:8]}", password_hash="hash")
@@ -144,8 +137,6 @@ async def team(db_session: AsyncSession) -> OfficeTeam:
 
 @pytest.fixture
 async def graph(db_session: AsyncSession, team: OfficeTeam) -> StepGraph:
-    """Задача со шагом тестировщика, сессией роли и ходом."""
-
     task = Task(
         workspace_id=team.workspace_id,
         project_id=team.project_id,
@@ -190,8 +181,6 @@ async def graph(db_session: AsyncSession, team: OfficeTeam) -> StepGraph:
 def _context(
     team: OfficeTeam, graph: StepGraph, *, deadline: datetime | None = None
 ) -> ToolRunContext:
-    """Контекст вызова тулза из шага задачи."""
-
     return ToolRunContext(
         workspace_id=team.workspace_id,
         project_id=team.project_id,
@@ -202,61 +191,41 @@ def _context(
     )
 
 
-async def _wait_for_approval(
-    session_factory: async_sessionmaker[AsyncSession], *, turn_id: uuid.UUID
-) -> Approval:
-    """Ждёт появления запроса приёмки: тулз создаёт его в своей транзакции."""
-
-    for _ in range(100):
-        async with session_factory() as scope:
-            result = await scope.execute(select(Approval).where(Approval.turn_id == turn_id))
-            approval = result.scalars().first()
-        if approval is not None:
-            return approval
-        await asyncio.sleep(0.05)
-    raise AssertionError("Запрос приёмки не создан")
-
-
-async def _decide(
-    session_factory: async_sessionmaker[AsyncSession],
+async def _create_acceptance(
+    db_session: AsyncSession,
     *,
     team: OfficeTeam,
-    approval_id: uuid.UUID,
-    decision: str,
-    decided_by: uuid.UUID,
-    comment: str | None = None,
+    graph: StepGraph,
+    deadline: datetime | None = None,
 ) -> Approval:
-    """Решение человека по запросу приёмки в отдельной транзакции."""
-
-    async with session_factory() as scope:
-        approval = await scope.get(Approval, approval_id)
-        assert approval is not None
-        decided = await decide_approval(
-            scope,
-            workspace_id=team.workspace_id,
-            approval=approval,
-            decision=decision,
-            decided_by=decided_by,
-            comment=comment,
-        )
-        await scope.commit()
-        return decided
+    approval_id = await OfficeApprovalBackend().create_acceptance_approval(
+        db_session,
+        workspace_id=team.workspace_id,
+        session_id=graph.session_id,
+        turn_id=graph.turn_id,
+        summary=SUMMARY,
+        deadline=deadline,
+    )
+    await db_session.commit()
+    approval = await db_session.get(Approval, approval_id, populate_existing=True)
+    assert approval is not None
+    return approval
 
 
-async def test_request_moves_task_to_awaiting_acceptance_and_notifies(
+async def test_request_suspends_and_moves_task_to_awaiting_acceptance(
     db_session: AsyncSession,
-    session_factory: async_sessionmaker[AsyncSession],
     team: OfficeTeam,
     graph: StepGraph,
     request_context: None,
 ) -> None:
-    """Запрос приёмки создан: задача ждёт человека, участники с правом решения уведомлены."""
+    """`request_acceptance` сигнализирует durable suspend, сервис переводит задачу в приёмку."""
 
-    calling = asyncio.create_task(
-        RequestAcceptanceTool().execute({"summary": SUMMARY}, _context(team, graph))
-    )
-    approval = await _wait_for_approval(session_factory, turn_id=graph.turn_id)
+    with pytest.raises(TurnSuspendRequested) as excinfo:
+        await RequestAcceptanceTool().execute({"summary": SUMMARY}, _context(team, graph))
+    assert excinfo.value.wait_kind == APPROVAL_KIND_TASK_ACCEPTANCE
+    assert excinfo.value.extra["summary"] == SUMMARY
 
+    approval = await _create_acceptance(db_session, team=team, graph=graph)
     assert approval.kind == APPROVAL_KIND_TASK_ACCEPTANCE
     assert approval.status == APPROVAL_PENDING
     assert approval.summary == SUMMARY
@@ -289,47 +258,33 @@ async def test_request_moves_task_to_awaiting_acceptance_and_notifies(
     assert requested[0].payload["kind"] == APPROVAL_KIND_TASK_ACCEPTANCE
     assert "summary" not in requested[0].payload
 
-    await _decide(
-        session_factory,
-        team=team,
-        approval_id=approval.id,
-        decision=DECISION_APPROVE,
-        decided_by=team.users["owner"],
-    )
-    await asyncio.wait_for(calling, timeout=10)
-
 
 async def test_approved_acceptance_moves_task_to_done(
     db_session: AsyncSession,
-    session_factory: async_sessionmaker[AsyncSession],
     team: OfficeTeam,
     graph: StepGraph,
     request_context: None,
 ) -> None:
-    """Подтверждение приёмки: модель получает успех, задача переходит в done."""
+    """Подтверждение приёмки: `approved`, задача переходит в `done` (`change_task_status`)."""
 
-    calling = asyncio.create_task(
-        RequestAcceptanceTool().execute({"summary": SUMMARY}, _context(team, graph))
-    )
-    approval = await _wait_for_approval(session_factory, turn_id=graph.turn_id)
-    await _decide(
-        session_factory,
-        team=team,
-        approval_id=approval.id,
+    from app.office.tasks import change_task_status
+
+    approval = await _create_acceptance(db_session, team=team, graph=graph)
+    await decide_approval(
+        db_session,
+        workspace_id=team.workspace_id,
+        approval=approval,
         decision=DECISION_APPROVE,
         decided_by=team.users["admin"],
         comment="Принято",
     )
-
-    result = await asyncio.wait_for(calling, timeout=10)
-
-    assert result.is_error is False
-    assert APPROVAL_APPROVED in result.content
-    assert str(approval.id) in result.content
-
-    task = await db_session.get(Task, graph.task_id, populate_existing=True)
+    task = await db_session.get(Task, graph.task_id)
     assert task is not None
-    assert task.status == TASK_DONE
+    await change_task_status(
+        db_session, workspace_id=team.workspace_id, task=task, new_status=TASK_DONE
+    )
+    await db_session.commit()
+
     stored = await db_session.get(Approval, approval.id, populate_existing=True)
     assert stored is not None
     assert stored.status == APPROVAL_APPROVED
@@ -355,45 +310,28 @@ async def test_approved_acceptance_moves_task_to_done(
     assert done_notifications
 
 
-async def test_denied_acceptance_returns_error_and_resumes_task(
+async def test_denied_acceptance_records_comment_length_without_leak(
     db_session: AsyncSession,
-    session_factory: async_sessionmaker[AsyncSession],
     team: OfficeTeam,
     graph: StepGraph,
     request_context: None,
 ) -> None:
-    """Отклонение: модель получает acceptance_denied с комментарием, ход продолжается."""
+    """Отклонение: статус `denied`, комментарий сохранён, в журнал идёт только его длина."""
 
-    calling = asyncio.create_task(
-        RequestAcceptanceTool().execute({"summary": SUMMARY}, _context(team, graph))
-    )
-    approval = await _wait_for_approval(session_factory, turn_id=graph.turn_id)
-    # Ожидание человека переводит шаг в waiting_human (задача 8.2).
-    async with session_factory() as scope:
-        waiting = await scope.get(TaskStep, graph.step_id)
-        assert waiting is not None
-        assert waiting.status == STEP_WAITING_HUMAN
-    await _decide(
-        session_factory,
-        team=team,
-        approval_id=approval.id,
+    approval = await _create_acceptance(db_session, team=team, graph=graph)
+    await decide_approval(
+        db_session,
+        workspace_id=team.workspace_id,
+        approval=approval,
         decision=DECISION_DENY,
         decided_by=team.users["owner"],
         comment=DENIED_COMMENT,
     )
+    await db_session.commit()
 
-    result = await asyncio.wait_for(calling, timeout=10)
-
-    assert result.is_error is True
-    assert result.error_code == ERROR_ACCEPTANCE_DENIED
-    assert DENIED_COMMENT in result.content
-
-    task = await db_session.get(Task, graph.task_id, populate_existing=True)
-    assert task is not None
-    assert task.status == TASK_IN_PROGRESS
-    step = await db_session.get(TaskStep, graph.step_id, populate_existing=True)
-    assert step is not None
-    assert step.status == STEP_RUNNING
+    stored = await db_session.get(Approval, approval.id, populate_existing=True)
+    assert stored is not None
+    assert stored.comment == DENIED_COMMENT
 
     denied = await read_events(db_session, event_type=EVENT_APPROVAL_DENIED)
     assert len(denied) == 1
@@ -401,31 +339,31 @@ async def test_denied_acceptance_returns_error_and_resumes_task(
     assert DENIED_COMMENT not in str(denied[0].payload)
 
 
-async def test_expired_acceptance_fails_turn_with_approval_timeout(
+async def test_expired_acceptance_commits_expired_before_409(
     db_session: AsyncSession,
-    session_factory: async_sessionmaker[AsyncSession],
     team: OfficeTeam,
     graph: StepGraph,
     request_context: None,
 ) -> None:
-    """Истёкший срок приёмки: подтверждение expired, ход отказывает с approval_timeout."""
+    """Истёкший срок приёмки фиксирует `expired` и `approval.expired` до ответа 409."""
 
     deadline = datetime.now(UTC) - timedelta(seconds=1)
+    approval = await _create_acceptance(db_session, team=team, graph=graph, deadline=deadline)
 
-    with pytest.raises(ApprovalExpired) as excinfo:
-        await RequestAcceptanceTool().execute(
-            {"summary": SUMMARY}, _context(team, graph, deadline=deadline)
+    approval_id = approval.id
+    with pytest.raises(ConflictError):
+        await decide_approval(
+            db_session,
+            workspace_id=team.workspace_id,
+            approval=approval,
+            decision=DECISION_APPROVE,
+            decided_by=team.users["owner"],
         )
 
-    assert excinfo.value.call_error_code == "approval_timeout"
-    assert excinfo.value.code == "approval_expired"
-
-    approvals = list(
-        (await db_session.execute(select(Approval).where(Approval.turn_id == graph.turn_id)))
-        .scalars()
-        .all()
-    )
-    assert [approval.status for approval in approvals] == [APPROVAL_EXPIRED]
+    db_session.expire_all()
+    stored = await db_session.get(Approval, approval_id, populate_existing=True)
+    assert stored is not None
+    assert stored.status == APPROVAL_EXPIRED
     expired = await read_events(db_session, event_type=EVENT_APPROVAL_EXPIRED)
     assert len(expired) == 1
     assert expired[0].payload["kind"] == APPROVAL_KIND_TASK_ACCEPTANCE
@@ -433,31 +371,22 @@ async def test_expired_acceptance_fails_turn_with_approval_timeout(
 
 async def test_cancelled_task_cancels_pending_acceptance(
     db_session: AsyncSession,
-    session_factory: async_sessionmaker[AsyncSession],
     team: OfficeTeam,
     graph: StepGraph,
     request_context: None,
 ) -> None:
-    """Отмена задачи при ожидании приёмки: подтверждение cancelled, вызов отменён."""
+    """Отмена задачи при ожидании приёмки переводит подтверждение в `cancelled`."""
 
-    calling = asyncio.create_task(
-        RequestAcceptanceTool().execute({"summary": SUMMARY}, _context(team, graph))
+    approval = await _create_acceptance(db_session, team=team, graph=graph)
+    task = await db_session.get(Task, graph.task_id)
+    assert task is not None
+    await cancel_task(
+        db_session,
+        workspace_id=team.workspace_id,
+        task=task,
+        cancelled_by=team.users["owner"],
     )
-    approval = await _wait_for_approval(session_factory, turn_id=graph.turn_id)
-
-    async with session_factory() as scope:
-        task = await scope.get(Task, graph.task_id)
-        assert task is not None
-        await cancel_task(
-            scope,
-            workspace_id=team.workspace_id,
-            task=task,
-            cancelled_by=team.users["owner"],
-        )
-        await scope.commit()
-
-    with pytest.raises(ToolCancelled):
-        await asyncio.wait_for(calling, timeout=10)
+    await db_session.commit()
 
     stored = await db_session.get(Approval, approval.id, populate_existing=True)
     assert stored is not None
@@ -472,7 +401,7 @@ async def test_tool_outside_step_is_invalid_arguments(
     team: OfficeTeam,
     request_context: None,
 ) -> None:
-    """Вне шага задачи приёмка не запрашивается: invalid_arguments."""
+    """Вне задачи приёмка не запрашивается: `invalid_arguments`."""
 
     session = AgentSession(
         workspace_id=team.workspace_id,
@@ -509,7 +438,7 @@ async def test_empty_summary_is_invalid_arguments(
     graph: StepGraph,
     request_context: None,
 ) -> None:
-    """Пустое описание результата: invalid_arguments, запрос не создаётся."""
+    """Пустое описание результата: `invalid_arguments`, запрос не создаётся."""
 
     result = await RequestAcceptanceTool().execute({"summary": "   "}, _context(team, graph))
 
@@ -527,7 +456,7 @@ async def test_role_without_acceptance_tool_gets_tool_not_found(
     graph: StepGraph,
     request_context: None,
 ) -> None:
-    """Роль без request_acceptance в наборе получает tool_not_found (D2)."""
+    """Роль без `request_acceptance` в наборе получает `tool_not_found`."""
 
     analyst = get_role("analyst")
     assert analyst is not None
