@@ -321,6 +321,7 @@ class Approval(Base):
     )
     tool_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
     arguments: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    arguments_redacted: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     # Вид подтверждения: вызов тулза, приёмка задачи или смена версии плана (D6).
     kind: Mapped[str] = mapped_column(
         String(16),

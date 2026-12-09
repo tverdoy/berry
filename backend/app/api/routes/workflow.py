@@ -361,12 +361,21 @@ async def change_task_workflow_budget_endpoint(
         workspace_id=task.workspace_id,
         project_id=task.project_id,
     )
+    limits = payload.limits.model_dump(exclude_unset=True)
+    if any(value is None for value in limits.values()):
+        await authorize(
+            session,
+            actor,
+            Action.WORKFLOW_BUDGET_UNCAP,
+            workspace_id=task.workspace_id,
+            project_id=task.project_id,
+        )
     run = await get_run(session, workspace_id=task.workspace_id, task_id=task.id)
     await change_budget(
         session,
         run=run,
         # Только переданные ключи: отсутствующий — «не менять», `null` — «снять».
-        limits=payload.limits.model_dump(exclude_unset=True),
+        limits=limits,
         changed_by=actor.user_id,
     )
     return RunOnlyResponse(run=_run_view(run))

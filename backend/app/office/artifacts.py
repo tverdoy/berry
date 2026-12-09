@@ -19,6 +19,7 @@ import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -235,11 +236,23 @@ def _validate_content_and_url(
             "Артефакт должен содержать содержимое или адрес",
             office_code=ERROR_INVALID_ARGUMENTS,
         )
-    if clean_url is not None and len(clean_url) > MAX_URL_LENGTH:
-        raise OfficeValidationError(
-            f"Адрес артефакта длиннее {MAX_URL_LENGTH} символов",
-            office_code=ERROR_INVALID_ARGUMENTS,
-        )
+    if clean_url is not None:
+        if len(clean_url) > MAX_URL_LENGTH:
+            raise OfficeValidationError(
+                f"Адрес артефакта длиннее {MAX_URL_LENGTH} символов",
+                office_code=ERROR_INVALID_ARGUMENTS,
+            )
+        if any(ord(ch) < 0x20 or ch == "\x7f" for ch in clean_url):
+            raise OfficeValidationError(
+                "Адрес артефакта содержит недопустимые управляющие символы",
+                office_code=ERROR_INVALID_ARGUMENTS,
+            )
+        parsed = urlsplit(clean_url)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+            raise OfficeValidationError(
+                "Адрес артефакта должен использовать схему http или https и содержать имя хоста",
+                office_code=ERROR_INVALID_ARGUMENTS,
+            )
     return clean_content, clean_url
 
 

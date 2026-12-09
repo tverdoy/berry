@@ -214,7 +214,8 @@ async def test_created_improvement_notifies_participants_with_triage_right(
         .all()
     )
     recipients = {notification.user_id for notification in notifications}
-    assert recipients == {team.users["owner"], team.users["admin"], team.users["member"]}
+    assert recipients == {team.users["owner"], team.users["admin"]}
+    assert team.users["member"] not in recipients
     assert team.users["viewer"] not in recipients
 
 
@@ -234,7 +235,8 @@ async def test_imp_notification_reaches_participants_with_triage_right(
     )
 
     recipients = {notification.user_id for notification in created}
-    assert recipients == {team.users["owner"], team.users["admin"], team.users["member"]}
+    assert recipients == {team.users["owner"], team.users["admin"]}
+    assert team.users["member"] not in recipients
     assert team.users["viewer"] not in recipients
     for notification in created:
         assert notification.kind == NOTIFICATION_IMP_PROPOSED

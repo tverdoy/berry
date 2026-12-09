@@ -55,6 +55,7 @@ from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session, get_session_factory, session_scope
 from app.core.errors import NotFoundError
 from app.core.logging import get_logger
+from app.core.redaction import redact
 from app.identity.policy import Action, ActorContext, authorize
 from app.office.approvals import list_session_approvals
 from app.office.models import Approval
@@ -299,6 +300,11 @@ def _tool_call_response(call: AgentToolCall, approval: Approval | None) -> ToolC
     """Вызов тулза в ответе API: длина результата и запрос подтверждения (D14)."""
 
     result = call.result or ""
+    safe_args = (
+        dict(call.arguments_redacted)
+        if call.arguments_redacted is not None
+        else redact(dict(call.arguments))
+    )
     return ToolCallResponse(
         id=call.id,
         turn_id=call.turn_id,
@@ -306,7 +312,7 @@ def _tool_call_response(call: AgentToolCall, approval: Approval | None) -> ToolC
         iteration=call.iteration,
         name=call.name,
         kind=call.kind,
-        arguments=dict(call.arguments),
+        arguments=safe_args if isinstance(safe_args, dict) else {},
         status=call.status,
         result=call.result,
         result_length=len(result),

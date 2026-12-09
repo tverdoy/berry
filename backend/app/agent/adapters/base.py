@@ -16,7 +16,7 @@ import httpx
 
 from app.agent.errors import ProviderError, ProviderErrorCode, error_code_for_status
 from app.agent.sse import iter_sse_frames
-from app.agent.urls import validate_provider_base_url
+from app.agent.urls import PinnedSSRFTransport, validate_provider_base_url
 
 ANTHROPIC_VERSION = "2023-06-01"
 
@@ -174,9 +174,15 @@ class BaseAdapter:
         headers = self._headers()
         if request.session_id:
             headers[SESSION_HEADER] = request.session_id
+        transport = (
+            self._config.transport if self._config.transport is not None else PinnedSSRFTransport()
+        )
         try:
             async with httpx.AsyncClient(
-                timeout=self._config.timeout_seconds, transport=self._config.transport
+                timeout=self._config.timeout_seconds,
+                transport=transport,
+                follow_redirects=False,
+                trust_env=False,
             ) as client:
                 if request.stream:
                     async with client.stream(

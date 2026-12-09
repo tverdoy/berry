@@ -637,7 +637,7 @@ async def test_member_cannot_decide(
     assert response.json()["error"]["code"] == "permission_denied"
     denied = await read_events(db_session, event_type=ACCESS_DENIED)
     assert denied
-    assert {event.payload["action"] for event in denied} == {"approval.decide"}
+    assert {event.payload["action"] for event in denied} == {"approval.decide_tool"}
     assert {event.payload["reason"] for event in denied} == {"insufficient_role"}
 
 

@@ -11,7 +11,7 @@ from app.core.config import get_settings
 from app.core.context import get_context, set_context
 from app.core.db import get_db_session, session_scope
 from app.core.errors import AuthenticationError, PermissionDeniedError
-from app.identity.policy import ActorContext, is_installation_owner
+from app.identity.policy import ActorContext
 from app.identity.secrets import tokens_equal
 from app.identity.sessions import resolve_session
 from app.identity.tokens import resolve_token
@@ -22,17 +22,16 @@ CSRF_HEADER = "x-csrf-token"
 
 
 def client_ip(request: Request) -> str:
-    """Адрес источника запроса: для rate limit и аудита.
+    """Адрес источника запроса: извлекается с правого края X-Forwarded-For по trusted_proxy_hops."""
 
-    Заголовок X-Forwarded-For учитывается только при BERRY_TRUST_PROXY_HEADERS=true.
-    По умолчанию он игнорируется: иначе клиент подменил бы источник и обошёл блокировку
-    попыток входа, а в аудит попадал бы выдуманный адрес.
-    """
-
-    if get_settings().trust_proxy_headers:
+    settings = get_settings()
+    if settings.trust_proxy_headers:
         forwarded = request.headers.get("x-forwarded-for")
         if forwarded:
-            return forwarded.split(",")[0].strip()
+            parts = [part.strip() for part in forwarded.split(",") if part.strip()]
+            if parts:
+                hops = max(1, settings.trusted_proxy_hops)
+                return parts[-hops] if len(parts) >= hops else parts[0]
     return request.client.host if request.client else "unknown"
 
 
@@ -55,7 +54,7 @@ async def _actor_from_token(session: AsyncSession, raw_token: str) -> ActorConte
         user_id=user.id,
         username=user.username,
         token_scopes=frozenset(token.scopes),
-        is_installation_owner=await is_installation_owner(session, user_id=user.id),
+        is_superadmin=user.is_superadmin,
     )
 
 
@@ -72,7 +71,7 @@ async def _actor_from_session(session: AsyncSession, raw_token: str) -> ActorCon
         session_id=row.id,
         csrf_token=row.csrf_token,
         token_scopes=None,
-        is_installation_owner=await is_installation_owner(session, user_id=user.id),
+        is_superadmin=user.is_superadmin,
     )
 
 

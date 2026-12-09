@@ -16,6 +16,7 @@ from app.identity.roles import Role
 # Ожидаемая матрица прав по спецификации identity-access.
 SPEC_MATRIX: dict[Action, set[Role]] = {
     Action.WORKSPACE_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    Action.WORKSPACE_CREATE: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
     Action.WORKSPACE_UPDATE: {Role.OWNER, Role.ADMIN},
     Action.WORKSPACE_DELETE: {Role.OWNER},
     Action.MEMBER_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
@@ -28,41 +29,46 @@ SPEC_MATRIX: dict[Action, set[Role]] = {
     Action.PROJECT_CREATE: {Role.OWNER, Role.ADMIN},
     Action.PROJECT_UPDATE: {Role.OWNER, Role.ADMIN},
     Action.PROJECT_DELETE: {Role.OWNER, Role.ADMIN},
+    Action.PROJECT_MEMBER_MANAGE: {Role.OWNER, Role.ADMIN},
     Action.TASK_CREATE: {Role.OWNER, Role.ADMIN, Role.MEMBER},
     Action.EVENTS_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
     Action.PROVIDER_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
     Action.PROVIDER_MANAGE: {Role.OWNER, Role.ADMIN},
     Action.AGENT_SESSION_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
     Action.AGENT_SESSION_WRITE: {Role.OWNER, Role.ADMIN, Role.MEMBER},
-    # Phase 3 (D13): чтение — всем ролям, управление — owner и admin.
     Action.TOOL_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
     Action.TOOL_MANAGE: {Role.OWNER, Role.ADMIN},
     Action.APPROVAL_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
     Action.APPROVAL_DECIDE: {Role.OWNER, Role.ADMIN},
+    Action.APPROVAL_DECIDE_TOOL: {Role.OWNER, Role.ADMIN},
+    Action.APPROVAL_DECIDE_PLAN: {Role.OWNER, Role.ADMIN},
+    Action.APPROVAL_DECIDE_ACCEPTANCE: {Role.OWNER, Role.ADMIN},
     Action.REPOSITORY_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
     Action.REPOSITORY_MANAGE: {Role.OWNER, Role.ADMIN},
     Action.MCP_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
     Action.MCP_MANAGE: {Role.OWNER, Role.ADMIN},
-    # Phase 4 (D12): чтение — всем ролям, запись — owner, admin и member.
+    Action.ENVIRONMENT_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    Action.ENVIRONMENT_MANAGE: {Role.OWNER, Role.ADMIN},
     Action.TASK_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
     Action.TASK_WRITE: {Role.OWNER, Role.ADMIN, Role.MEMBER},
     Action.QUESTION_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
     Action.QUESTION_ANSWER: {Role.OWNER, Role.ADMIN, Role.MEMBER},
     Action.ROLE_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    Action.ROLE_MANAGE: {Role.OWNER, Role.ADMIN},
     Action.ARTIFACT_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    Action.ARTIFACT_WRITE: {Role.OWNER, Role.ADMIN, Role.MEMBER},
     Action.NOTIFICATION_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
     Action.NOTIFICATION_WRITE: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
-    # Phase 5 (D14): чтение — всем ролям, запись — owner, admin и member.
     Action.WORKFLOW_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
     Action.WORKFLOW_WRITE: {Role.OWNER, Role.ADMIN, Role.MEMBER},
-    # Phase 7 (D14): метрики и находки — всем ролям, запуск анализа — owner и admin,
-    # триаж IMP — owner, admin и member.
+    Action.WORKFLOW_BUDGET_UNCAP: {Role.OWNER, Role.ADMIN},
     Action.COO_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
     Action.COO_RUN: {Role.OWNER, Role.ADMIN},
     Action.IMP_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
-    Action.IMP_TRIAGE: {Role.OWNER, Role.ADMIN, Role.MEMBER},
-    # Phase 6: реестр поверхностей проекта читают все роли (D14).
+    Action.IMP_TRIAGE: {Role.OWNER, Role.ADMIN},
     Action.SURFACE_READ: {Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER},
+    Action.DIAGNOSTICS_READ: set(),
+    Action.ADMIN_USER_MANAGE: set(),
 }
 
 READ_ACTIONS = {
@@ -76,6 +82,7 @@ READ_ACTIONS = {
     Action.APPROVAL_READ,
     Action.REPOSITORY_READ,
     Action.MCP_READ,
+    Action.ENVIRONMENT_READ,
     Action.TASK_READ,
     Action.QUESTION_READ,
     Action.ROLE_READ,
@@ -87,9 +94,8 @@ READ_ACTIONS = {
     Action.SURFACE_READ,
 }
 
-# Отметка своих уведомлений прочитанными — личное состояние участника, поэтому она
-# доступна и viewer: прав на задачи и вопросы это не даёт (D10).
-VIEWER_WRITE_ACTIONS = {Action.NOTIFICATION_WRITE}
+# Действия, доступные и viewer: отметка своих уведомлений и создание своего workspace.
+VIEWER_WRITE_ACTIONS = {Action.NOTIFICATION_WRITE, Action.WORKSPACE_CREATE}
 
 
 ALL_ACTIONS: list[Action] = list(Action)
@@ -232,18 +238,17 @@ def test_workflow_token_scopes() -> None:
 
 
 def test_coo_and_imp_permissions() -> None:
-    """Метрики и находки видны всем, запуск анализа — owner и admin, триаж — без viewer (D14)."""
+    """Метрики и находки видны всем; запуск анализа и триаж IMP — строго owner и admin (D9)."""
 
     for role in Role:
         assert role_allows(role, Action.COO_READ)
         assert role_allows(role, Action.IMP_READ)
     for role in (Role.OWNER, Role.ADMIN):
         assert role_allows(role, Action.COO_RUN)
+        assert role_allows(role, Action.IMP_TRIAGE)
     for role in (Role.MEMBER, Role.VIEWER):
         assert not role_allows(role, Action.COO_RUN)
-    for role in (Role.OWNER, Role.ADMIN, Role.MEMBER):
-        assert role_allows(role, Action.IMP_TRIAGE)
-    assert not role_allows(Role.VIEWER, Action.IMP_TRIAGE)
+        assert not role_allows(role, Action.IMP_TRIAGE)
 
 
 def test_coo_and_imp_token_scopes() -> None:
@@ -310,68 +315,35 @@ def test_only_owner_deletes_workspace() -> None:
         assert not role_allows(role, Action.WORKSPACE_DELETE)
 
 
-# Phase 8 (4.1): фаза не заводит новых ролей и прав. Перечень зафиксирован
-# по состоянию после Phase 7 (до Phase 8): расхождение означает, что доступ расширен
-# без правки требований, и сборка должна это показать.
-PHASE_EIGHT_ROLES: frozenset[str] = frozenset({"owner", "admin", "member", "viewer"})
-PHASE_EIGHT_ACTIONS: frozenset[str] = frozenset(
-    {
-        "workspace.read",
-        "workspace.update",
-        "workspace.delete",
-        "member.read",
-        "member.invite",
-        "member.update_role",
-        "member.remove",
-        "session.read",
-        "session.revoke",
-        "project.read",
-        "project.create",
-        "project.update",
-        "project.delete",
-        "task.create",
-        "events.read",
-        "provider.read",
-        "provider.manage",
-        "agent_session.read",
-        "agent_session.write",
-        "tool.read",
-        "tool.manage",
-        "approval.read",
-        "approval.decide",
-        "repository.read",
-        "repository.manage",
-        "mcp.read",
-        "mcp.manage",
-        "task.read",
-        "task.write",
-        "question.read",
-        "question.answer",
-        "role.read",
-        "artifact.read",
-        "notification.read",
-        "notification.write",
-        # Phase 5: движок workflow.
-        "workflow.read",
-        "workflow.write",
-        # Phase 6: реестр поверхностей интерфейса.
-        "surface.read",
-        # Phase 7: метрики и находки COO, предложения улучшения.
-        "coo.read",
-        "coo.run",
-        "imp.read",
-        "imp.triage",
-    }
-)
+V2_ROLES: frozenset[str] = frozenset({"owner", "admin", "member", "viewer"})
 
 
-def test_phase_eight_adds_no_roles_and_no_actions() -> None:
-    """Phase 8 не добавляет ни ролей, ни прав (4.1)."""
+def test_v2_roles_and_actions_are_consistent() -> None:
+    """Матрица ролей и PAT-скоупов v2 покрывает все объявленные Action без пропусков."""
 
-    assert {role.value for role in Role} == PHASE_EIGHT_ROLES
-    assert {action.value for action in Action} == PHASE_EIGHT_ACTIONS
+    assert {role.value for role in Role} == V2_ROLES
     assert set(ROLE_PERMISSIONS) == set(Action)
     assert set(ACTION_SCOPES) == set(Action)
+    assert {
+        "events:read",
+        "workspaces:read",
+        "workspaces:write",
+        "workflows:read",
+        "workflows:write",
+        "surfaces:read",
+        "coo:read",
+        "coo:write",
+        "imp:read",
+        "imp:write",
+        "environments:read",
+        "environments:write",
+        "roles:read",
+        "roles:write",
+        "artifacts:read",
+        "artifacts:write",
+        "diagnostics:read",
+        "admin:write",
+    } <= TOKEN_SCOPES
 
 
 def test_every_action_has_token_scope() -> None:

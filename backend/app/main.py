@@ -17,6 +17,7 @@ from app.api import health
 from app.api.middleware import RequestContextMiddleware
 from app.api.routes import (
     activity,
+    admin,
     agent_sessions,
     approvals,
     artifacts,
@@ -153,6 +154,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(activity.router, prefix="/api")
     app.include_router(members.router, prefix="/api")
     app.include_router(projects.router, prefix="/api")
+    app.include_router(projects.project_members_router, prefix="/api")
     app.include_router(coo.router, prefix="/api")
     app.include_router(improvements.router, prefix="/api")
     app.include_router(providers.router, prefix="/api")
@@ -178,6 +180,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(tokens.router, prefix="/api")
     app.include_router(events.router, prefix="/api")
     app.include_router(diagnostics.router, prefix="/api")
+    app.include_router(admin.router, prefix="/api")
 
     @app.get("/metrics", tags=["observability"], include_in_schema=False)
     async def metrics() -> Response:

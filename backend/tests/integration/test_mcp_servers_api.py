@@ -292,10 +292,10 @@ async def test_check_reports_tools(
     assert body["error_code"] is None
 
 
-async def test_member_can_check_connection(
+async def test_member_cannot_check_connection(
     team: Team, project_id: uuid.UUID, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Проверка подключения доступна всем ролям с правом mcp.read."""
+    """Проверка подключения MCP требует права mcp.manage (owner/admin), member получает 403."""
 
     def factory(*, project_id: uuid.UUID) -> McpToolService:
         return McpToolService(
@@ -311,8 +311,7 @@ async def test_member_can_check_connection(
         headers=csrf_headers(member.csrf),
     )
 
-    assert response.status_code == 200, response.text
-    assert response.json()["ok"] is True
+    assert response.status_code == 403, response.text
 
 
 async def test_check_reports_error_for_unavailable_server(

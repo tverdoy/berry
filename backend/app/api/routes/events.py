@@ -28,7 +28,7 @@ from app.core.errors import NotFoundError
 from app.events.models import Event
 from app.events.reader import DEFAULT_LIMIT, EventScope, read_entity_history, read_range
 from app.identity.models import Membership, Project
-from app.identity.policy import Action, ActorContext, authorize
+from app.identity.policy import Action, ActorContext, authorize, authorize_token_scope
 from app.observability.metrics import record_surface_stream_event
 from app.observability.tracing import surface_stream_span
 from app.office.events import NOTIFICATION_CREATED
@@ -96,6 +96,7 @@ async def _build_scope(
         await authorize(session, actor, Action.EVENTS_READ, workspace_id=workspace_id)
         return EventScope(workspace_ids=frozenset({workspace_id}))
 
+    await authorize_token_scope(actor, Action.EVENTS_READ, resource_type="events")
     rows = (
         (
             await session.execute(
@@ -108,7 +109,7 @@ async def _build_scope(
 
     return EventScope(
         workspace_ids=frozenset(rows),
-        include_all_global=actor.is_installation_owner,
+        include_all_global=actor.is_superadmin,
         global_actor_ids=frozenset({str(actor.user_id)}),
     )
 

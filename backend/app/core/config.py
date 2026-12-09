@@ -56,21 +56,25 @@ class Settings(BaseSettings):
     session_cookie_secure: bool = False
 
     # Обратный прокси: заголовок X-Forwarded-For учитывается только при явном доверии,
-    # иначе клиент мог бы подменить источник и обойти блокировку попыток входа.
+    # IP извлекается с правого края на глубине trusted_proxy_hops.
     trust_proxy_headers: bool = False
+    trusted_proxy_hops: int = Field(default=1, ge=1)
 
-    # Защита входа.
+    # Защита входа: три корзины (username+ip, ip, username).
     login_rate_limit_attempts: int = 5
+    login_ip_rate_limit_attempts: int = Field(default=20, ge=1)
+    login_user_rate_limit_attempts: int = Field(default=10, ge=1)
     login_rate_limit_window_seconds: int = 300
     login_lockout_seconds: int = 900
 
     # Приглашения и токены.
     invite_ttl_seconds: int = 60 * 60 * 72
     pat_default_ttl_seconds: int = 60 * 60 * 24 * 90
+    pat_max_ttl_seconds: int = Field(default=60 * 60 * 24 * 365, ge=60)
 
-    # Секреты at rest: мастер-ключ envelope-шифрования ключей провайдеров (D8).
-    # Формат — 32 байта в hex или base64 (url-safe); в production обязателен.
+    # Секреты at rest: связка мастер-ключей v2 (`kid:key,...`) и legacy `BERRY_MASTER_KEY`.
     master_key: str | None = None
+    master_keys: str | None = None
 
     # Agent runtime: вызовы моделей, ходы, поток и компактизация контекста.
     agent_provider_timeout_seconds: float = Field(default=60.0, gt=0)
@@ -224,11 +228,13 @@ def validate_settings(settings: Settings) -> None:
     """
 
     if settings.master_key is not None:
-        # Локальный импорт: crypto импортирует конфигурацию, поэтому импорт на уровне
-        # модуля создал бы циклическую зависимость.
         from app.core.crypto import parse_master_key
 
         parse_master_key(settings.master_key)
+    if settings.master_keys is not None and settings.master_keys.strip():
+        from app.core.crypto import parse_master_keys
+
+        parse_master_keys(settings.master_keys)
 
     if (settings.sandbox_uid is None) != (settings.sandbox_gid is None):
         raise ConfigurationError(
@@ -260,8 +266,8 @@ def validate_settings(settings: Settings) -> None:
     if not settings.is_production:
         return
     problems: list[str] = []
-    if settings.master_key is None:
-        problems.append("BERRY_MASTER_KEY обязателен в production")
+    if settings.master_key is None and not (settings.master_keys and settings.master_keys.strip()):
+        problems.append("BERRY_MASTER_KEY или BERRY_MASTER_KEYS обязателен в production")
     if not settings.session_cookie_secure:
         problems.append("BERRY_SESSION_COOKIE_SECURE=true обязателен в production")
     if settings.database_url == DEFAULT_DATABASE_URL:

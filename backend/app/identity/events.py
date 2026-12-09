@@ -30,6 +30,10 @@ WORKSPACE_DELETED = "workspace.deleted"
 PROJECT_CREATED = "project.created"
 PROJECT_UPDATED = "project.updated"
 PROJECT_DELETED = "project.deleted"
+PROJECT_MEMBER_ADDED = "project.member_added"
+PROJECT_MEMBER_REMOVED = "project.member_removed"
+USER_DEACTIVATED = "access.user_deactivated"
+PASSWORD_CHANGED = "access.password_changed"  # noqa: S105 - имя типа события, не секрет
 
 
 class LoginSucceededPayload(BaseModel):
@@ -164,6 +168,28 @@ class ProjectDeletedPayload(BaseModel):
     name: str
 
 
+class ProjectMemberPayload(BaseModel):
+    entity_type: str = "project_member"
+    entity_id: str
+    project_id: str
+    user_id: str
+
+
+class UserDeactivatedPayload(BaseModel):
+    entity_type: str = "user"
+    entity_id: str
+    username: str
+    sessions_revoked: int = 0
+    tokens_revoked: int = 0
+
+
+class PasswordChangedPayload(BaseModel):
+    entity_type: str = "user"
+    entity_id: str
+    sessions_revoked: int = 0
+    tokens_revoked: int = 0
+
+
 DEFINITIONS: tuple[EventDefinition, ...] = (
     EventDefinition(
         type=GLOBAL_LOGIN,
@@ -287,6 +313,32 @@ DEFINITIONS: tuple[EventDefinition, ...] = (
         type=PROJECT_DELETED,
         payload_model=ProjectDeletedPayload,
         description="Удаление проекта",
+    ),
+    EventDefinition(
+        type=PROJECT_MEMBER_ADDED,
+        payload_model=ProjectMemberPayload,
+        retention_class="audit",
+        description="Выдача доступа к закрытому проекту",
+    ),
+    EventDefinition(
+        type=PROJECT_MEMBER_REMOVED,
+        payload_model=ProjectMemberPayload,
+        retention_class="audit",
+        description="Отзыв доступа к закрытому проекту",
+    ),
+    EventDefinition(
+        type=USER_DEACTIVATED,
+        payload_model=UserDeactivatedPayload,
+        workspace_scope="optional",
+        retention_class="audit",
+        description="Деактивация пользователя суперадминистратором",
+    ),
+    EventDefinition(
+        type=PASSWORD_CHANGED,
+        payload_model=PasswordChangedPayload,
+        workspace_scope="optional",
+        retention_class="audit",
+        description="Смена пароля пользователя",
     ),
 )
 

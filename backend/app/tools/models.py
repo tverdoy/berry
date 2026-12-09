@@ -141,6 +141,7 @@ class AgentToolCall(Base):
         String(16), nullable=False, default=TOOL_KIND_BUILTIN, server_default=TOOL_KIND_BUILTIN
     )
     arguments: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    arguments_redacted: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     status: Mapped[str] = mapped_column(
         String(16),
         nullable=False,

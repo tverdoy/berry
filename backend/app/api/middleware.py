@@ -64,7 +64,7 @@ class RequestContextMiddleware:
             log.exception(
                 "http.request.failed",
                 method=scope.get("method"),
-                path=scope.get("path"),
+                path=redact_path(str(scope.get("path"))),
             )
             raise
         finally:

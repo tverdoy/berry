@@ -305,7 +305,7 @@ async def check_mcp_server_endpoint(
     """Проверка подключения к MCP-серверу: тулзы или код ошибки."""
 
     await authorize(
-        session, actor, Action.MCP_READ, workspace_id=workspace_id, project_id=project_id
+        session, actor, Action.MCP_MANAGE, workspace_id=workspace_id, project_id=project_id
     )
     server = await get_server(session, project_id=project_id, server_id=server_id)
     service = build_mcp_service(project_id=project_id)

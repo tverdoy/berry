@@ -1,8 +1,9 @@
 """Редакция чувствительных данных.
 
-Маскирование выполняется на уровне логгера и сериализаторов, а не в местах вызова:
-пароли, токены, ключи провайдеров, секреты MCP-серверов и приватные ключи не должны
-попадать в логи, трейсы, метрики и события event log.
+Маскирование выполняется на уровне логгера, сериализаторов и API-представлений:
+пароли, токены, ключи провайдеров, секреты MCP-серверов, приватные ключи, креды URL
+и чувствительные query-параметры не должны попадать в логи, трейсы, метрики,
+события event log и выдачу аргументов вызовов тулзов.
 """
 
 from __future__ import annotations
@@ -19,14 +20,7 @@ SENSITIVE_KEY_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-# Счётчики токенов моделей — метрики, а не секреты: без исключения шаблон `token`
-# маскировал бы `input_tokens` и `output_tokens` в событии `agent.usage_recorded`,
-# логах и метриках (D10, D12). Список явный: числовой одноразовый код под именем
-# `token` по-прежнему маскируется.
-# `tokens` и `spent_tokens` — лимит и накопленный расход прогона workflow в событиях
-# `workflow.run_finished`, `workflow.budget_changed` и `workflow.budget_exhausted`:
-# без них сумма и порог теряются (D12, D14). Значение по шаблонам секретов всё равно
-# маскируется, а имена `token`, `access_token` и `refresh_token` остаются секретами.
+# Счётчики токенов моделей и лимиты расхода — метрики, а не секреты.
 TOKEN_COUNTER_KEYS = frozenset(
     {
         "input_tokens",
@@ -38,18 +32,39 @@ TOKEN_COUNTER_KEYS = frozenset(
         "reasoning_tokens",
         "cache_read_tokens",
         "cache_write_tokens",
+        "cache_creation_tokens",
         "tokens",
         "spent_tokens",
     }
 )
 
-# Значения, которые выглядят как секрет, даже если имя поля не совпало с шаблоном.
+# Многострочные шаблоны секретов в произвольных текстах (логи, трейсбеки, вывод тулзов).
+# Порядок важен: PEM-блок и URL-креды обрабатываются до коротких токенов.
+_PEM_BLOCK_PATTERN = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
+)
+_URL_CREDENTIALS_PATTERN = re.compile(
+    r"\b((?:https?|postgres(?:ql)?|rediss?|amqps?|mysql|ftp|ssh)://)[^:/@\s]+:[^@\s]+@",
+    re.IGNORECASE,
+)
+_QUERY_SECRET_PATTERN = re.compile(
+    r"([?&](?:token|access[_-]?token|refresh[_-]?token|api[_-]?key|apikey|secret|password|passwd|auth|key)=)[^&\s#\"']+",
+    re.IGNORECASE,
+)
+
 SENSITIVE_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"^(Bearer|Basic)s+S{8,}", re.IGNORECASE),
-    re.compile(r"^sk-[A-Za-z0-9_\-]{12,}$"),
-    re.compile(r"^ber_(pat|sess)_[A-Za-z0-9_\-]{12,}$"),
-    re.compile(r"^gh[pousr]_[A-Za-z0-9]{16,}$"),
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    _PEM_BLOCK_PATTERN,
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
+    re.compile(r"\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE),
+    re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_\-]{12,}"),
+    re.compile(r"\bber_(?:pat|sess)_[A-Za-z0-9_\-]{12,}"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{16,}"),
+    re.compile(r"\bglpat-[A-Za-z0-9_\-]{16,}"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\bAIza[0-9A-Za-z_\-]{28,}"),
+    re.compile(r"\bxox[baprs]-[0-9A-Za-z\-]{10,}"),
+    re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"),
 )
 
 
@@ -60,7 +75,23 @@ def is_sensitive_key(key: str) -> bool:
 
 
 def is_sensitive_value(value: str) -> bool:
+    if _URL_CREDENTIALS_PATTERN.search(value) is not None:
+        return True
+    if _QUERY_SECRET_PATTERN.search(value) is not None:
+        return True
     return any(pattern.search(value) for pattern in SENSITIVE_VALUE_PATTERNS)
+
+
+def redact_text(value: str) -> str:
+    """Маскирует все секретные вхождения внутри однострочного или многострочного текста."""
+
+    if not value:
+        return value
+    cleaned = _URL_CREDENTIALS_PATTERN.sub(rf"\1{MASK}@", value)
+    cleaned = _QUERY_SECRET_PATTERN.sub(rf"\1{MASK}", cleaned)
+    for pattern in SENSITIVE_VALUE_PATTERNS:
+        cleaned = pattern.sub(MASK, cleaned)
+    return cleaned
 
 
 # Сегменты пути, похожие на секреты: токены приглашений, сессий и ключи в URL.
@@ -75,19 +106,19 @@ def redact_value(value: str) -> str:
 
 
 def redact_path(path: str) -> str:
-    """Маскирует сегменты пути, похожие на секреты.
+    """Маскирует сегменты пути и query-параметры, похожие на секреты."""
 
-    Токены приглашений передаются в пути (`/api/auth/invites/<token>`), поэтому сырой путь
-    нельзя писать в логи и диагностику. Идентификаторы (UUID) остаются видимыми: они не
-    секрет и нужны для расследования инцидентов.
-    """
-
-    return "/".join(
+    base, sep, query = path.partition("?")
+    redacted_base = "/".join(
         MASK
         if segment and not _UUID_SEGMENT.match(segment) and _TOKEN_SEGMENT.match(segment)
         else segment
-        for segment in path.split("/")
+        for segment in base.split("/")
     )
+    if not sep:
+        return redacted_base
+    redacted_query = redact_text(f"?{query}")[1:]
+    return f"{redacted_base}?{redacted_query}"
 
 
 def redact(data: Any, *, _depth: int = 0) -> Any:
@@ -110,6 +141,6 @@ def redact(data: Any, *, _depth: int = 0) -> Any:
         if isinstance(data, (set, frozenset)):
             return type(data)(redacted)
         return redacted
-    if isinstance(data, str) and is_sensitive_value(data):
-        return MASK
+    if isinstance(data, str):
+        return redact_text(data)
     return data

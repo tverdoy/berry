@@ -33,6 +33,7 @@ from app.agent.turns import is_turn_cancelled
 from app.core.config import get_settings
 from app.core.db import get_session_factory
 from app.core.errors import ConflictError, NotFoundError, ValidationError
+from app.core.redaction import redact
 from app.events.publisher import publish
 from app.observability.metrics import record_approval
 from app.office.contracts import (
@@ -220,6 +221,7 @@ async def create_approval(
     )
     timeout = timeout_seconds if timeout_seconds is not None else _default_timeout(kind)
     moment = now or datetime.now(UTC)
+    redacted_args = redact(arguments) if arguments is not None else None
     approval = Approval(
         kind=kind,
         session_id=session_id,
@@ -227,6 +229,7 @@ async def create_approval(
         tool_call_id=tool_call_id,
         tool_name=tool_name,
         arguments=arguments,
+        arguments_redacted=redacted_args if isinstance(redacted_args, dict) else None,
         task_id=task_id,
         step_id=step_id,
         plan_version_id=plan_version_id,

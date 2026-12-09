@@ -34,7 +34,7 @@ from app.core.config import Settings, get_settings
 from app.core.db import session_scope
 from app.core.errors import ServiceUnavailableError
 from app.core.logging import get_logger
-from app.core.redaction import MASK
+from app.core.redaction import MASK, redact
 from app.events.publisher import publish
 from app.observability.metrics import record_tool_call, tool_metric_label
 from app.observability.tracing import start_span
@@ -239,6 +239,7 @@ class TurnToolExecutor:
         """
 
         async with session_scope() as session:
+            redacted_args = redact(request.arguments)
             call = AgentToolCall(
                 session_id=self._scope.session_id,
                 turn_id=self._scope.turn_id,
@@ -248,6 +249,7 @@ class TurnToolExecutor:
                 name=request.name,
                 kind=kind,
                 arguments=request.arguments,
+                arguments_redacted=redacted_args if isinstance(redacted_args, dict) else {},
                 status=status,
                 mcp_server_id=mcp_server_id,
                 started_at=datetime.now(UTC),

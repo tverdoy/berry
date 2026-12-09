@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import ConflictError, ValidationError
+from app.core.errors import AuthenticationError, ConflictError, NotFoundError, ValidationError
 from app.identity.models import User
 from app.identity.passwords import (
     hash_password,
@@ -60,7 +60,13 @@ async def count_users(session: AsyncSession) -> int:
     return int((await session.execute(select(func.count()).select_from(User))).scalar_one())
 
 
-async def create_user(session: AsyncSession, *, username: str, password: str) -> User:
+async def create_user(
+    session: AsyncSession,
+    *,
+    username: str,
+    password: str,
+    is_superadmin: bool = False,
+) -> User:
     """Создаёт пользователя: пароль хешируется argon2id, открытый пароль не сохраняется."""
 
     normalized = validate_username(username)
@@ -69,6 +75,7 @@ async def create_user(session: AsyncSession, *, username: str, password: str) ->
         username=normalized,
         password_hash=await hash_password_async(password),
         is_active=True,
+        is_superadmin=is_superadmin,
     )
     try:
         # Savepoint: конфликт откатывает только эту вставку, а не всю транзакцию запроса.
@@ -94,4 +101,49 @@ async def authenticate(session: AsyncSession, *, username: str, password: str) -
         return None
     if not await verify_password_async(user.password_hash, password):
         return None
+    return user
+
+
+async def change_password(
+    session: AsyncSession,
+    *,
+    user: User,
+    current_password: str,
+    new_password: str,
+) -> None:
+    """Меняет пароль пользователя после проверки текущего пароля."""
+
+    if not await verify_password_async(user.password_hash, current_password):
+        raise AuthenticationError("Текущий пароль указан неверно")
+    validate_password_strength(new_password)
+    user.password_hash = await hash_password_async(new_password)
+    await session.flush()
+
+
+async def deactivate_user(session: AsyncSession, *, user_id: uuid.UUID) -> User:
+    """Деактивирует пользователя, защищая последнего активного суперадминистратора."""
+
+    user = (
+        await session.execute(select(User).where(User.id == user_id).with_for_update())
+    ).scalar_one_or_none()
+    if user is None:
+        raise NotFoundError("Пользователь не найден")
+    if user.is_superadmin and user.is_active:
+        # Блокируем все активные записи суперадминов, чтобы исключить гонку деактивации.
+        active_superadmins = list(
+            (
+                await session.execute(
+                    select(User.id)
+                    .where(User.is_superadmin.is_(True), User.is_active.is_(True))
+                    .order_by(User.id)
+                    .with_for_update()
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if len(active_superadmins) <= 1:
+            raise ConflictError("Нельзя деактивировать последнего активного суперадминистратора")
+    user.is_active = False
+    await session.flush()
     return user

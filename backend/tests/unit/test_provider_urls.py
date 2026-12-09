@@ -129,11 +129,54 @@ async def test_unresolvable_host_is_rejected(monkeypatch: pytest.MonkeyPatch) ->
         ("172.16.0.1", True),
         ("192.168.0.1", True),
         ("169.254.1.1", True),
+        ("169.254.169.254", True),
+        ("100.64.0.1", True),
+        ("100.100.100.200", True),
         ("0.0.0.0", True),
         ("::1", True),
+        ("fec0::1", True),
+        ("::ffff:169.254.169.254", True),
+        ("::ffff:100.64.0.1", True),
         ("93.184.216.34", False),
         ("2606:2800:220:1:248:1893:25c8:1946", False),
     ],
 )
 def test_blocked_address_detection(address: str, blocked: bool) -> None:
     assert is_blocked_address(address) is blocked
+
+
+async def test_pinned_ssrf_transport_connects_to_resolved_ip_preserving_host_and_sni(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+    from app.agent.urls import PinnedSSRFTransport
+
+    _resolve_to(monkeypatch, PUBLIC_ADDRESS)
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    transport = PinnedSSRFTransport(inner=httpx.MockTransport(handler))
+    async with httpx.AsyncClient(transport=transport, follow_redirects=False) as client:
+        resp = await client.get("https://api.example.com/v1/models")
+
+    assert resp.status_code == 200
+    assert len(captured) == 1
+    assert captured[0].url.host == PUBLIC_ADDRESS
+    assert captured[0].headers["host"] == "api.example.com"
+    assert captured[0].extensions.get("sni_hostname") == b"api.example.com"
+
+
+async def test_pinned_ssrf_transport_blocks_dns_rebinding_to_cgnat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+    from app.agent.urls import PinnedSSRFTransport
+
+    _resolve_to(monkeypatch, "100.100.100.200")
+    transport = PinnedSSRFTransport(inner=httpx.MockTransport(lambda req: httpx.Response(200)))
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(ValidationError, match="приватную"):
+            await client.get("https://rebind.example.com/v1/models")

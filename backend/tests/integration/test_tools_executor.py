@@ -25,7 +25,7 @@ from app.agent.models import (
     AgentTurn,
     ModelProvider,
 )
-from app.agent.providers import provider_aad
+from app.agent.providers import provider_v2_aad
 from app.core.config import Settings
 from app.core.crypto import encrypt_secret, mask_secret
 from app.core.db import session_scope
@@ -693,7 +693,10 @@ async def test_secret_in_result_is_masked(
             name="OpenAI",
             type="openai_compatible",
             base_url="https://api.example.com/v1",
-            encrypted_key=encrypt_secret(PROVIDER_SECRET, aad=provider_aad(provider_id)),
+            encrypted_key=encrypt_secret(
+                PROVIDER_SECRET,
+                aad=provider_v2_aad(workspace_id=workspace_id, provider_id=provider_id),
+            ),
             key_mask=mask_secret(PROVIDER_SECRET),
             enabled=True,
         )

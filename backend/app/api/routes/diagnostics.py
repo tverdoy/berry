@@ -12,11 +12,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_actor
 from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
-from app.core.errors import PermissionDeniedError
 from app.core.logging import log_records
 from app.events.reader import EventScope, find_by_correlation_id
 from app.identity.models import Membership
-from app.identity.policy import ActorContext
+from app.identity.policy import Action, ActorContext, authorize_superadmin
 from app.observability.diagnostics import span_records, trace_ids_for
 
 router = APIRouter(
@@ -45,8 +44,7 @@ async def diagnostics(
     Доступно владельцам установки: логи и события могут относиться к разным workspace.
     """
 
-    if not actor.is_installation_owner:
-        raise PermissionDeniedError("Диагностика доступна владельцам установки")
+    await authorize_superadmin(actor, Action.DIAGNOSTICS_READ, resource_type="diagnostics")
 
     workspace_ids = frozenset(
         (

@@ -1,7 +1,8 @@
-"""Policy-слой RBAC: единственное место проверки прав на workspace и project.
+"""Policy-слой RBAC: единственное место проверки прав на workspace, project и суперадмина.
 
 Обработчики не проверяют роли напрямую. Отказ в доступе публикуется событием
-`identity.access_denied`, а запрос к чужому workspace не раскрывает его существование.
+`identity.access_denied`, а запрос к чужому workspace или недоступному `restricted`-проекту
+не раскрывает их существование (404).
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from app.identity.roles import Role
 
 class Action(StrEnum):
     WORKSPACE_READ = "workspace.read"
+    WORKSPACE_CREATE = "workspace.create"
     WORKSPACE_UPDATE = "workspace.update"
     WORKSPACE_DELETE = "workspace.delete"
     MEMBER_READ = "member.read"
@@ -36,6 +38,7 @@ class Action(StrEnum):
     PROJECT_CREATE = "project.create"
     PROJECT_UPDATE = "project.update"
     PROJECT_DELETE = "project.delete"
+    PROJECT_MEMBER_MANAGE = "project_member.manage"
     TASK_CREATE = "task.create"
     EVENTS_READ = "events.read"
     PROVIDER_READ = "provider.read"
@@ -46,37 +49,47 @@ class Action(StrEnum):
     TOOL_MANAGE = "tool.manage"
     APPROVAL_READ = "approval.read"
     APPROVAL_DECIDE = "approval.decide"
+    APPROVAL_DECIDE_TOOL = "approval.decide_tool"
+    APPROVAL_DECIDE_PLAN = "approval.decide_plan"
+    APPROVAL_DECIDE_ACCEPTANCE = "approval.decide_acceptance"
     REPOSITORY_READ = "repository.read"
     REPOSITORY_MANAGE = "repository.manage"
     MCP_READ = "mcp.read"
     MCP_MANAGE = "mcp.manage"
-    # Phase 4: задачи, роли, вопросы, артефакты и уведомления офиса (D12).
+    ENVIRONMENT_READ = "environment.read"
+    ENVIRONMENT_MANAGE = "environment.manage"
     TASK_READ = "task.read"
     TASK_WRITE = "task.write"
     QUESTION_READ = "question.read"
     QUESTION_ANSWER = "question.answer"
     ROLE_READ = "role.read"
+    ROLE_MANAGE = "role.manage"
     ARTIFACT_READ = "artifact.read"
+    ARTIFACT_WRITE = "artifact.write"
     NOTIFICATION_READ = "notification.read"
     NOTIFICATION_WRITE = "notification.write"
-    # Phase 5: планы, версии, прогоны, попытки и бюджет движка (D14).
     WORKFLOW_READ = "workflow.read"
     WORKFLOW_WRITE = "workflow.write"
-    # Phase 7: метрики и находки COO, предложения улучшения и их триаж (D14).
+    WORKFLOW_BUDGET_UNCAP = "workflow.budget_uncap"
     COO_READ = "coo.read"
     COO_RUN = "coo.run"
     IMP_READ = "imp.read"
     IMP_TRIAGE = "imp.triage"
-    # Phase 6: чтение реестра поверхностей интерфейса (D14).
     SURFACE_READ = "surface.read"
+    DIAGNOSTICS_READ = "diagnostics.read"
+    ADMIN_USER_MANAGE = "admin.user_manage"
 
 
 _ALL_ROLES = frozenset(Role)
 _MANAGERS = frozenset({Role.OWNER, Role.ADMIN})
+_WRITERS = frozenset({Role.OWNER, Role.ADMIN, Role.MEMBER})
 
-# Таблица прав: действие -> роли, которым оно разрешено.
+# Таблица прав: действие -> роли, которым оно разрешено по умолчанию.
+# Исключение: `APPROVAL_DECIDE_ACCEPTANCE` дополнительно разрешает `member`, если у проекта
+# явно включён флаг `projects.allow_member_acceptance = true`.
 ROLE_PERMISSIONS: dict[Action, frozenset[Role]] = {
     Action.WORKSPACE_READ: _ALL_ROLES,
+    Action.WORKSPACE_CREATE: _ALL_ROLES,
     Action.WORKSPACE_UPDATE: _MANAGERS,
     Action.WORKSPACE_DELETE: frozenset({Role.OWNER}),
     Action.MEMBER_READ: _ALL_ROLES,
@@ -89,53 +102,53 @@ ROLE_PERMISSIONS: dict[Action, frozenset[Role]] = {
     Action.PROJECT_CREATE: _MANAGERS,
     Action.PROJECT_UPDATE: _MANAGERS,
     Action.PROJECT_DELETE: _MANAGERS,
-    Action.TASK_CREATE: frozenset({Role.OWNER, Role.ADMIN, Role.MEMBER}),
+    Action.PROJECT_MEMBER_MANAGE: _MANAGERS,
+    Action.TASK_CREATE: _WRITERS,
     Action.EVENTS_READ: _ALL_ROLES,
     Action.PROVIDER_READ: _ALL_ROLES,
     Action.PROVIDER_MANAGE: _MANAGERS,
     Action.AGENT_SESSION_READ: _ALL_ROLES,
-    Action.AGENT_SESSION_WRITE: frozenset({Role.OWNER, Role.ADMIN, Role.MEMBER}),
-    # Phase 3: каталог тулзов и политика проекта (D13).
+    Action.AGENT_SESSION_WRITE: _WRITERS,
     Action.TOOL_READ: _ALL_ROLES,
     Action.TOOL_MANAGE: _MANAGERS,
-    # Ожидание и решение подтверждения опасного вызова (D13).
     Action.APPROVAL_READ: _ALL_ROLES,
     Action.APPROVAL_DECIDE: _MANAGERS,
-    # Настройки репозитория проекта: чтение — всем ролям, изменение — owner и admin (D13).
+    Action.APPROVAL_DECIDE_TOOL: _MANAGERS,
+    Action.APPROVAL_DECIDE_PLAN: _MANAGERS,
+    Action.APPROVAL_DECIDE_ACCEPTANCE: _MANAGERS,
     Action.REPOSITORY_READ: _ALL_ROLES,
     Action.REPOSITORY_MANAGE: _MANAGERS,
-    # MCP-серверы проекта (D13).
     Action.MCP_READ: _ALL_ROLES,
     Action.MCP_MANAGE: _MANAGERS,
-    # Phase 4 (D12): чтение задач, вопросов, каталога ролей, артефактов и своих уведомлений
-    # доступно всем ролям; комментарий, запуск шага, отмена задачи и ответ на вопрос —
-    # owner, admin и member. Приёмка задачи решается существующим approval.decide.
+    Action.ENVIRONMENT_READ: _ALL_ROLES,
+    Action.ENVIRONMENT_MANAGE: _MANAGERS,
     Action.TASK_READ: _ALL_ROLES,
-    Action.TASK_WRITE: frozenset({Role.OWNER, Role.ADMIN, Role.MEMBER}),
+    Action.TASK_WRITE: _WRITERS,
     Action.QUESTION_READ: _ALL_ROLES,
-    Action.QUESTION_ANSWER: frozenset({Role.OWNER, Role.ADMIN, Role.MEMBER}),
+    Action.QUESTION_ANSWER: _WRITERS,
     Action.ROLE_READ: _ALL_ROLES,
+    Action.ROLE_MANAGE: _MANAGERS,
     Action.ARTIFACT_READ: _ALL_ROLES,
+    Action.ARTIFACT_WRITE: _WRITERS,
     Action.NOTIFICATION_READ: _ALL_ROLES,
     Action.NOTIFICATION_WRITE: _ALL_ROLES,
-    # Phase 5 (D14): чтение плана, версий, прогона и попыток доступно всем ролям; создание
-    # версии плана, перезапуск прогона и изменение бюджета — owner, admin и member.
-    # Подтверждение новой версии плана решается существующим approval.decide.
     Action.WORKFLOW_READ: _ALL_ROLES,
-    Action.WORKFLOW_WRITE: frozenset({Role.OWNER, Role.ADMIN, Role.MEMBER}),
-    # Phase 7 (D14): метрики и находки не содержат приватных текстов, поэтому видны всей
-    # команде; запуск анализа — owner и admin; триаж IMP — owner, admin и member.
+    Action.WORKFLOW_WRITE: _WRITERS,
+    Action.WORKFLOW_BUDGET_UNCAP: _MANAGERS,
     Action.COO_READ: _ALL_ROLES,
     Action.COO_RUN: _MANAGERS,
     Action.IMP_READ: _ALL_ROLES,
-    Action.IMP_TRIAGE: frozenset({Role.OWNER, Role.ADMIN, Role.MEMBER}),
-    # Реестр поверхностей проекта читают все роли workspace (D14).
+    Action.IMP_TRIAGE: _MANAGERS,
     Action.SURFACE_READ: _ALL_ROLES,
+    # Системные действия суперадмина: через обычную роль workspace не выдаются.
+    Action.DIAGNOSTICS_READ: frozenset(),
+    Action.ADMIN_USER_MANAGE: frozenset(),
 }
 
 # Область прав personal access token, требуемая для действия.
 ACTION_SCOPES: dict[Action, str] = {
     Action.WORKSPACE_READ: "workspaces:read",
+    Action.WORKSPACE_CREATE: "workspaces:write",
     Action.WORKSPACE_UPDATE: "workspaces:write",
     Action.WORKSPACE_DELETE: "workspaces:write",
     Action.MEMBER_READ: "members:read",
@@ -148,6 +161,7 @@ ACTION_SCOPES: dict[Action, str] = {
     Action.PROJECT_CREATE: "projects:write",
     Action.PROJECT_UPDATE: "projects:write",
     Action.PROJECT_DELETE: "projects:write",
+    Action.PROJECT_MEMBER_MANAGE: "projects:write",
     Action.TASK_CREATE: "tasks:write",
     Action.EVENTS_READ: "events:read",
     Action.PROVIDER_READ: "providers:read",
@@ -158,25 +172,35 @@ ACTION_SCOPES: dict[Action, str] = {
     Action.TOOL_MANAGE: "tools:write",
     Action.APPROVAL_READ: "approvals:read",
     Action.APPROVAL_DECIDE: "approvals:write",
+    Action.APPROVAL_DECIDE_TOOL: "approvals:write",
+    Action.APPROVAL_DECIDE_PLAN: "approvals:write",
+    Action.APPROVAL_DECIDE_ACCEPTANCE: "approvals:write",
     Action.REPOSITORY_READ: "repositories:read",
     Action.REPOSITORY_MANAGE: "repositories:write",
     Action.MCP_READ: "mcp:read",
     Action.MCP_MANAGE: "mcp:write",
+    Action.ENVIRONMENT_READ: "environments:read",
+    Action.ENVIRONMENT_MANAGE: "environments:write",
     Action.TASK_READ: "tasks:read",
     Action.TASK_WRITE: "tasks:write",
     Action.QUESTION_READ: "questions:read",
     Action.QUESTION_ANSWER: "questions:write",
     Action.ROLE_READ: "roles:read",
+    Action.ROLE_MANAGE: "roles:write",
     Action.ARTIFACT_READ: "artifacts:read",
+    Action.ARTIFACT_WRITE: "artifacts:write",
     Action.NOTIFICATION_READ: "notifications:read",
     Action.NOTIFICATION_WRITE: "notifications:write",
     Action.WORKFLOW_READ: "workflows:read",
     Action.WORKFLOW_WRITE: "workflows:write",
+    Action.WORKFLOW_BUDGET_UNCAP: "workflows:write",
     Action.COO_READ: "coo:read",
     Action.COO_RUN: "coo:write",
     Action.IMP_READ: "imp:read",
     Action.IMP_TRIAGE: "imp:write",
     Action.SURFACE_READ: "surfaces:read",
+    Action.DIAGNOSTICS_READ: "diagnostics:read",
+    Action.ADMIN_USER_MANAGE: "admin:write",
 }
 
 TOKEN_SCOPES: frozenset[str] = frozenset(ACTION_SCOPES.values())
@@ -191,7 +215,7 @@ class ActorContext:
     session_id: uuid.UUID | None = None
     csrf_token: str | None = None
     token_scopes: frozenset[str] | None = None
-    is_installation_owner: bool = False
+    is_superadmin: bool = False
 
     @property
     def is_token(self) -> bool:
@@ -230,17 +254,6 @@ async def get_membership(
         )
     )
     return result.scalar_one_or_none()
-
-
-async def is_installation_owner(session: AsyncSession, *, user_id: uuid.UUID) -> bool:
-    """Владелец установки — пользователь с ролью owner хотя бы в одном workspace."""
-
-    result = await session.execute(
-        select(Membership.id)
-        .where(Membership.user_id == user_id, Membership.role == Role.OWNER.value)
-        .limit(1)
-    )
-    return result.first() is not None
 
 
 async def get_project_for_actor(
@@ -298,6 +311,55 @@ async def _deny(
     raise error
 
 
+async def authorize_token_scope(
+    actor: ActorContext,
+    action: Action,
+    *,
+    resource_type: str = "global",
+    resource_id: uuid.UUID | None = None,
+) -> None:
+    """Проверяет область PAT для маршрутов вне конкретного workspace (с аудитом отказа)."""
+
+    if not scope_allows(actor.token_scopes, action):
+        await _deny(
+            actor=actor,
+            action=action,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            reason="missing_token_scope",
+            error=PermissionDeniedError("Токен не покрывает область прав действия"),
+        )
+
+
+async def authorize_superadmin(
+    actor: ActorContext,
+    action: Action,
+    *,
+    resource_type: str = "system",
+    resource_id: uuid.UUID | None = None,
+) -> None:
+    """Проверяет статус суперадминистратора установки и область PAT (с аудитом отказа)."""
+
+    if not actor.is_superadmin:
+        await _deny(
+            actor=actor,
+            action=action,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            reason="not_superadmin",
+            error=PermissionDeniedError("Действие доступно только суперадминистратору установки"),
+        )
+    if not scope_allows(actor.token_scopes, action):
+        await _deny(
+            actor=actor,
+            action=action,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            reason="missing_token_scope",
+            error=PermissionDeniedError("Токен не покрывает область прав действия"),
+        )
+
+
 async def authorize(
     session: AsyncSession,
     actor: ActorContext,
@@ -346,7 +408,17 @@ async def authorize(
                 error=NotFoundError("Проект не найден"),
             )
 
-    if not role_allows(role, action):
+    allowed = role_allows(role, action)
+    if (
+        not allowed
+        and action == Action.APPROVAL_DECIDE_ACCEPTANCE
+        and role == Role.MEMBER
+        and project is not None
+        and project.allow_member_acceptance
+    ):
+        allowed = True
+
+    if not allowed:
         await _deny(
             actor=actor,
             action=action,

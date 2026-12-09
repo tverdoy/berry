@@ -24,6 +24,7 @@ policy-слой (`app/identity/policy.py`); обработчики роли не
 | Действие | owner | admin | member | viewer | Scope токена |
 |---|---|---|---|---|---|
 | `workspace.read` | ✓ | ✓ | ✓ | ✓ | `workspaces:read` |
+| `workspace.create` | ✓ | ✓ | ✓ | ✓ | `workspaces:write` |
 | `workspace.update` | ✓ | ✓ | — | — | `workspaces:write` |
 | `workspace.delete` | ✓ | — | — | — | `workspaces:write` |
 | `member.read` | ✓ | ✓ | ✓ | ✓ | `members:read` |
@@ -36,6 +37,7 @@ policy-слой (`app/identity/policy.py`); обработчики роли не
 | `project.create` | ✓ | ✓ | — | — | `projects:write` |
 | `project.update` | ✓ | ✓ | — | — | `projects:write` |
 | `project.delete` | ✓ | ✓ | — | — | `projects:write` |
+| `project_member.manage` | ✓ | ✓ | — | — | `projects:write` |
 | `task.create` | ✓ | ✓ | ✓ | — | `tasks:write` |
 | `events.read` | ✓ | ✓ | ✓ | ✓ | `events:read` |
 | `provider.read` | ✓ | ✓ | ✓ | ✓ | `providers:read` |
@@ -46,25 +48,35 @@ policy-слой (`app/identity/policy.py`); обработчики роли не
 | `tool.manage` | ✓ | ✓ | — | — | `tools:write` |
 | `approval.read` | ✓ | ✓ | ✓ | ✓ | `approvals:read` |
 | `approval.decide` | ✓ | ✓ | — | — | `approvals:write` |
+| `approval.decide_tool` | ✓ | ✓ | — | — | `approvals:write` |
+| `approval.decide_plan` | ✓ | ✓ | — | — | `approvals:write` |
+| `approval.decide_acceptance` | ✓ | ✓ | опционально (`allow_member_acceptance`) | — | `approvals:write` |
 | `repository.read` | ✓ | ✓ | ✓ | ✓ | `repositories:read` |
 | `repository.manage` | ✓ | ✓ | — | — | `repositories:write` |
 | `mcp.read` | ✓ | ✓ | ✓ | ✓ | `mcp:read` |
 | `mcp.manage` | ✓ | ✓ | — | — | `mcp:write` |
+| `environment.read` | ✓ | ✓ | ✓ | ✓ | `environments:read` |
+| `environment.manage` | ✓ | ✓ | — | — | `environments:write` |
 | `task.read` | ✓ | ✓ | ✓ | ✓ | `tasks:read` |
 | `task.write` | ✓ | ✓ | ✓ | — | `tasks:write` |
 | `question.read` | ✓ | ✓ | ✓ | ✓ | `questions:read` |
 | `question.answer` | ✓ | ✓ | ✓ | — | `questions:write` |
 | `role.read` | ✓ | ✓ | ✓ | ✓ | `roles:read` |
+| `role.manage` | ✓ | ✓ | — | — | `roles:write` |
 | `artifact.read` | ✓ | ✓ | ✓ | ✓ | `artifacts:read` |
+| `artifact.write` | ✓ | ✓ | ✓ | — | `artifacts:write` |
 | `notification.read` | ✓ | ✓ | ✓ | ✓ | `notifications:read` |
 | `notification.write` | ✓ | ✓ | ✓ | ✓ | `notifications:write` |
 | `workflow.read` | ✓ | ✓ | ✓ | ✓ | `workflows:read` |
 | `workflow.write` | ✓ | ✓ | ✓ | — | `workflows:write` |
+| `workflow.budget_uncap` | ✓ | ✓ | — | — | `workflows:write` |
 | `coo.read` | ✓ | ✓ | ✓ | ✓ | `coo:read` |
 | `coo.run` | ✓ | ✓ | — | — | `coo:write` |
 | `imp.read` | ✓ | ✓ | ✓ | ✓ | `imp:read` |
-| `imp.triage` | ✓ | ✓ | ✓ | — | `imp:write` |
+| `imp.triage` | ✓ | ✓ | — | — | `imp:write` |
 | `surface.read` | ✓ | ✓ | ✓ | ✓ | `surfaces:read` |
+| `diagnostics.read` | суперадмин (`is_superadmin`) | — | — | — | `diagnostics:read` |
+| `admin.user_manage` | суперадмин (`is_superadmin`) | — | — | — | `admin:write` |
 
 Правила, которые не выражаются таблицей:
 
@@ -226,7 +238,21 @@ owner, admin и member. Участник видит только свои уве
 `identity.session_revoked`, `identity.access_denied`, `identity.role_changed`,
 `identity.membership_removed`, `identity.invite_issued`, `identity.invite_revoked`,
 `identity.invite_accepted`, `identity.token_issued`, `identity.token_revoked`,
-`identity.bootstrap_completed`.
+`identity.bootstrap_completed`, `project.member_added`, `project.member_removed`,
+`access.user_deactivated`, `access.password_changed`.
+
+## Суперадминистратор установки и криптография v2
+
+- Статус суперадминистратора (`users.is_superadmin`) отделён от роли `owner` отдельного workspace:
+  выставляется только при первичном bootstrap. Создание собственного workspace не даёт доступа к
+  `/api/diagnostics/{correlation_id}`, глобальным событиям чужих пользователей и
+  `POST /api/admin/users/{id}/deactivate`.
+- Последнего активного суперадминистратора нельзя деактивировать (409).
+- Управление участниками закрытых (`restricted`) проектов идёт через `GET/POST/DELETE /api/projects/{id}/members`
+  (`project_member.manage`); удаление участника из workspace очищает его записи `project_members`.
+- Смена собственного пароля (`POST /api/auth/password`) отзывает остальные сессии и все PAT пользователя.
+- Шифрование секретов at rest использует формат `v2.<kid>...` с ротацией через `BERRY_MASTER_KEYS` и
+  утилитой `python -m app.cli.crypto rewrap` (с обратной совместимостью legacy `v1.`).
 
 К классу `audit` также относятся события конфигурации провайдеров моделей: `provider.created`,
 `provider.updated`, `provider.deleted`, `provider.model_created`, `provider.model_updated`,
@@ -265,7 +291,7 @@ owner, admin и member. Участник видит только свои уве
 
 | Что проверяется | Тест |
 |---|---|
-| Таблица прав в этом документе совпадает с policy-слоем | `tests/unit/test_access_doc.py::test_access_doc_matches_policy_matrix` |
+| Таблица прав в этом документе совпадает с policy-слоем | `scripts/check_docs.py --only access` |
 | Матрица прав по спецификации | `tests/unit/test_policy.py` |
 | Области прав токенов | `tests/unit/test_policy.py::test_scope_allows_enforces_token_scope` |
 | Хеширование пароля и отсутствие открытого пароля | `tests/unit/test_passwords.py`, `tests/integration/test_identity_bootstrap.py::test_password_is_never_stored_in_plaintext` |

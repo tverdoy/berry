@@ -22,20 +22,35 @@ from app.agent.models import (
     ProviderModel,
 )
 from app.agent.urls import validate_provider_base_url
-from app.core.crypto import decrypt_secret, encrypt_secret, mask_secret
+from app.core.crypto import build_secret_aad, decrypt_secret, encrypt_secret, mask_secret
 from app.core.errors import ConflictError, NotFoundError, ValidationError
 
 
 def provider_aad(provider_id: uuid.UUID) -> str:
-    """AAD связывает шифротекст ключа с провайдером: перенос строки не подменит ключ."""
+    """Legacy v1 AAD ключа провайдера."""
 
     return f"model_provider:{provider_id}"
 
 
-def provider_api_key(provider: ModelProvider) -> str:
-    """Расшифровывает ключ провайдера на время вызова модели."""
+def provider_v2_aad(*, workspace_id: uuid.UUID, provider_id: uuid.UUID) -> str:
+    """Структурированный v2 AAD ключа провайдера с привязкой к workspace."""
 
-    return decrypt_secret(provider.encrypted_key, aad=provider_aad(provider.id))
+    return build_secret_aad(
+        workspace_id=workspace_id,
+        project_id=None,
+        entity_type="model_provider",
+        entity_id=provider_id,
+    )
+
+
+def provider_api_key(provider: ModelProvider) -> str:
+    """Расшифровывает ключ провайдера на время вызова модели (v2 и обратная совместимость v1)."""
+
+    return decrypt_secret(
+        provider.encrypted_key,
+        aad=provider_v2_aad(workspace_id=provider.workspace_id, provider_id=provider.id),
+        legacy_v1_aad=provider_aad(provider.id),
+    )
 
 
 def _validate_provider_type(provider_type: str) -> str:
@@ -70,7 +85,10 @@ async def create_provider(
         name=name,
         type=provider_type,
         base_url=url,
-        encrypted_key=encrypt_secret(api_key, aad=provider_aad(provider_id)),
+        encrypted_key=encrypt_secret(
+            api_key,
+            aad=provider_v2_aad(workspace_id=workspace_id, provider_id=provider_id),
+        ),
         key_mask=mask_secret(api_key),
         enabled=enabled,
     )
@@ -109,7 +127,10 @@ async def update_provider(
     if api_key is not None:
         if not api_key:
             raise ValidationError("API-ключ провайдера не может быть пустым")
-        provider.encrypted_key = encrypt_secret(api_key, aad=provider_aad(provider.id))
+        provider.encrypted_key = encrypt_secret(
+            api_key,
+            aad=provider_v2_aad(workspace_id=provider.workspace_id, provider_id=provider.id),
+        )
         provider.key_mask = mask_secret(api_key)
         # В событие попадает только имя поля: значение ключа не публикуется.
         changed.append("api_key")

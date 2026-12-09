@@ -35,6 +35,7 @@ from app.api.routes.queues import workflow_run_status
 from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
 from app.core.errors import ConflictError, NotFoundError, ValidationError
+from app.core.redaction import redact
 from app.identity.models import Membership, Project
 from app.identity.policy import Action, ActorContext, authorize
 from app.identity.roles import Role
@@ -43,6 +44,7 @@ from app.office.approvals import DECISIONS, decide_approval
 from app.office.contracts import (
     APPROVAL_EXPIRED,
     APPROVAL_KIND_PLAN_CHANGE,
+    APPROVAL_KIND_TASK_ACCEPTANCE,
     APPROVAL_KINDS,
     APPROVAL_STATUSES,
 )
@@ -119,6 +121,11 @@ class ApprovalDecisionRequest(BaseModel):
 def _queue_item(approval: Approval, *, project_id: uuid.UUID) -> ApprovalQueueItem:
     """Подтверждение в ответе API: поля вида зависят от `kind` (D6)."""
 
+    safe_args = (
+        approval.arguments_redacted
+        if approval.arguments_redacted is not None
+        else (redact(approval.arguments) if approval.arguments is not None else None)
+    )
     return ApprovalQueueItem(
         id=approval.id,
         kind=approval.kind,
@@ -136,7 +143,7 @@ def _queue_item(approval: Approval, *, project_id: uuid.UUID) -> ApprovalQueueIt
         session_id=approval.session_id,
         turn_id=approval.turn_id,
         tool_call_id=approval.tool_call_id,
-        arguments=approval.arguments,
+        arguments=safe_args if isinstance(safe_args, dict) else None,
         run_id=approval.run_id,
         plan_version_id=approval.plan_version_id,
     )
@@ -304,10 +311,16 @@ async def decide_approval_endpoint(
     """
 
     approval, workspace_id, project_id = await _approval_context(session, approval_id=approval_id)
+    if approval.kind == APPROVAL_KIND_PLAN_CHANGE:
+        decide_action = Action.APPROVAL_DECIDE_PLAN
+    elif approval.kind == APPROVAL_KIND_TASK_ACCEPTANCE:
+        decide_action = Action.APPROVAL_DECIDE_ACCEPTANCE
+    else:
+        decide_action = Action.APPROVAL_DECIDE_TOOL
     await authorize(
         session,
         actor,
-        Action.APPROVAL_DECIDE,
+        decide_action,
         workspace_id=workspace_id,
         project_id=project_id,
     )

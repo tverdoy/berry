@@ -74,15 +74,23 @@ async def revoke_session(session: AsyncSession, session_id: uuid.UUID) -> Sessio
     return row
 
 
-async def revoke_user_sessions(session: AsyncSession, *, user_id: uuid.UUID) -> int:
-    """Отзывает все активные сессии пользователя. Возвращает их число."""
+async def revoke_user_sessions(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    except_session_id: uuid.UUID | None = None,
+) -> int:
+    """Отзывает все активные сессии пользователя (опционально кроме текущей)."""
 
     now = _now()
-    result = await session.execute(
+    stmt = (
         update(Session)
         .where(Session.user_id == user_id, Session.revoked_at.is_(None))
         .values(revoked_at=now)
     )
+    if except_session_id is not None:
+        stmt = stmt.where(Session.id != except_session_id)
+    result = await session.execute(stmt)
     return result.rowcount if isinstance(result, CursorResult) else 0
 
 

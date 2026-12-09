@@ -45,7 +45,7 @@ async def bootstrap(
     if await count_users(session) > 0:
         raise ConflictError("Установка уже инициализирована: bootstrap недоступен")
 
-    user = await create_user(session, username=username, password=password)
+    user = await create_user(session, username=username, password=password, is_superadmin=True)
     workspace = await create_workspace(session, name=workspace_name, created_by=user.id)
     membership = (
         await session.execute(

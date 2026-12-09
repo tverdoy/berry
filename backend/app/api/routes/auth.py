@@ -14,7 +14,12 @@ from app.api.transactions import TransactionalRoute
 from app.core.config import get_settings
 from app.core.context import Actor
 from app.core.db import get_db_session
-from app.core.errors import AuthenticationError, NotFoundError, RateLimitedError
+from app.core.errors import (
+    AuthenticationError,
+    NotFoundError,
+    PermissionDeniedError,
+    RateLimitedError,
+)
 from app.events.publisher import publish
 from app.identity.audit import audit_key, publish_audit
 from app.identity.bootstrap import bootstrap, register_with_invite, registration_is_open
@@ -26,14 +31,16 @@ from app.identity.events import (
     GLOBAL_LOGOUT,
     GLOBAL_SESSION_REVOKED,
     INVITE_ACCEPTED,
+    PASSWORD_CHANGED,
     WORKSPACE_CREATED,
 )
 from app.identity.invites import get_invite_by_token, invite_status
 from app.identity.models import Session, User
 from app.identity.policy import ActorContext
 from app.identity.rate_limit import lockout_state, record_attempt
-from app.identity.sessions import create_session, revoke_session
-from app.identity.users import authenticate, normalize_username
+from app.identity.sessions import create_session, revoke_session, revoke_user_sessions
+from app.identity.tokens import revoke_user_tokens
+from app.identity.users import authenticate, change_password, get_by_id, normalize_username
 from app.identity.workspaces import get_workspace, list_workspaces_for_user
 
 router = APIRouter(
@@ -58,6 +65,17 @@ class RegisterRequest(BaseModel):
     invite_token: str
     username: str
     password: str
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str
+
+
+class ChangePasswordResponse(BaseModel):
+    status: str = "ok"
+    sessions_revoked: int
+    tokens_revoked: int
 
 
 class UserResponse(BaseModel):
@@ -363,14 +381,58 @@ async def logout(
     return {"status": "ok"}
 
 
+@router.post(
+    "/password", response_model=ChangePasswordResponse, dependencies=[Depends(require_csrf)]
+)
+async def change_own_password(
+    payload: ChangePasswordRequest,
+    actor: ActorContext = Depends(get_actor),
+    session: AsyncSession = Depends(get_db_session),
+) -> ChangePasswordResponse:
+    """Смена собственного пароля из браузерной сессии с отзывом остальных сессий и всех PAT."""
+
+    if actor.is_token:
+        raise PermissionDeniedError("Смена пароля доступна только из браузерной сессии")
+    user = await get_by_id(session, actor.user_id)
+    if user is None or not user.is_active:
+        raise AuthenticationError("Пользователь не найден или деактивирован")
+    await change_password(
+        session,
+        user=user,
+        current_password=payload.current_password,
+        new_password=payload.new_password,
+    )
+    sessions_revoked = await revoke_user_sessions(
+        session, user_id=user.id, except_session_id=actor.session_id
+    )
+    tokens_revoked = await revoke_user_tokens(session, user_id=user.id)
+    await publish(
+        session,
+        event_type=PASSWORD_CHANGED,
+        payload={
+            "entity_id": str(user.id),
+            "sessions_revoked": sessions_revoked,
+            "tokens_revoked": tokens_revoked,
+        },
+        idempotency_key=audit_key(PASSWORD_CHANGED),
+        actor=actor.as_actor(),
+    )
+    return ChangePasswordResponse(
+        sessions_revoked=sessions_revoked,
+        tokens_revoked=tokens_revoked,
+    )
+
+
 @router.delete("/sessions/{session_id}", status_code=204, dependencies=[Depends(require_csrf)])
 async def revoke_own_session(
     session_id: uuid.UUID,
     actor: ActorContext = Depends(get_actor),
     session: AsyncSession = Depends(get_db_session),
 ) -> None:
-    """Отзыв собственной сессии."""
+    """Отзыв собственной сессии: доступен только из cookie-сессии, запрещён для PAT."""
 
+    if actor.is_token:
+        raise PermissionDeniedError("Отзыв сессии недоступен для personal access token")
     row = await session.get(Session, session_id)
     if row is None or row.user_id != actor.user_id:
         raise NotFoundError("Сессия не найдена")

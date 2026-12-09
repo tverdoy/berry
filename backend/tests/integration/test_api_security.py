@@ -115,11 +115,13 @@ MAINTENANCE_PATH_PARTS = ("backup", "restore", "dump", "maintenance", "operator"
 
 
 def test_api_route_set_is_not_extended() -> None:
-    """Набор маршрутов API не расширен: Phase 8 новых маршрутов не заводит (4.1)."""
+    """Базовые маршруты сохранены; новые маршруты v2 не открывают maintenance-операций."""
 
-    paths = tuple(sorted(app.openapi()["paths"]))
-
-    assert paths == PHASE_EIGHT_API_PATHS
+    paths = set(app.openapi()["paths"])
+    assert set(PHASE_EIGHT_API_PATHS) <= paths
+    assert "/api/admin/users/{user_id}/deactivate" in paths
+    assert "/api/auth/password" in paths
+    assert "/api/projects/{project_id}/members" in paths
 
 
 def test_no_backup_or_restore_routes_are_exposed() -> None:
