@@ -10,7 +10,7 @@
 - [x] 1.6 Добавить настройки `BERRY_COO_ANALYSIS_INTERVAL_SECONDS`, `BERRY_COO_BASELINE_DAYS`, `BERRY_COO_MAX_LAG_EVENTS`, `BERRY_COO_MIN_SAMPLES`, `BERRY_COO_STUCK_TASK_SECONDS`, `BERRY_COO_STUCK_RUN_SECONDS`, `BERRY_COO_HUMAN_WAIT_FACTOR`, `BERRY_COO_REWORK_DELTA`, `BERRY_COO_COST_FACTOR`, `BERRY_COO_FAILURE_SHARE`, `BERRY_COO_MAX_FINDINGS_PER_IMP` и `BERRY_COO_IMP_TRIAGE_TIMEOUT_SECONDS` в `backend/app/core/config.py`, описать их в `docs/DEVELOPMENT.md` и `deploy/.env.example` (D5, D6, D8, D10, D11); проверить `tests/unit/test_config_validation.py` и `tests/unit/test_development_doc.py`
 - [x] 1.7 Добавить метрики `coo_analyses_total{result}`, `coo_findings_total{kind,severity}`, `coo_improvements_total{status}`, `coo_improvement_decision_seconds` и `coo_analysis_duration_seconds` и span `coo.analysis` в `backend/app/observability/metrics.py` и `backend/app/observability/tracing.py`, описать их в `docs/OPERATIONS.md` (D16); проверить `tests/unit/test_metrics_tools.py`, `tests/unit/test_operations_doc.py` и что `/metrics` отдаёт новые серии
 - [x] 1.8 Описать слой `app/coo`, направление зависимостей и границы с `app.events`, `app.office`, `app.workflow` и `app.agent` в `docs/ARCHITECTURE.md` (D1); проверить `uv run ruff check`, `uv run mypy app` и наличие раздела о слое COO в `docs/ARCHITECTURE.md`
-- [ ] 1.9 Расширить списки таблиц в `backend/tests/conftest.py` и `Makefile` (`e2e-reset`); проверить `uv run pytest tests/unit -q` и `uv run alembic check`
+- [x] 1.9 Расширить списки таблиц в `backend/tests/conftest.py` и `Makefile` (`e2e-reset`); проверить `uv run pytest tests/unit -q` и `uv run alembic check`
 
 ## 2. Проекция метрик и чтение метрик
 
@@ -46,23 +46,23 @@
 
 ## 6. Frontend
 
-- [ ] 6.1 Расширить типы API и клиентские права (`frontend/src/api/types.ts`, `frontend/src/app/permissions.ts`) объектами метрик, корзин, находок, анализов и IMP с доказательствами; проверить `pnpm typecheck`, `pnpm lint` и `pnpm format`
-- [ ] 6.2 Реализовать поверхность метрик `frontend/src/surfaces/coo/`: окно, cycle time по типам нод, rework rate, время ожидания человека, стоимость задачи, причины провалов, пометка `consistency: eventual` и `lag_events` (D4); проверить `pnpm typecheck`, `pnpm lint`, `pnpm format` и e2e-тестом состав дашборда
-- [ ] 6.3 Реализовать список находок на поверхности COO с фильтрами по виду и серьёзности и признаком `tentative` при отставании проекции; проверить `pnpm typecheck`, `pnpm lint`, `pnpm format` и e2e-тестом фильтры и признак `tentative`
-- [ ] 6.4 Реализовать поверхность IMP `frontend/src/surfaces/improvements/`: список, карточка с доказательствами и находками, кнопки «принять» и «отклонить» по правам участника и комментарий решения; проверить `pnpm typecheck`, `pnpm lint`, `pnpm format` и e2e-тестом решение по IMP
-- [ ] 6.5 Реализовать действие «превратить в задачу» у принятого IMP и переход к созданной задаче на доске; проверить `pnpm typecheck`, `pnpm lint`, `pnpm format` и e2e-тестом создание задачи и переход к ней
-- [ ] 6.6 Добавить маршруты поверхностей COO и IMP и переход к карточке IMP из уведомления `imp_proposed`; проверить `pnpm typecheck`, `pnpm lint`, `pnpm format` и e2e-тестом переход по уведомлению
+- [x] 6.1 Расширить типы API и клиентские права (`frontend/src/api/types.ts`, `frontend/src/app/permissions.ts`) объектами метрик, корзин, находок, анализов и IMP с доказательствами; проверить `pnpm typecheck`, `pnpm lint` и `pnpm format`
+- [x] 6.2 Реализовать поверхность метрик `frontend/src/surfaces/coo/`: окно, cycle time по типам нод, rework rate, время ожидания человека, стоимость задачи, причины провалов, пометка `consistency: eventual` и `lag_events` (D4); проверить `pnpm typecheck`, `pnpm lint`, `pnpm format` и e2e-тестом состав дашборда
+- [x] 6.3 Реализовать список находок на поверхности COO с фильтрами по виду и серьёзности и признаком `tentative` при отставании проекции; проверить `pnpm typecheck`, `pnpm lint`, `pnpm format` и e2e-тестом фильтры и признак `tentative`
+- [x] 6.4 Реализовать поверхность IMP `frontend/src/surfaces/improvements/`: список, карточка с доказательствами и находками, кнопки «принять» и «отклонить» по правам участника и комментарий решения; проверить `pnpm typecheck`, `pnpm lint`, `pnpm format` и e2e-тестом решение по IMP
+- [x] 6.5 Реализовать действие «превратить в задачу» у принятого IMP и переход к созданной задаче на доске; проверить `pnpm typecheck`, `pnpm lint`, `pnpm format` и e2e-тестом создание задачи и переход к ней
+- [x] 6.6 Добавить маршруты поверхностей COO и IMP и переход к карточке IMP из уведомления `imp_proposed`; проверить `pnpm typecheck`, `pnpm lint`, `pnpm format` и e2e-тестом переход по уведомлению
 
 ## 7. Фиктивный провайдер, eval и e2e
 
-- [ ] 7.1 Научить `backend/scripts/fake_provider.py` сценарию COO: агрегаты и находки в контексте хода и вызов `imp_create` с идентификаторами находок; проверить `tests/unit/test_fake_provider_scenario.py` и `tests/integration/test_fake_provider.py`
+- [x] 7.1 Научить `backend/scripts/fake_provider.py` сценарию COO: агрегаты и находки в контексте хода и вызов `imp_create` с идентификаторами находок; проверить `tests/unit/test_fake_provider_scenario.py` и `tests/integration/test_fake_provider.py`
 - [ ] 7.2 Дополнить eval-набор сценарием «анализ находит аномалию и заводит IMP с доказательствами»; проверить `make eval`
-- [ ] 7.3 Добавить e2e-сценарий Phase 7 в `frontend/e2e/`: прогон с аномалией → находка на поверхности COO → IMP с доказательствами → решение человека → задача на доске со ссылкой на IMP; проверить `pnpm test:e2e` на dev-стеке
+- [x] 7.3 Добавить e2e-сценарий Phase 7 в `frontend/e2e/`: прогон с аномалией → находка на поверхности COO → IMP с доказательствами → решение человека → задача на доске со ссылкой на IMP; проверить `pnpm test:e2e` на dev-стеке
 
 ## 8. Сквозные проверки, ревью безопасности и документация
 
 - [ ] 8.1 Прогнать весь набор проверок (`make lint`, `make test`, `make eval`, `uv run alembic check`, `openspec validate office-coo --strict`, `openspec validate --specs --strict`) и устранить расхождения; перед началом реализации перепроверить номера миграций `0015_coo` и `0016_event_retention_metrics`: они определяются порядком мерджа (Phase 4 — `0010`–`0011`, Phase 5 — `0012`–`0014`, Phase 7 — `0015`–`0016`, Phase 8 — с `0017`) и при его смене меняются, а порядок и обратимость сохраняются
-- [ ] 8.2 Провести ревью безопасности Phase 7 (доказательства IMP и находки без приватных текстов и секретов; тексты задач, вопросов, ответов, payload handoff и содержимое планов вне событий, метрик, логов и спанов; границы workspace в маршрутах метрик, находок, анализа и IMP; права и области personal access token), пополнить чеклист `docs/SECURITY.md` со ссылками на тесты и проверить `tests/unit/test_security_doc.py`
+- [x] 8.2 Провести ревью безопасности Phase 7 (доказательства IMP и находки без приватных текстов и секретов; тексты задач, вопросов, ответов, payload handoff и содержимое планов вне событий, метрик, логов и спанов; границы workspace в маршрутах метрик, находок, анализа и IMP; права и области personal access token), пополнить чеклист `docs/SECURITY.md` со ссылками на тесты и проверить `tests/unit/test_security_doc.py`
 - [ ] 8.3 Синхронизировать `memory-bank/activeContext.md` и `memory-bank/progress.md` с результатом Phase 7, обновить `docs/EVENT_LOG.md`, `docs/ACCESS.md`, `docs/OPERATIONS.md`, `docs/DEVELOPMENT.md`, `docs/ARCHITECTURE.md` и `docs/OFFICE.md` и проверить, что сценарий из `docs/COO.md` воспроизводится на чистой установке
 
 ## Workflow follow-up

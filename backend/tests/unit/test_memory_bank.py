@@ -34,7 +34,7 @@ KNOWN_MISSING_PATHS = frozenset({"backend/scripts/load_event_log.py"})
 KNOWN_EXTERNAL_SETTINGS = frozenset({"BERRY_CSRF_TTL_SECONDS", "BERRY_TEST_DATABASE_URL"})
 
 # Задачи change, которые нельзя закрыть без человека или без движка workflow Phase 5.
-UNFINISHED_TASK_IDS = ("4.5", "10.1", "10.2", "10.3", "11.5")
+UNFINISHED_TASK_IDS = ("4.5", "10.2", "10.3", "11.5")
 
 # Ключевые факты Phase 8, которые должны быть отражены в рабочей памяти.
 PHASE8_MARKERS = (
