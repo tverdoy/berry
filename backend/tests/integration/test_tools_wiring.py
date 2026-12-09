@@ -246,6 +246,10 @@ async def test_turn_runs_tools_and_subagent_and_stops_sandbox(
         project_id=project_id,
         role_key=ROLE_DEVELOPER,
     )
+    # Идентификаторы читаются сразу: хелперы выборок сбрасывают объекты сессии (expire_all),
+    # и обращение к атрибуту просроченного объекта в асинхронном тесте даёт MissingGreenlet.
+    role_session_id = role_session.id
+    turn_id = turn.id
     root = tmp_path / "sandbox"
     git = HostGitService(
         sandbox_root=root,
@@ -310,7 +314,7 @@ async def test_turn_runs_tools_and_subagent_and_stops_sandbox(
 
     assert result == TURN_SUCCEEDED
     assert approved == 1
-    calls = await _tool_calls(db_session, role_session.id)
+    calls = await _tool_calls(db_session, role_session_id)
     assert [(call.name, call.status) for call in calls] == [
         ("subagent_spawn", TOOL_CALL_SUCCEEDED),
         ("fs_read", TOOL_CALL_SUCCEEDED),
@@ -325,13 +329,13 @@ async def test_turn_runs_tools_and_subagent_and_stops_sandbox(
     # Саб-агент: дочерняя сессия, свой вызов тулза в песочнице родителя.
     child = (
         await db_session.execute(
-            select(AgentSession).where(AgentSession.parent_session_id == role_session.id)
+            select(AgentSession).where(AgentSession.parent_session_id == role_session_id)
         )
     ).scalar_one()
     assert calls[0].subagent_session_id == child.id
     child_calls = await _tool_calls(db_session, child.id)
     assert [(call.name, call.status, call.turn_id) for call in child_calls] == [
-        ("fs_list", TOOL_CALL_SUCCEEDED, setup.turn_id)
+        ("fs_list", TOOL_CALL_SUCCEEDED, turn_id)
     ]
     child_links = [call.sandbox_run_id for call in child_calls]
     # Песочница одна на ход: саб-агент её не останавливает, ход закрывает её сам.
@@ -339,8 +343,8 @@ async def test_turn_runs_tools_and_subagent_and_stops_sandbox(
     assert len(runs) == 1
     assert runs[0].status == SANDBOX_STOPPED
     assert runs[0].reason == REASON_TURN_FINISHED
-    assert runs[0].session_id == role_session.id
-    assert runs[0].turn_id == turn.id
+    assert runs[0].session_id == role_session_id
+    assert runs[0].turn_id == turn_id
     assert runs[0].finished_at is not None
     assert driver.stopped == [runs[0].container_name]
     assert driver.containers == []
