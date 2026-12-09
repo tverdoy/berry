@@ -43,5 +43,7 @@ frontend/dist/
 .e2e-scenario/
 .berry-sandbox/
 
-# Агентское состояние
-.minimax/
+# Агентское состояние и параллельные рабочие деревья
+.minimax/*
+!.minimax/hooks.json
+.worktrees/

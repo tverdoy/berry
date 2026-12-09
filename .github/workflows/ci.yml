@@ -43,6 +43,9 @@ jobs:
         run: uv run ruff format --check .
       - name: mypy
         run: uv run mypy app tests
+      - name: ИИ-харнес, архитектурные границы и документация (make check-ai)
+        working-directory: ${{ github.workspace }}
+        run: make check-ai
 
   backend-tests:
     name: "Backend: unit и integration тесты"

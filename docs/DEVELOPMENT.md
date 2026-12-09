@@ -432,3 +432,24 @@ Backend: ruff (линт и формат), mypy в строгом режиме. F
 - **Readiness отвечает 503 с `migrations: outdated`.** Примените миграции: `make migrate`.
 - **Старые контейнеры мешают.** `make down` останавливает стек; `docker compose -f deploy/compose.yaml down -v`
   дополнительно удаляет данные Postgres.
+
+## Дополнительные настройки окружения (`app/core/config.py`)
+
+| Переменная окружения | По умолчанию | Назначение |
+|---|---|---|
+| `BERRY_DB_POOL_SIZE` | `10` | Базовый размер пула соединений SQLAlchemy |
+| `BERRY_DB_MAX_OVERFLOW` | `10` | Допустимое превышение пула соединений SQLAlchemy |
+| `BERRY_DB_ECHO` | `false` | Отладочный вывод SQL-запросов SQLAlchemy |
+| `BERRY_SESSION_COOKIE_NAME` | `berry_session` | Имя `httpOnly` cookie пользовательской сессии |
+| `BERRY_CSRF_COOKIE_NAME` | `berry_csrf` | Имя cookie CSRF-токена |
+| `BERRY_SESSION_TTL_SECONDS` | `1209600` | Время жизни пользовательской сессии (14 суток) |
+| `BERRY_LOGIN_RATE_LIMIT_ATTEMPTS` | `5` | Лимит неудачных попыток входа за окно |
+| `BERRY_LOGIN_RATE_LIMIT_WINDOW_SECONDS` | `300` | Окно подсчёта попыток входа (с) |
+| `BERRY_LOGIN_LOCKOUT_SECONDS` | `900` | Длительность блокировки входа при превышении порога (с) |
+| `BERRY_INVITE_TTL_SECONDS` | `259200` | Срок действия приглашения в workspace (72 часа) |
+| `BERRY_PAT_DEFAULT_TTL_SECONDS` | `7776000` | Срок действия PAT по умолчанию (90 суток) |
+| `BERRY_WORKER_LEASE_SECONDS` | `60` | Время аренды (`lease`) фоновой задачи воркером (с) |
+| `BERRY_WORKER_HEARTBEAT_SECONDS` | `15.0` | Интервал продления `heartbeat` активной задачи (с) |
+| `BERRY_WORKER_RETRY_BACKOFF_SECONDS` | `5` | Базовая задержка перед повтором упавшей задачи (с) |
+| `BERRY_OTEL_SERVICE_NAME` | `berry-api` | Имя сервиса в экспортируемых спанах OpenTelemetry |
+| `BERRY_BACKUP_STATE_PATH` | не задано | Путь к файлу состояния последнего бэкапа для метрик `/metrics` |
