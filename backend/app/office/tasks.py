@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import bindparam, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ConflictError, NotFoundError, ValidationError
@@ -264,31 +264,35 @@ async def change_task_status(
 
     if new_status not in TASK_STATUSES:
         raise OfficeValidationError(f"Неизвестный статус задачи: {new_status}")
-    if task.status in TASK_FINAL_STATUSES:
-        raise OfficeConflictError(f"Задача в итоговом статусе {task.status}: переход запрещён")
+    locked = (
+        await session.execute(select(Task).where(Task.id == task.id).with_for_update())
+    ).scalar_one_or_none()
+    target = locked if locked is not None else task
+    if target.status in TASK_FINAL_STATUSES:
+        raise OfficeConflictError(f"Задача в итоговом статусе {target.status}: переход запрещён")
 
-    previous_status = task.status
-    role_changed = current_role is not None and current_role != task.current_role
+    previous_status = target.status
+    role_changed = current_role is not None and current_role != target.current_role
     if current_role is not None:
-        task.current_role = current_role
+        target.current_role = current_role
     if previous_status == new_status and not role_changed:
-        return task
+        return target
 
     status_changed = previous_status != new_status
-    task.status = new_status
+    target.status = new_status
     await session.flush()
     await publish(
         session,
         event_type=EVENT_TASK_STATUS_CHANGED,
         payload={
-            "entity_id": str(task.id),
+            "entity_id": str(target.id),
             "workspace_id": str(workspace_id),
-            "project_id": str(task.project_id),
+            "project_id": str(target.project_id),
             "previous_status": previous_status,
             "status": new_status,
-            "current_role": task.current_role,
+            "current_role": target.current_role,
         },
-        idempotency_key=f"task:{task.id}:status:{uuid.uuid4()}",
+        idempotency_key=f"task:{target.id}:status:{uuid.uuid4()}",
         workspace_id=workspace_id,
     )
     result = _TASK_RESULT_BY_STATUS.get(new_status)
@@ -296,9 +300,9 @@ async def change_task_status(
         record_office_task(result=result)
     if status_changed:
         await _notify_task_transition(
-            session, workspace_id=workspace_id, task=task, new_status=new_status
+            session, workspace_id=workspace_id, task=target, new_status=new_status
         )
-    return task
+    return target
 
 
 async def add_comment(
@@ -442,21 +446,21 @@ async def cancel_task(
     хода.
     """
 
-    if task.status in TASK_FINAL_STATUSES:
-        raise OfficeConflictError(f"Задача в итоговом статусе {task.status}: отмена запрещена")
+    locked = (
+        await session.execute(select(Task).where(Task.id == task.id).with_for_update())
+    ).scalar_one_or_none()
+    target = locked if locked is not None else task
+    if target.status in TASK_FINAL_STATUSES:
+        raise OfficeConflictError(f"Задача в итоговом статусе {target.status}: отмена запрещена")
 
-    # Прогон задачи: отменяет его движок по задаче очереди, а завершённый прогон
-    # отменить нельзя — 409, и прогон не меняется (D10).
-    run = await task_run(session, task_id=task.id)
-    if run is not None and run.finished:
-        raise OfficeConflictError("Прогон задачи уже завершён: отмена запрещена")
+    # Задача в `blocked` (после упавшего прогона) МОЖЕТ быть отменена человеком (v2, D3);
+    # сигнал отмены прогона ставится только если у задачи есть активный (незавершённый) прогон.
+    run = await task_run(session, task_id=target.id)
 
-    # Локальный импорт: `app.office.steps` импортирует этот модуль, и прямой импорт
-    # вверху создал бы цикл. Шов отмены хода остаётся в одном месте — здесь.
     from app.office.steps import cancel_step
 
     now = datetime.now(UTC)
-    steps = await _task_steps(session, task_id=task.id)
+    steps = await _legacy_task_steps(session, task_id=target.id)
     for step in steps:
         if step.status in STEP_ACTIVE_STATUSES:
             await cancel_step(
@@ -466,45 +470,44 @@ async def cancel_task(
                 turn_canceller=turn_canceller,
                 now=now,
             )
-    await _cancel_questions(session, workspace_id=workspace_id, task=task)
-    await _cancel_approvals(session, workspace_id=workspace_id, task=task, steps=steps)
+    await _cancel_questions(session, workspace_id=workspace_id, task=target)
+    await _cancel_approvals(session, workspace_id=workspace_id, task=target, steps=steps)
 
-    previous_status = task.status
-    task.status = TASK_CANCELLED
+    previous_status = target.status
+    target.status = TASK_CANCELLED
     await session.flush()
     await publish(
         session,
         event_type=EVENT_TASK_STATUS_CHANGED,
         payload={
-            "entity_id": str(task.id),
+            "entity_id": str(target.id),
             "workspace_id": str(workspace_id),
-            "project_id": str(task.project_id),
+            "project_id": str(target.project_id),
             "previous_status": previous_status,
             "status": TASK_CANCELLED,
-            "current_role": task.current_role,
+            "current_role": target.current_role,
         },
-        idempotency_key=f"task:{task.id}:status:{uuid.uuid4()}",
+        idempotency_key=f"task:{target.id}:status:{uuid.uuid4()}",
         workspace_id=workspace_id,
     )
     await publish(
         session,
         event_type=EVENT_TASK_CANCELLED,
         payload={
-            "entity_id": str(task.id),
+            "entity_id": str(target.id),
             "workspace_id": str(workspace_id),
-            "project_id": str(task.project_id),
+            "project_id": str(target.project_id),
             "previous_status": previous_status,
             "status": TASK_CANCELLED,
             "cancelled_by": str(cancelled_by) if cancelled_by is not None else None,
         },
-        idempotency_key=f"task:{task.id}:cancelled",
+        idempotency_key=f"task:{target.id}:cancelled",
         workspace_id=workspace_id,
     )
     record_office_task(result=TASK_RESULT_CANCELLED)
-    if run is not None:
-        # Прогон отменяет движок: сигнал ставится в той же транзакции (D10).
-        await signal_cancel(session, task_id=task.id, run_id=run.id)
-    return task
+    if run is not None and not run.finished:
+        await signal_cancel(session, task_id=target.id, run_id=run.id)
+    return target
 
 
 def _validate_title(title: str) -> str:
@@ -549,8 +552,8 @@ async def _notify_task_transition(
     )
 
 
-async def _task_steps(session: AsyncSession, *, task_id: uuid.UUID) -> list[TaskStep]:
-    """Шаги задачи в порядке порядковых номеров."""
+async def _legacy_task_steps(session: AsyncSession, *, task_id: uuid.UUID) -> list[TaskStep]:
+    """Legacy-шаги задачи из таблицы `task_steps` (для совместимости и отмены)."""
 
     result = await session.execute(
         select(TaskStep).where(TaskStep.task_id == task_id).order_by(TaskStep.seq)
@@ -558,20 +561,108 @@ async def _task_steps(session: AsyncSession, *, task_id: uuid.UUID) -> list[Task
     return list(result.scalars().all())
 
 
+async def _task_steps(session: AsyncSession, *, task_id: uuid.UUID) -> list[TaskStep]:
+    """Шаги задачи: проекция v2 `node_executions` с fallback на legacy `task_steps`."""
+
+    rows = (
+        (
+            await session.execute(
+                text(
+                    "SELECT id, task_id, role_key, node_type, status, source, from_role, "
+                    "session_id, turn_id, input_payload, error_code, started_at, finished_at, "
+                    "created_at "
+                    "FROM node_executions "
+                    "WHERE task_id = :task_id "
+                    "ORDER BY created_at ASC, id ASC"
+                ),
+                {"task_id": task_id},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    if rows:
+        return [
+            TaskStep(
+                id=row["id"],
+                task_id=row["task_id"],
+                seq=idx,
+                role_key=row["role_key"] or row["node_type"],
+                status=row["status"],
+                source=row["source"] or STEP_SOURCE_AGENT,
+                from_role=row["from_role"],
+                session_id=row["session_id"],
+                turn_id=row["turn_id"],
+                input_payload=dict(row["input_payload"] or {}),
+                error_code=row["error_code"],
+                started_at=row["started_at"],
+                finished_at=row["finished_at"],
+                created_at=row["created_at"],
+            )
+            for idx, row in enumerate(rows, start=1)
+        ]
+    return await _legacy_task_steps(session, task_id=task_id)
+
+
 async def _active_steps(
     session: AsyncSession, *, task_ids: Sequence[uuid.UUID]
 ) -> dict[uuid.UUID, TaskStep]:
-    """Активные шаги задач: у задачи не больше одного активного шага (D3)."""
+    """Активные шаги задач: сначала `node_executions` v2, затем fallback на `task_steps`."""
 
     if not task_ids:
         return {}
-    result = await session.execute(
-        select(TaskStep).where(
-            TaskStep.task_id.in_(list(task_ids)),
-            TaskStep.status.in_(list(STEP_ACTIVE_STATUSES)),
-        )
+    ids_list = list(task_ids)
+    stmt = text(
+        "SELECT id, task_id, role_key, node_type, status, source, from_role, "
+        "session_id, turn_id, input_payload, error_code, started_at, finished_at, created_at "
+        "FROM node_executions "
+        "WHERE task_id IN :task_ids AND status IN :statuses "
+        "ORDER BY created_at DESC, id DESC"
+    ).bindparams(
+        bindparam("task_ids", expanding=True),
+        bindparam("statuses", expanding=True),
     )
-    return {step.task_id: step for step in result.scalars().all()}
+    rows = (
+        (
+            await session.execute(
+                stmt,
+                {"task_ids": ids_list, "statuses": list(STEP_ACTIVE_STATUSES)},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    active: dict[uuid.UUID, TaskStep] = {}
+    for row in rows:
+        t_id = row["task_id"]
+        if t_id not in active:
+            active[t_id] = TaskStep(
+                id=row["id"],
+                task_id=t_id,
+                seq=1,
+                role_key=row["role_key"] or row["node_type"],
+                status=row["status"],
+                source=row["source"] or STEP_SOURCE_AGENT,
+                from_role=row["from_role"],
+                session_id=row["session_id"],
+                turn_id=row["turn_id"],
+                input_payload=dict(row["input_payload"] or {}),
+                error_code=row["error_code"],
+                started_at=row["started_at"],
+                finished_at=row["finished_at"],
+                created_at=row["created_at"],
+            )
+    missing = [t_id for t_id in ids_list if t_id not in active]
+    if missing:
+        result = await session.execute(
+            select(TaskStep).where(
+                TaskStep.task_id.in_(missing),
+                TaskStep.status.in_(list(STEP_ACTIVE_STATUSES)),
+            )
+        )
+        for step in result.scalars().all():
+            active.setdefault(step.task_id, step)
+    return active
 
 
 async def _task_questions(session: AsyncSession, *, task_id: uuid.UUID) -> list[Question]:
@@ -634,9 +725,16 @@ async def _cancel_questions(session: AsyncSession, *, workspace_id: uuid.UUID, t
                 "workspace_id": str(workspace_id),
                 "project_id": str(task.project_id),
                 "task_id": str(task.id),
-                "step_id": str(question.step_id),
-                "session_id": str(question.session_id),
-                "turn_id": str(question.turn_id),
+                "step_id": str(question.step_id) if question.step_id is not None else None,
+                "node_execution_id": (
+                    str(question.node_execution_id)
+                    if question.node_execution_id is not None
+                    else None
+                ),
+                "session_id": (
+                    str(question.session_id) if question.session_id is not None else None
+                ),
+                "turn_id": str(question.turn_id) if question.turn_id is not None else None,
                 "status": QUESTION_CANCELLED,
             },
             idempotency_key=f"question:{question.id}:cancelled",

@@ -16,7 +16,7 @@ from app.workflow.contracts import (
     VERSION_PENDING_APPROVAL,
     VERSION_SUPERSEDED,
 )
-from app.workflow.models import WorkflowRun, WorkflowVersion
+from app.workflow.models import ExecutionRun, WorkflowVersion
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -204,7 +204,7 @@ async def test_version_during_active_run_waits_for_approval(
         known_roles=KNOWN_ROLES,
     )
     db_session.add(
-        WorkflowRun(
+        ExecutionRun(
             workspace_id=workspace_id,
             project_id=project_id,
             task_id=task.id,

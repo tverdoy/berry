@@ -24,18 +24,19 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_actor, require_csrf
 from app.api.transactions import TransactionalRoute
 from app.core.db import get_db_session
-from app.core.errors import NotFoundError
+from app.core.errors import ConflictError, NotFoundError, ValidationError
 from app.events.reader import get_head_cursor
 from app.identity.models import Project
 from app.identity.policy import Action, ActorContext, authorize
+from app.office.contracts import TASK_FINAL_STATUSES
 from app.office.models import Approval, Artifact, Question, Task, TaskComment, TaskStep
-from app.office.runner import start_step
-from app.office.steps import start_human_step
+from app.office.profiles import known_profile_keys, resolve_profile
 from app.office.tasks import (
     HandoffEntry,
     TaskCard,
@@ -46,15 +47,20 @@ from app.office.tasks import (
     get_task_card,
     list_project_tasks,
 )
+from app.workflow.models import ExecutionRun, NodeExecution
+from app.workflow.plans import save_version
+from app.workflow.playbooks import resolve_playbook, single_role_plan_definition
+from app.workflow.runs import active_run, create_run
 
 router = APIRouter(route_class=TransactionalRoute, tags=["office"])
 
 
 class TaskCreateRequest(BaseModel):
-    """Создание задачи человеком: название обязательно, описание необязательно."""
+    """Создание задачи человеком: название обязательно, описание и `playbook_slug` опциональны."""
 
     title: str
     description: str = ""
+    playbook_slug: str | None = None
 
 
 class TaskCommentRequest(BaseModel):
@@ -64,9 +70,10 @@ class TaskCommentRequest(BaseModel):
 
 
 class TaskStepRequest(BaseModel):
-    """Запуск шага человеком: роль и необязательный входной payload."""
+    """Запуск задачи человеком: профиль `role_key` или плейбук `playbook_slug` и входной payload."""
 
-    role_key: str
+    role_key: str | None = None
+    playbook_slug: str | None = None
     input_payload: dict[str, Any] | None = None
 
 
@@ -165,7 +172,7 @@ class ApprovalResponse(BaseModel):
 
 
 class ArtifactResponse(BaseModel):
-    """Артефакт задачи: вид, название, содержимое или адрес."""
+    """Артефакт задачи: вид, название, содержимое или адрес, версия."""
 
     id: uuid.UUID
     kind: str
@@ -173,7 +180,10 @@ class ArtifactResponse(BaseModel):
     content: str | None
     url: str | None
     metadata: dict[str, Any]
+    version: int = 1
+    node_execution_id: uuid.UUID | None = None
     created_at: datetime
+    updated_at: datetime | None = None
 
 
 class CommentResponse(BaseModel):
@@ -350,7 +360,10 @@ def _artifact_response(artifact: Artifact) -> ArtifactResponse:
         content=artifact.content,
         url=artifact.url,
         metadata=dict(artifact.metadata_),
+        version=int(artifact.version),
+        node_execution_id=artifact.node_execution_id,
         created_at=artifact.created_at,
+        updated_at=artifact.updated_at,
     )
 
 
@@ -411,7 +424,7 @@ async def create_project_task_endpoint(
     session: AsyncSession = Depends(get_db_session),
     _: None = Depends(require_csrf),
 ) -> TaskResponse:
-    """Создаёт задачу проекта со статусом `new`."""
+    """Создаёт задачу проекта (и при указании `playbook_slug` сразу запускает `ExecutionRun`)."""
 
     workspace_id = await _workspace_of_project(session, project_id=project_id)
     await authorize(
@@ -425,6 +438,33 @@ async def create_project_task_endpoint(
         description=payload.description,
         created_by=actor.user_id,
     )
+    if payload.playbook_slug and payload.playbook_slug.strip():
+        slug = payload.playbook_slug.strip()
+        playbook = await resolve_playbook(
+            session, workspace_id=workspace_id, project_id=project_id, slug=slug
+        )
+        if playbook is None or not playbook.enabled:
+            raise ValidationError(f"Плейбук `{slug}` не найден или отключён")
+        known_roles = await known_profile_keys(
+            session, workspace_id=workspace_id, project_id=project_id
+        )
+        version = await save_version(
+            session,
+            workspace_id=workspace_id,
+            task_id=task.id,
+            definition=dict(playbook.definition),
+            known_roles=known_roles,
+            created_by_user_id=actor.user_id,
+        )
+        await create_run(
+            session,
+            workspace_id=workspace_id,
+            task_id=task.id,
+            version_id=version.id,
+            playbook_slug=playbook.slug,
+            source="human",
+        )
+        await session.refresh(task)
     return _task_response(task)
 
 
@@ -505,6 +545,26 @@ async def cancel_task_endpoint(
     return _task_response(cancelled)
 
 
+def _node_execution_as_step(execution: NodeExecution, *, seq: int) -> StepResponse:
+    """Представляет `NodeExecution` в совместимом формате `StepResponse`."""
+
+    return StepResponse(
+        id=execution.id,
+        seq=seq,
+        role_key=execution.role_key or execution.node_type,
+        status=execution.status,
+        source=execution.source,
+        from_role=execution.from_role,
+        session_id=execution.session_id,
+        turn_id=execution.turn_id,
+        input_payload=dict(execution.input_payload),
+        error_code=execution.error_code,
+        started_at=execution.started_at,
+        finished_at=execution.finished_at,
+        created_at=execution.created_at,
+    )
+
+
 @router.post("/tasks/{task_id}/steps", status_code=201, response_model=StepResponse)
 async def start_task_step_endpoint(
     task_id: uuid.UUID,
@@ -513,7 +573,7 @@ async def start_task_step_endpoint(
     session: AsyncSession = Depends(get_db_session),
     _: None = Depends(require_csrf),
 ) -> StepResponse:
-    """Запускает шаг задачи человеком: источник шага — `human`."""
+    """Запускает единый `ExecutionRun` по профилю `role_key` или плейбуку `playbook_slug`."""
 
     task = await _task_of(session, task_id=task_id)
     await authorize(
@@ -523,14 +583,69 @@ async def start_task_step_endpoint(
         workspace_id=task.workspace_id,
         project_id=task.project_id,
     )
-    step = await start_human_step(
+    if task.status in TASK_FINAL_STATUSES:
+        raise ConflictError("Завершённую или отменённую задачу нельзя запустить повторно")
+    if await active_run(session, task_id=task.id) is not None:
+        raise ConflictError("У задачи уже есть активный прогон")
+
+    known_roles = await known_profile_keys(
+        session, workspace_id=task.workspace_id, project_id=task.project_id
+    )
+    playbook_slug: str | None = None
+    if payload.playbook_slug and payload.playbook_slug.strip():
+        slug = payload.playbook_slug.strip()
+        playbook = await resolve_playbook(
+            session,
+            workspace_id=task.workspace_id,
+            project_id=task.project_id,
+            slug=slug,
+        )
+        if playbook is None or not playbook.enabled:
+            raise ValidationError(f"Плейбук `{slug}` не найден или отключён")
+        definition = dict(playbook.definition)
+        playbook_slug = playbook.slug
+    elif payload.role_key and payload.role_key.strip():
+        profile = await resolve_profile(
+            session,
+            workspace_id=task.workspace_id,
+            project_id=task.project_id,
+            role_key=payload.role_key.strip(),
+        )
+        if profile is None:
+            raise ValidationError(f"Профиль `{payload.role_key}` не найден в проекте")
+        definition = single_role_plan_definition(role_key=profile.role_key, title=profile.name)
+    else:
+        raise ValidationError("Укажите `role_key` или `playbook_slug`")
+
+    version = await save_version(
         session,
         workspace_id=task.workspace_id,
-        task=task,
-        role_key=payload.role_key,
-        input_payload=payload.input_payload,
+        task_id=task.id,
+        definition=definition,
+        known_roles=known_roles,
+        created_by_user_id=actor.user_id,
     )
-    # Шаг сразу получает сессию роли и ход: без назначенной модели запуск невозможен,
-    # и транзакция откатит шаг (D3, D4).
-    await start_step(session, workspace_id=task.workspace_id, step=step)
-    return _step_response(step)
+    run: ExecutionRun = await create_run(
+        session,
+        workspace_id=task.workspace_id,
+        task_id=task.id,
+        version_id=version.id,
+        playbook_slug=playbook_slug,
+        initial_payload=payload.input_payload or {},
+        source="human",
+    )
+    execution = (
+        (
+            await session.execute(
+                select(NodeExecution)
+                .where(NodeExecution.run_id == run.id)
+                .order_by(NodeExecution.created_at, NodeExecution.id)
+                .limit(1)
+            )
+        )
+        .scalars()
+        .first()
+    )
+    if execution is None:
+        raise ConflictError("Не удалось создать стартовый узел прогона")
+    return _node_execution_as_step(execution, seq=1)

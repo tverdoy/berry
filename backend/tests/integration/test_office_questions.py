@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -58,15 +57,15 @@ from app.office.questions import (
     answer_question,
     cancel_pending_questions,
     create_question,
+    expire_question,
     list_project_questions,
-    wait_for_answer,
 )
-from app.office.tasks import OfficeValidationError, office_code_of
+from app.office.tasks import OfficeConflictError, OfficeValidationError, office_code_of
 from app.office.tools.ask_human import AskHumanTool
-from app.tools.contracts import QuestionExpired, ToolCancelled, ToolRunContext
+from app.tools.contracts import ToolRunContext, TurnSuspendRequested
 from prometheus_client import REGISTRY, generate_latest
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.helpers import read_events
 
@@ -82,6 +81,7 @@ EVENT_FIELDS = {
     "project_id",
     "task_id",
     "step_id",
+    "node_execution_id",
     "session_id",
     "turn_id",
     "status",
@@ -400,65 +400,61 @@ async def test_empty_question_is_invalid_arguments(
     assert await _stored_questions(db_session) == []
 
 
-async def test_wait_returns_after_answer(
+async def test_answer_resumes_waiting_turn(
     db_session: AsyncSession,
-    session_factory: async_sessionmaker[AsyncSession],
     team: OfficeTeam,
     task_graph: TaskGraph,
     request_context: None,
 ) -> None:
-    """Ожидание ответа заканчивается ответом человека: вопрос возвращается (D5)."""
+    """Ответ человека на вопрос `waiting_human` хода ставит `agent.resume_turn` без polling."""
+
+    from app.agent.models import TURN_WAITING_HUMAN
+    from app.agent.turns import RESUME_TURN_JOB
+    from app.worker.models import Job
 
     question = await _ask(db_session, team=team, graph=task_graph)
+    turn = await db_session.get(AgentTurn, task_graph.turn_id)
+    assert turn is not None
+    turn.status = TURN_WAITING_HUMAN
+    await db_session.commit()
 
-    waiting = asyncio.create_task(
-        wait_for_answer(
-            question_id=question.id,
-            turn_id=task_graph.turn_id,
-            workspace_id=team.workspace_id,
-            session_factory=session_factory,
-            poll_seconds=0.05,
-        )
+    answered = await answer_question(
+        db_session,
+        question=question,
+        answer=ANSWER_TEXT,
+        answered_by=team.users["admin"],
     )
-    await asyncio.sleep(0.1)
-    async with session_factory() as scope:
-        stored = await scope.get(Question, question.id)
-        assert stored is not None
-        await answer_question(
-            scope,
-            question=stored,
-            answer=ANSWER_TEXT,
-            answered_by=team.users["admin"],
-        )
-        await scope.commit()
-
-    answered = await asyncio.wait_for(waiting, timeout=5)
+    await db_session.commit()
 
     assert answered.status == QUESTION_ANSWERED
     assert answered.answer == ANSWER_TEXT
+    jobs = list(
+        (await db_session.execute(select(Job).where(Job.type == RESUME_TURN_JOB))).scalars().all()
+    )
+    assert any(job.payload.get("turn_id") == str(task_graph.turn_id) for job in jobs)
 
 
-async def test_wait_expires_after_timeout(
+async def test_answer_on_expired_question_commits_expiry_before_conflict(
     db_session: AsyncSession,
-    session_factory: async_sessionmaker[AsyncSession],
     team: OfficeTeam,
     task_graph: TaskGraph,
     request_context: None,
 ) -> None:
-    """Истечение срока поднимает ошибку и переводит вопрос в expired (D5)."""
+    """Попытка ответить на просроченный вопрос фиксирует `expired` ДО 409."""
 
     question = await _ask(db_session, team=team, graph=task_graph, timeout_seconds=0)
+    question_id = question.id
 
-    with pytest.raises(QuestionExpired):
-        await wait_for_answer(
-            question_id=question.id,
-            turn_id=task_graph.turn_id,
-            workspace_id=team.workspace_id,
-            session_factory=session_factory,
-            poll_seconds=0.05,
+    with pytest.raises(OfficeConflictError):
+        await answer_question(
+            db_session,
+            question=question,
+            answer=ANSWER_TEXT,
+            answered_by=team.users["admin"],
         )
+    await db_session.rollback()
 
-    stored = await db_session.get(Question, question.id, populate_existing=True)
+    stored = await db_session.get(Question, question_id, populate_existing=True)
     assert stored is not None
     assert stored.status == QUESTION_EXPIRED
     events = await read_events(db_session, event_type=EVENT_QUESTION_EXPIRED)
@@ -466,36 +462,24 @@ async def test_wait_expires_after_timeout(
     assert events[0].payload["status"] == QUESTION_EXPIRED
 
 
-async def test_wait_cancels_when_turn_is_cancelled(
+async def test_expire_question_publishes_event(
     db_session: AsyncSession,
-    session_factory: async_sessionmaker[AsyncSession],
     team: OfficeTeam,
     task_graph: TaskGraph,
     request_context: None,
 ) -> None:
-    """Отмена хода во время ожидания переводит вопрос в cancelled (D5)."""
+    """Истечение вопроса переводит его в `expired` и публикует `question.expired`."""
 
-    question = await _ask(db_session, team=team, graph=task_graph)
-    turn = await db_session.get(AgentTurn, task_graph.turn_id)
-    assert turn is not None
-    turn.cancel_requested = True
+    question = await _ask(db_session, team=team, graph=task_graph, timeout_seconds=0)
+
+    await expire_question(db_session, question=question)
     await db_session.commit()
-
-    with pytest.raises(ToolCancelled):
-        await wait_for_answer(
-            question_id=question.id,
-            turn_id=task_graph.turn_id,
-            workspace_id=team.workspace_id,
-            session_factory=session_factory,
-            poll_seconds=0.05,
-        )
 
     stored = await db_session.get(Question, question.id, populate_existing=True)
     assert stored is not None
-    assert stored.status == QUESTION_CANCELLED
-    events = await read_events(db_session, event_type=EVENT_QUESTION_CANCELLED)
+    assert stored.status == QUESTION_EXPIRED
+    events = await read_events(db_session, event_type=EVENT_QUESTION_EXPIRED)
     assert len(events) == 1
-    assert events[0].payload["status"] == QUESTION_CANCELLED
 
 
 async def test_cancel_pending_questions_cancels_waiting_questions(
@@ -516,7 +500,6 @@ async def test_cancel_pending_questions_cancels_waiting_questions(
 
 async def test_question_and_answer_text_absent_from_events_and_metrics(
     db_session: AsyncSession,
-    session_factory: async_sessionmaker[AsyncSession],
     team: OfficeTeam,
     task_graph: TaskGraph,
     request_context: None,
@@ -524,28 +507,13 @@ async def test_question_and_answer_text_absent_from_events_and_metrics(
     """Текст вопроса и ответа не попадают в журнал, метрики и спаны (D11)."""
 
     question = await _ask(db_session, team=team, graph=task_graph)
-
-    waiting = asyncio.create_task(
-        wait_for_answer(
-            question_id=question.id,
-            turn_id=task_graph.turn_id,
-            workspace_id=team.workspace_id,
-            session_factory=session_factory,
-            poll_seconds=0.05,
-        )
+    await answer_question(
+        db_session,
+        question=question,
+        answer=ANSWER_TEXT,
+        answered_by=team.users["admin"],
     )
-    await asyncio.sleep(0.1)
-    async with session_factory() as scope:
-        stored = await scope.get(Question, question.id)
-        assert stored is not None
-        await answer_question(
-            scope,
-            question=stored,
-            answer=ANSWER_TEXT,
-            answered_by=team.users["admin"],
-        )
-        await scope.commit()
-    await asyncio.wait_for(waiting, timeout=5)
+    await db_session.commit()
 
     events = await read_events(
         db_session,
@@ -636,14 +604,13 @@ async def test_ask_human_tool_outside_step_is_invalid_arguments(
     assert await _stored_questions(db_session) == []
 
 
-async def test_ask_human_tool_returns_answer_to_model(
+async def test_ask_human_tool_triggers_durable_suspend(
     db_session: AsyncSession,
-    session_factory: async_sessionmaker[AsyncSession],
     team: OfficeTeam,
     task_graph: TaskGraph,
     request_context: None,
 ) -> None:
-    """Тулз создаёт вопрос, ждёт ответа и возвращает его модели (D5)."""
+    """`ask_human` инициирует двухфазную приостановку `waiting_human` без polling."""
 
     await db_session.commit()
     ctx = ToolRunContext(
@@ -653,41 +620,9 @@ async def test_ask_human_tool_returns_answer_to_model(
         turn_id=task_graph.turn_id,
         tool_call_id=uuid.uuid4(),
     )
-    calling = asyncio.create_task(
-        AskHumanTool().execute({"question": QUESTION_TEXT, "context": "Контекст"}, ctx)
-    )
+    with pytest.raises(TurnSuspendRequested) as excinfo:
+        await AskHumanTool().execute({"question": QUESTION_TEXT, "context": "Контекст"}, ctx)
 
-    question = await _wait_for_question(session_factory, turn_id=task_graph.turn_id)
-    async with session_factory() as scope:
-        stored = await scope.get(Question, question.id)
-        assert stored is not None
-        await answer_question(
-            scope,
-            question=stored,
-            answer=ANSWER_TEXT,
-            answered_by=team.users["member"],
-        )
-        await scope.commit()
-
-    result = await asyncio.wait_for(calling, timeout=10)
-
-    assert result.is_error is False
-    assert ANSWER_TEXT in result.content
-    assert str(question.id) in result.content
-
-
-async def _wait_for_question(
-    session_factory: async_sessionmaker[AsyncSession],
-    *,
-    turn_id: uuid.UUID,
-) -> Question:
-    """Ждёт появления вопроса хода: тулз создаёт его в своей транзакции."""
-
-    for _ in range(100):
-        async with session_factory() as scope:
-            result = await scope.execute(select(Question).where(Question.turn_id == turn_id))
-            question = result.scalars().first()
-        if question is not None:
-            return question
-        await asyncio.sleep(0.05)
-    raise AssertionError("Вопрос хода не создан")
+    assert excinfo.value.wait_kind == "question"
+    assert excinfo.value.extra["question"] == QUESTION_TEXT
+    assert excinfo.value.extra["context"] == "Контекст"

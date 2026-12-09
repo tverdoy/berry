@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -184,9 +185,10 @@ class TaskComment(Base):
 
 
 class Question(Base):
-    """Вопрос роли человеку: текст, контекст, срок и ответ (D5).
+    """Вопрос роли или безмодельного узла человеку: текст, контекст, срок и ответ (D5, v2).
 
-    Частичный уникальный индекс не даёт создать второй ожидающий вопрос в шаге.
+    Для безмодельных узлов `question` поля `step_id`, `session_id` и `turn_id` могут быть NULL,
+    а связь обеспечивается реальным FK `node_execution_id`.
     """
 
     __tablename__ = "questions"
@@ -198,8 +200,15 @@ class Question(Base):
             unique=True,
             postgresql_where=text("status = 'pending'"),
         ),
+        Index(
+            "uq_questions_pending_node_execution",
+            "node_execution_id",
+            unique=True,
+            postgresql_where=text("status = 'pending' AND node_execution_id IS NOT NULL"),
+        ),
         Index("ix_questions_project_id", "project_id"),
         Index("ix_questions_task_id", "task_id"),
+        Index("ix_questions_node_execution_id", "node_execution_id"),
         Index(
             "ix_questions_status_expires",
             "status",
@@ -218,14 +227,17 @@ class Question(Base):
     task_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False
     )
-    step_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("task_steps.id", ondelete="CASCADE"), nullable=False
+    step_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("task_steps.id", ondelete="CASCADE"), nullable=True
     )
-    session_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("agent_sessions.id", ondelete="CASCADE"), nullable=False
+    node_execution_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("node_executions.id", ondelete="CASCADE"), nullable=True
     )
-    turn_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("agent_turns.id", ondelete="CASCADE"), nullable=False
+    session_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("agent_sessions.id", ondelete="CASCADE"), nullable=True
+    )
+    turn_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("agent_turns.id", ondelete="CASCADE"), nullable=True
     )
     question: Mapped[str] = mapped_column(Text, nullable=False)
     context: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -244,12 +256,13 @@ class Question(Base):
 
 
 class Artifact(Base):
-    """Артефакт задачи: spec, отчёт, diff, pull request, ссылка или файл (D9)."""
+    """Артефакт задачи: spec, отчёт, diff, pull request, ссылка или файл (D9, v2)."""
 
     __tablename__ = "artifacts"
     __table_args__ = (
         CheckConstraint(_in_clause("kind", ARTIFACT_KINDS), name="artifacts_kind"),
         CheckConstraint("content IS NOT NULL OR url IS NOT NULL", name="artifacts_content_or_url"),
+        CheckConstraint("version >= 1", name="artifacts_version"),
         Index("ix_artifacts_task_id", "task_id"),
     )
 
@@ -263,10 +276,14 @@ class Artifact(Base):
     step_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("task_steps.id", ondelete="SET NULL"), nullable=True
     )
+    node_execution_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("node_executions.id", ondelete="SET NULL"), nullable=True
+    )
     kind: Mapped[str] = mapped_column(String(32), nullable=False)
     title: Mapped[str] = mapped_column(String(500), nullable=False)
     content: Mapped[str | None] = mapped_column(Text, nullable=True)
     url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     # Имя атрибута с подчёркиванием: metadata зарезервировано декларативным классом.
     metadata_: Mapped[dict[str, Any]] = mapped_column(
         "metadata", JSONB, nullable=False, default=dict
@@ -274,29 +291,50 @@ class Artifact(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
 
 
-# Сессия и ход обязательны у вызова тулза и приёмки; подтверждение версии плана может
-# создать человек, у которого их нет (D7).
+class ArtifactRevision(Base):
+    """История версий редактируемых артефактов (например `spec`) (v2, D1)."""
+
+    __tablename__ = "artifact_revisions"
+    __table_args__ = (
+        CheckConstraint("version >= 1", name="artifact_revisions_version"),
+        UniqueConstraint("artifact_id", "version", name="uq_artifact_revisions_artifact_version"),
+        Index("ix_artifact_revisions_artifact_id", "artifact_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    artifact_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("artifacts.id", ondelete="CASCADE"), nullable=False
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    edited_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+# Сессия и ход обязательны только у вызова тулза; безмодельные узлы `human_approval` и
+# `plan_change` работают напрямую на `execution_runs`/`node_executions` (v2, D1).
 APPROVAL_SESSION_REQUIRED = (
-    "(kind = 'plan_change') OR (session_id IS NOT NULL AND turn_id IS NOT NULL)"
+    "(kind <> 'tool_call') OR (session_id IS NOT NULL AND turn_id IS NOT NULL)"
 )
-# Подтверждение версии плана ссылается на задачу, прогон и версию плана (D7).
+# Подтверждение версии плана ссылается на задачу, версию плана и прогон (legacy или v2).
 APPROVAL_PLAN_CHANGE_LINKS = (
     "(kind <> 'plan_change') OR "
-    "(task_id IS NOT NULL AND plan_version_id IS NOT NULL AND run_id IS NOT NULL)"
+    "(task_id IS NOT NULL AND plan_version_id IS NOT NULL "
+    "AND (run_id IS NOT NULL OR execution_run_id IS NOT NULL))"
 )
 
 
 class Approval(Base):
-    """Подтверждение офиса: вызов тулза, приёмка задачи или смена версии плана (D6, D7).
-
-    Один вызов тулза — не более одного подтверждения: `tool_call_id` уникален
-    частичным индексом. У подтверждения приёмки вызова нет: его поля — задача,
-    шаг и описание результата. Создание помечает `requested_at`, решение —
-    `decided_at` и `decided_by`. Аргументы, описание результата и комментарий
-    хранятся в состоянии, но в события не попадают (D4, D10).
-    """
+    """Подтверждение офиса: вызов тулза, приёмка задачи или смена версии плана (D6, D7, v2)."""
 
     __tablename__ = "approvals"
     __table_args__ = (
@@ -312,6 +350,9 @@ class Approval(Base):
         ),
         Index("ix_approvals_session_id", "session_id"),
         Index("ix_approvals_run_id", "run_id"),
+        Index("ix_approvals_execution_run_id", "execution_run_id"),
+        Index("ix_approvals_node_execution_id", "node_execution_id"),
+        Index("ix_approvals_task_id", "task_id"),
         Index("ix_approvals_status", "status"),
         Index(
             "ix_approvals_status_expires",
@@ -322,8 +363,6 @@ class Approval(Base):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    # Сессия и ход обязательны у вызова тулза и приёмки: подтверждение версии плана
-    # может создать человек, у которого их нет (D7).
     session_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("agent_sessions.id", ondelete="CASCADE"), nullable=True
     )
@@ -338,32 +377,36 @@ class Approval(Base):
     tool_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
     arguments: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     arguments_redacted: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
-    # Вид подтверждения: вызов тулза, приёмка задачи или смена версии плана (D6).
     kind: Mapped[str] = mapped_column(
         String(16),
         nullable=False,
         default=APPROVAL_KIND_TOOL_CALL,
         server_default=APPROVAL_KIND_TOOL_CALL,
     )
-    # Приёмка задачи: задача, шаг и описание результата.
     task_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=True
     )
     step_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("task_steps.id", ondelete="CASCADE"), nullable=True
     )
-    # Подтверждение новой версии плана: версия, на которую оно ссылается (Phase 5, D7).
-    # Внешний ключ задан именем таблицы: слой офиса не импортирует слой движка (D1),
-    # а таблицы движка подключаются к метаданным импортом пакета `app.workflow`.
     plan_version_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("workflow_versions.id", ondelete="CASCADE"),
         nullable=True,
     )
-    # Прогон, во время которого создана новая версия плана (Phase 5, D7).
     run_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("workflow_runs.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    execution_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("execution_runs.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    node_execution_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("node_executions.id", ondelete="CASCADE"),
         nullable=True,
     )
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -379,6 +422,117 @@ class Approval(Base):
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class AgentProfile(Base):
+    """Настраиваемый профиль агента уровня workspace или проекта (v2, D1)."""
+
+    __tablename__ = "agent_profiles"
+    __table_args__ = (
+        Index(
+            "uq_agent_profiles_workspace_role",
+            "workspace_id",
+            "role_key",
+            unique=True,
+            postgresql_where=text("project_id IS NULL"),
+        ),
+        Index(
+            "uq_agent_profiles_project_role",
+            "workspace_id",
+            "project_id",
+            "role_key",
+            unique=True,
+            postgresql_where=text("project_id IS NOT NULL"),
+        ),
+        Index("ix_agent_profiles_workspace_id", "workspace_id"),
+        Index("ix_agent_profiles_project_id", "project_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    project_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=True
+    )
+    role_key: Mapped[str] = mapped_column(String(32), nullable=False)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    purpose: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    instructions: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    tool_groups: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    tool_names: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    allow_mcp: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    can_request_acceptance: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    skill_ids: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    environment_profile: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    is_builtin: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class ProjectSkill(Base):
+    """Переиспользуемый навык (инструкция) для профилей агентов workspace/проекта (v2, D1)."""
+
+    __tablename__ = "project_skills"
+    __table_args__ = (
+        Index(
+            "uq_project_skills_workspace_slug",
+            "workspace_id",
+            "slug",
+            unique=True,
+            postgresql_where=text("project_id IS NULL"),
+        ),
+        Index(
+            "uq_project_skills_project_slug",
+            "workspace_id",
+            "project_id",
+            "slug",
+            unique=True,
+            postgresql_where=text("project_id IS NOT NULL"),
+        ),
+        Index("ix_project_skills_workspace_id", "workspace_id"),
+        Index("ix_project_skills_project_id", "project_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    project_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=True
+    )
+    slug: Mapped[str] = mapped_column(String(64), nullable=False)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
 
 
 class Notification(Base):

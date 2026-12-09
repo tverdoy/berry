@@ -18,6 +18,7 @@ from app.agent.models import (
 )
 from app.agent.runtime import execute_turn, fail_interrupted_turn, recover_expired_turns
 from app.agent.stream import CLEANUP_STREAM_JOB, purge_expired
+from app.agent.turns import FINAL_STATUSES as TURN_FINAL_STATUSES
 from app.agent.turns import RESUME_TURN_JOB, RUN_TURN_JOB
 from app.bootstrap import turn_wiring
 from app.coo.analysis import ANALYSIS_JOB, analyze_projects
@@ -38,8 +39,7 @@ from app.identity.rate_limit import cleanup_attempts
 from app.observability.metrics import record_migrations_pending
 from app.office.approvals import cancel_pending_approvals
 from app.office.models import Approval
-from app.office.recover import RECOVER_JOB, recover_steps
-from app.office.runner import close_step_turn, start_step_turn, step_turn_span
+from app.office.questions import cancel_pending_questions
 from app.tools.contracts import (
     APPROVAL_PENDING,
     TOOL_CALL_PENDING_APPROVAL,
@@ -63,16 +63,31 @@ from app.worker.queue import (
     register_dead_letter_hook,
     register_handler,
 )
-from app.workflow import recover as workflow_recover  # noqa: F401 - регистрация обработчика
-from app.workflow.contracts import ATTEMPT_FAILED, ATTEMPT_QUEUED, ATTEMPT_RUNNING
-from app.workflow.engine import (
-    WORKFLOW_ADVANCE_JOB,
-    WORKFLOW_NODE_JOB,
-    enqueue_advance,
-    workflow_advance_handler,
-    workflow_node_handler,
+from app.workflow.contracts import (
+    ATTEMPT_ACTIVE_STATUSES,
+    ATTEMPT_FAILED,
+    ATTEMPT_QUEUED,
+    ATTEMPT_RUNNING,
 )
-from app.workflow.models import NodeAttempt, WorkflowRun
+from app.workflow.engine import (
+    EXECUTION_CANCEL_JOB,
+    EXECUTION_RUN_NODE_JOB,
+    EXECUTION_TICK_JOB,
+    LEGACY_WORKFLOW_ADVANCE_JOB,
+    LEGACY_WORKFLOW_CANCEL_JOB,
+    LEGACY_WORKFLOW_NODE_JOB,
+    enqueue_tick,
+    execution_cancel_handler,
+    execution_run_node_handler,
+    execution_tick_handler,
+    finish_attempt_by_turn,
+)
+from app.workflow.models import ExecutionRun, NodeExecution
+from app.workflow.recover import (
+    LEGACY_RECOVER_JOB,
+    RECOVER_JOB,
+    execution_recover_handler,
+)
 
 log = get_logger(__name__)
 
@@ -140,27 +155,41 @@ async def run_turn_handler(session: AsyncSession, job: Job) -> None:
     worker_id = job.lease_owner
     if session.in_transaction():
         await session.commit()
-    # Ход шага задачи: шаг переходит в running, исполняется в спане office.step и
-    # закрывается по итогу хода. Сбой исполнителя шаг не закрывает: это делает
-    # периодическая задача office.recover (D3, D11, D15).
-    async with step_turn_span(turn_id=turn_id):
-        await start_step_turn(turn_id=turn_id)
-        async with turn_wiring(turn_id=turn_id) as wiring:
-            if wiring is None:
-                await execute_turn(
-                    turn_id=turn_id, job_id=job_id, attempt=attempt, worker_id=worker_id
+    async with turn_wiring(turn_id=turn_id) as wiring:
+        if wiring is None:
+            result = await execute_turn(
+                turn_id=turn_id, job_id=job_id, attempt=attempt, worker_id=worker_id
+            )
+        else:
+            result = await execute_turn(
+                turn_id=turn_id,
+                job_id=job_id,
+                attempt=attempt,
+                worker_id=worker_id,
+                registry=wiring.registry,
+                executor_factory=wiring.executor_factory,
+                system_prompt=wiring.system_prompt,
+            )
+    # Если это возобновлённый (`agent.resume_turn`) ход узла DAG, сразу закрываем узел и ставим тик.
+    if result in TURN_FINAL_STATUSES:
+        factory = get_session_factory()
+        async with factory() as sync_session:
+            execution = (
+                await sync_session.execute(
+                    select(NodeExecution)
+                    .where(
+                        NodeExecution.turn_id == turn_id,
+                        NodeExecution.status.in_(ATTEMPT_ACTIVE_STATUSES),
+                    )
+                    .limit(1)
                 )
-            else:
-                await execute_turn(
-                    turn_id=turn_id,
-                    job_id=job_id,
-                    attempt=attempt,
-                    worker_id=worker_id,
-                    registry=wiring.registry,
-                    executor_factory=wiring.executor_factory,
-                    system_prompt=wiring.system_prompt,
-                )
-        await close_step_turn(turn_id=turn_id)
+            ).scalar_one_or_none()
+            if execution is not None:
+                run = await sync_session.get(ExecutionRun, execution.run_id)
+                if run is not None:
+                    await finish_attempt_by_turn(sync_session, run=run, attempt=execution)
+                    await enqueue_tick(sync_session, run=run, task_id=run.task_id)
+                    await sync_session.commit()
 
 
 async def cleanup_stream_handler(session: AsyncSession, _: Job) -> None:
@@ -337,31 +366,32 @@ async def _dead_letter_turn_hook(session: AsyncSession, job: Job) -> None:
         await cancel_pending_approvals(
             session, workspace_id=agent_session.workspace_id, turn_id=turn.id, now=now
         )
+        await cancel_pending_questions(session, turn_id=turn.id)
 
 
 async def _dead_letter_workflow_node_hook(session: AsyncSession, job: Job) -> None:
-    """Финализирует осиротевшую попытку ноды при переводе `workflow.node` в `dead_letter`."""
+    """Финализирует `NodeExecution` при переводе `execution.run_node` в `dead_letter`."""
 
-    raw_attempt_id = job.payload.get("attempt_id")
-    if not raw_attempt_id:
+    raw_exec_id = job.payload.get("execution_id") or job.payload.get("attempt_id")
+    if not raw_exec_id:
         return
     try:
-        attempt_id = uuid.UUID(str(raw_attempt_id))
+        execution_id = uuid.UUID(str(raw_exec_id))
     except ValueError:
         return
-    attempt = await session.get(NodeAttempt, attempt_id)
-    if attempt is None or attempt.status not in (ATTEMPT_QUEUED, ATTEMPT_RUNNING):
+    execution = await session.get(NodeExecution, execution_id)
+    if execution is None or execution.status not in (ATTEMPT_QUEUED, ATTEMPT_RUNNING):
         return
     now = datetime.now(UTC)
-    attempt.status = ATTEMPT_FAILED
-    attempt.error_code = "executor_lost"
-    attempt.lease_owner = None
-    attempt.lease_expires_at = None
-    attempt.finished_at = now
+    execution.status = ATTEMPT_FAILED
+    execution.error_code = "executor_lost"
+    execution.lease_owner = None
+    execution.lease_expires_at = None
+    execution.finished_at = now
     await session.flush()
 
-    if attempt.turn_id is not None:
-        turn = await session.get(AgentTurn, attempt.turn_id)
+    if execution.turn_id is not None:
+        turn = await session.get(AgentTurn, execution.turn_id)
         if turn is not None and turn.status in (TURN_QUEUED, TURN_RUNNING):
             await fail_interrupted_turn(session, turn=turn)
             agent_session = await session.get(AgentSession, turn.session_id)
@@ -372,10 +402,11 @@ async def _dead_letter_workflow_node_hook(session: AsyncSession, job: Job) -> No
                 await cancel_pending_approvals(
                     session, workspace_id=agent_session.workspace_id, turn_id=turn.id, now=now
                 )
+                await cancel_pending_questions(session, turn_id=turn.id)
 
-    run = await session.get(WorkflowRun, attempt.run_id)
+    run = await session.get(ExecutionRun, execution.run_id)
     if run is not None:
-        await enqueue_advance(session, run=run, task_id=run.task_id)
+        await enqueue_tick(session, run=run, task_id=run.task_id)
 
 
 async def sandbox_daemon_check_handler(session: AsyncSession, _: Job) -> None:
@@ -431,6 +462,7 @@ async def cancel_lost_turn_calls(session: AsyncSession, *, now: datetime) -> int
         cancelled += await cancel_pending_approvals(
             session, workspace_id=workspace_id, turn_id=turn_id, now=now
         )
+        cancelled += await cancel_pending_questions(session, turn_id=turn_id)
     return cancelled
 
 
@@ -461,19 +493,6 @@ async def _lost_turn_ids(session: AsyncSession, *, now: datetime) -> list[uuid.U
     )
     result = await session.execute(union(open_calls, pending_approvals, orphaned_runs))
     return [row[0] for row in result.all()]
-
-
-async def office_recover_handler(session: AsyncSession, _: Job) -> None:
-    """Закрывает шаги, чей ход завершён или потерял исполнителя (D15).
-
-    Задача периодическая (раз в минуту): шаг, оставшийся активным после падения воркера,
-    не должен держать задачу без движения. Транзакцию коммитит обработчик: состояние
-    шага, события и уведомление о блокировке публикуются вместе.
-    """
-
-    recovered = await recover_steps(session)
-    await session.commit()
-    log.info("office.recover_job", recovered=recovered)
 
 
 async def coo_analyze_handler(session: AsyncSession, _: Job) -> None:
@@ -507,10 +526,16 @@ register_handler(GIT_SYNC_PR_JOB, git_sync_pr_status_handler)
 register_handler("sandbox.cleanup", sandbox_cleanup_handler)
 register_handler("sandbox.daemon_check", sandbox_daemon_check_handler)
 register_handler("worker.migration_check", migration_check_handler)
-register_handler(RECOVER_JOB, office_recover_handler)
-register_handler(WORKFLOW_NODE_JOB, workflow_node_handler)
-register_handler(WORKFLOW_ADVANCE_JOB, workflow_advance_handler)
+register_handler(RECOVER_JOB, execution_recover_handler)
+register_handler(LEGACY_RECOVER_JOB, execution_recover_handler)
+register_handler(EXECUTION_RUN_NODE_JOB, execution_run_node_handler)
+register_handler(LEGACY_WORKFLOW_NODE_JOB, execution_run_node_handler)
+register_handler(EXECUTION_TICK_JOB, execution_tick_handler)
+register_handler(LEGACY_WORKFLOW_ADVANCE_JOB, execution_tick_handler)
+register_handler(EXECUTION_CANCEL_JOB, execution_cancel_handler)
+register_handler(LEGACY_WORKFLOW_CANCEL_JOB, execution_cancel_handler)
 register_handler(ANALYSIS_JOB, coo_analyze_handler)
 register_dead_letter_hook(RUN_TURN_JOB, _dead_letter_turn_hook)
 register_dead_letter_hook(RESUME_TURN_JOB, _dead_letter_turn_hook)
-register_dead_letter_hook(WORKFLOW_NODE_JOB, _dead_letter_workflow_node_hook)
+register_dead_letter_hook(EXECUTION_RUN_NODE_JOB, _dead_letter_workflow_node_hook)
+register_dead_letter_hook(LEGACY_WORKFLOW_NODE_JOB, _dead_letter_workflow_node_hook)

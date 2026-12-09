@@ -30,7 +30,7 @@ from app.workflow.contracts import (
     RUN_WAITING_HUMAN,
     VERSION_PENDING_APPROVAL,
 )
-from app.workflow.models import WorkflowRun
+from app.workflow.models import ExecutionRun
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -89,7 +89,7 @@ async def _run_with_plan(
     workspace_id: uuid.UUID,
     project_id: uuid.UUID,
     definition: dict[str, Any] | None = None,
-) -> tuple[WorkflowRun, Any]:
+) -> tuple[ExecutionRun, Any]:
     """Задача с планом и прогоном: первая попытка создаётся продвижением."""
 
     task = await create_task(db_session, workspace_id=workspace_id, project_id=project_id)
@@ -124,7 +124,7 @@ async def test_finished_step_signals_advance(
     assert len(jobs) == 1
     job = jobs[0]
     assert job.payload == {"run_id": str(run.id), "task_id": str(task.id)}
-    assert job.queue == "default"
+    assert job.queue == "workflow"
     assert job.max_attempts == 3
 
 
@@ -195,7 +195,7 @@ async def test_answer_question_signals_advance(
         await db_session.execute(select(Question).where(Question.task_id == task.id))
     ).scalar_one()
     assert question.status == "pending"
-    stored = await db_session.get(WorkflowRun, run.id, populate_existing=True)
+    stored = await db_session.get(ExecutionRun, run.id, populate_existing=True)
     assert stored is not None
     assert stored.status == RUN_WAITING_HUMAN
 

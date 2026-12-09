@@ -26,7 +26,7 @@ from app.workflow.contracts import (
     RUN_FAILED,
     RUN_WAITING_HUMAN,
 )
-from app.workflow.models import NodeAttempt, WorkflowRun
+from app.workflow.models import ExecutionRun, NodeExecution
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -76,7 +76,7 @@ async def _run_with_plan(
     workspace_id: uuid.UUID,
     project_id: uuid.UUID,
     definition: dict[str, Any] | None = None,
-) -> tuple[WorkflowRun, Any]:
+) -> tuple[ExecutionRun, Any]:
     """Задача с планом и прогоном: первая попытка создаётся продвижением."""
 
     task = await create_task(db_session, workspace_id=workspace_id, project_id=project_id)
@@ -112,7 +112,7 @@ async def test_cancel_task_signals_cancel_run(
     assert len(jobs) == 1
     job = jobs[0]
     assert job.payload == {"run_id": str(run.id), "task_id": str(task.id)}
-    assert job.queue == "default"
+    assert job.queue == "workflow"
     assert job.max_attempts == 3
 
 
@@ -142,12 +142,12 @@ async def test_cancel_task_with_active_attempt_cancels_run(
     await engine.workflow_cancel_handler(db_session, jobs[0])
     await db_session.commit()
 
-    stored = await db_session.get(WorkflowRun, run.id, populate_existing=True)
+    stored = await db_session.get(ExecutionRun, run.id, populate_existing=True)
     assert stored is not None
     assert stored.status == RUN_CANCELLED
     assert stored.finished_at is not None
 
-    attempt_row = await db_session.get(NodeAttempt, attempt.id, populate_existing=True)
+    attempt_row = await db_session.get(NodeExecution, attempt.id, populate_existing=True)
     assert attempt_row is not None
     assert attempt_row.status == ATTEMPT_CANCELLED
 
@@ -174,7 +174,7 @@ async def test_cancel_task_in_waiting_human_cancels_run(
         db_session, await engine.enqueue_advance(db_session, run=run, task_id=run.task_id)
     )
     await db_session.commit()
-    stored = await db_session.get(WorkflowRun, run.id, populate_existing=True)
+    stored = await db_session.get(ExecutionRun, run.id, populate_existing=True)
     assert stored is not None
     assert stored.status == RUN_WAITING_HUMAN
     question = (
@@ -190,7 +190,7 @@ async def test_cancel_task_in_waiting_human_cancels_run(
     await engine.workflow_cancel_handler(db_session, jobs[0])
     await db_session.commit()
 
-    stored = await db_session.get(WorkflowRun, run.id, populate_existing=True)
+    stored = await db_session.get(ExecutionRun, run.id, populate_existing=True)
     assert stored is not None
     assert stored.status == RUN_CANCELLED
 
@@ -199,13 +199,13 @@ async def test_cancel_task_in_waiting_human_cancels_run(
     assert question_row.status == "cancelled"
 
 
-async def test_cancel_task_with_finished_run_conflicts(
+async def test_cancel_blocked_task_succeeds_without_touching_finished_run(
     db_session: AsyncSession,
     workspace_id: uuid.UUID,
     project_id: uuid.UUID,
     request_context: None,
 ) -> None:
-    """Задача с завершённым прогоном: 409, прогон не меняется (D10)."""
+    """Задача `blocked` с завершённым прогоном отменяется в v2; прогон не меняется."""
 
     run, task = await _run_with_plan(
         db_session,
@@ -217,22 +217,27 @@ async def test_cancel_task_with_finished_run_conflicts(
         db_session, await engine.enqueue_advance(db_session, run=run, task_id=run.task_id)
     )
     await db_session.commit()
-    stored = await db_session.get(WorkflowRun, run.id, populate_existing=True)
+    stored = await db_session.get(ExecutionRun, run.id, populate_existing=True)
     assert stored is not None
     assert stored.status == RUN_FAILED
     assert stored.error_code == ERROR_NO_ROUTE
     finished_at = stored.finished_at
 
-    with pytest.raises(OfficeConflictError) as error:
-        await cancel_task(db_session, workspace_id=workspace_id, task=task)
-    assert error.value.status_code == 409
+    await db_session.refresh(task)
+    cancelled = await cancel_task(db_session, workspace_id=workspace_id, task=task)
+    assert cancelled.status == "cancelled"
 
     await db_session.commit()
-    unchanged = await db_session.get(WorkflowRun, run.id, populate_existing=True)
+    unchanged = await db_session.get(ExecutionRun, run.id, populate_existing=True)
     assert unchanged is not None
     assert unchanged.status == RUN_FAILED
     assert unchanged.finished_at == finished_at
     assert await _jobs_of(db_session, WORKFLOW_CANCEL_JOB) == []
+
+    # Повторная отмена уже отменённой задачи возвращает 409.
+    with pytest.raises(OfficeConflictError) as error:
+        await cancel_task(db_session, workspace_id=workspace_id, task=cancelled)
+    assert error.value.status_code == 409
 
 
 async def test_cancel_task_without_run_does_not_signal(
@@ -281,6 +286,6 @@ async def test_cancel_handler_repeat_does_not_change_run(
     await engine.workflow_cancel_handler(db_session, jobs[0])
     await db_session.commit()
 
-    stored = await db_session.get(WorkflowRun, run.id, populate_existing=True)
+    stored = await db_session.get(ExecutionRun, run.id, populate_existing=True)
     assert stored is not None
     assert stored.status == RUN_CANCELLED

@@ -37,7 +37,7 @@ from app.office.events import (
 )
 from app.office.models import Approval, Task, TaskStep
 from app.office.prompts import TASK_HEADING
-from app.office.roles import ROLE_CEO, ROLE_DEVELOPER, ROLE_TESTER, get_role
+from app.office.roles import ROLE_CEO, ROLE_COORDINATOR, ROLE_DEVELOPER, ROLE_TESTER, get_role
 from app.tools.contracts import (
     SANDBOX_STOPPED,
     TOOL_CALL_FAILED,
@@ -68,7 +68,7 @@ from app.tools.models import (
 from app.tools.sandbox.git import HostGitService
 from app.tools.wiring import REASON_TURN_FINISHED, build_turn_wiring, turn_wiring
 from app.workflow.contracts import ATTEMPT_RUNNING, RUN_RUNNING, VERSION_ACTIVE
-from app.workflow.models import NodeAttempt, WorkflowPlan, WorkflowRun, WorkflowVersion
+from app.workflow.models import ExecutionRun, NodeExecution, WorkflowPlan, WorkflowVersion
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -619,7 +619,7 @@ async def test_wiring_registry_follows_role_tool_set(
     assert wiring.role is not None
     assert wiring.role.allow_mcp is False
     assert wiring.system_prompt is not None
-    assert "Ты — CEO команды" in wiring.system_prompt
+    assert "Ты — Координатор проекта" in wiring.system_prompt
     assert "Задача офиса" in wiring.system_prompt
     assert role_session.role_key == ROLE_CEO
 
@@ -712,13 +712,15 @@ async def test_main_session_turn_uses_assistant_role(
 
     assert set(wiring.registry.names()) == set(role.tool_names)
     assert wiring.registry.get("shell_exec") is None
-    assert wiring.registry.get("fs_read") is None
+    assert wiring.registry.get("edit_file") is None
+    assert wiring.registry.get("write_file") is None
     assert wiring.registry.get("subagent_spawn") is None
+    assert wiring.registry.get("read_file") is not None
     assert wiring.role is not None
-    assert wiring.role.role_key == ROLE_CEO
+    assert wiring.role.role_key == ROLE_COORDINATOR
     assert wiring.role.allow_mcp is False
     assert wiring.system_prompt is not None
-    assert "Ты — CEO команды" in wiring.system_prompt
+    assert "Ты — Координатор проекта" in wiring.system_prompt
     assert TASK_HEADING not in wiring.system_prompt
 
     await wiring.aclose()
@@ -804,11 +806,16 @@ async def _prepare_role_turn_in_run(
         plan_id=plan.id,
         version=1,
         status=VERSION_ACTIVE,
-        definition={},
+        definition={
+            "start": "check",
+            "nodes": [{"key": "check", "type": "agent", "title": "Проверка", "role": role_key}],
+            "edges": [],
+            "limits": {},
+        },
     )
     db_session.add(version)
     await db_session.flush()
-    run = WorkflowRun(
+    run = ExecutionRun(
         workspace_id=workspace_id,
         project_id=project_id,
         task_id=task.id,
@@ -819,14 +826,16 @@ async def _prepare_role_turn_in_run(
     )
     db_session.add(run)
     await db_session.flush()
-    attempt = NodeAttempt(
+    attempt = NodeExecution(
         run_id=run.id,
         task_id=task.id,
-        step_id=step.id,
+        plan_version_id=version.id,
         node_key="check",
         node_type="agent",
         role_key=role_key,
         attempt=1,
+        visit_seq=1,
+        retry_seq=0,
         status=ATTEMPT_RUNNING,
     )
     db_session.add(attempt)
@@ -838,6 +847,7 @@ async def _prepare_role_turn_in_run(
         role_key=role_key,
         task_id=task.id,
         step_id=step.id,
+        node_execution_id=attempt.id,
     )
     sent = await send_message(db_session, agent_session=role_session, content="Начни задачу")
     await db_session.commit()

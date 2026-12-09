@@ -40,6 +40,7 @@ from app.agent.sessions import (
     list_sessions,
     list_tool_calls,
     session_totals,
+    update_session,
 )
 from app.agent.stream import cursor_expired, read_events
 from app.agent.turns import (
@@ -79,6 +80,12 @@ STREAM_KEEPALIVE_SECONDS = 15
 
 class CreateSessionRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
+    assistant_mode: str = Field(default="coordinator", max_length=16)
+
+
+class UpdateSessionRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    assistant_mode: str | None = Field(default=None, max_length=16)
 
 
 class SessionResponse(BaseModel):
@@ -87,6 +94,7 @@ class SessionResponse(BaseModel):
     project_id: uuid.UUID
     title: str
     status: str
+    assistant_mode: str = "coordinator"
     created_by: uuid.UUID | None
     created_at: datetime
     updated_at: datetime
@@ -244,6 +252,7 @@ def _session_response(agent_session: AgentSession) -> SessionResponse:
         project_id=agent_session.project_id,
         title=agent_session.title,
         status=agent_session.status,
+        assistant_mode=agent_session.assistant_mode,
         created_by=agent_session.created_by,
         created_at=agent_session.created_at,
         updated_at=agent_session.updated_at,
@@ -426,8 +435,36 @@ async def create_session_endpoint(
         project_id=project_id,
         created_by=actor.user_id,
         title=payload.title,
+        assistant_mode=payload.assistant_mode,
     )
     return _session_response(agent_session)
+
+
+@router.patch("/{session_id}", response_model=SessionResponse)
+async def update_session_endpoint(
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    session_id: uuid.UUID,
+    payload: UpdateSessionRequest,
+    actor: ActorContext = Depends(get_actor),
+    session: AsyncSession = Depends(get_db_session),
+    _: None = Depends(require_csrf),
+) -> SessionResponse:
+    """Переключает режим ассистента (`coordinator`/`pair`) или название сессии."""
+
+    await authorize(
+        session, actor, Action.AGENT_SESSION_WRITE, workspace_id=workspace_id, project_id=project_id
+    )
+    agent_session = await get_session(
+        session, workspace_id=workspace_id, session_id=session_id, project_id=project_id
+    )
+    updated = await update_session(
+        session,
+        agent_session=agent_session,
+        title=payload.title,
+        assistant_mode=payload.assistant_mode,
+    )
+    return _session_response(updated)
 
 
 @router.get("/{session_id}", response_model=SessionDetailResponse)

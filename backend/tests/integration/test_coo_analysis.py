@@ -24,10 +24,10 @@ from app.coo.analysis import run_analysis
 from app.coo.contracts import ANALYSIS_SUCCEEDED, TRIGGER_MANUAL, TRIGGER_PERIODIC
 from app.coo.models import CooAnalysis, CooFinding, CooMetricBucket
 from app.coo.projection import DURATION_BOUNDS, empty_histogram, observe
+from app.office.context import turn_system_prompt
 from app.office.contracts import QUESTION_PENDING, STEP_QUEUED, TASK_IN_PROGRESS, TASK_NEW
 from app.office.models import Question, Task, TaskStep
 from app.office.roles import ROLE_COO
-from app.office.runner import turn_system_prompt
 from app.worker.models import Job
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession

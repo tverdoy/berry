@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from typing import Any
 
 MASK = "[REDACTED]"
@@ -82,12 +83,16 @@ def is_sensitive_value(value: str) -> bool:
     return any(pattern.search(value) for pattern in SENSITIVE_VALUE_PATTERNS)
 
 
-def redact_text(value: str) -> str:
-    """Маскирует все секретные вхождения внутри однострочного или многострочного текста."""
+def redact_text(value: str, *, secrets: Sequence[str] = ()) -> str:
+    """Маскирует все секретные вхождения и точные секреты внутри текста."""
 
     if not value:
         return value
-    cleaned = _URL_CREDENTIALS_PATTERN.sub(rf"\1{MASK}@", value)
+    cleaned = value
+    for secret in secrets:
+        if secret and len(secret) >= 4:
+            cleaned = cleaned.replace(secret, MASK)
+    cleaned = _URL_CREDENTIALS_PATTERN.sub(rf"\1{MASK}@", cleaned)
     cleaned = _QUERY_SECRET_PATTERN.sub(rf"\1{MASK}", cleaned)
     for pattern in SENSITIVE_VALUE_PATTERNS:
         cleaned = pattern.sub(MASK, cleaned)

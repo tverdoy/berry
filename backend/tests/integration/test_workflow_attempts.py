@@ -23,7 +23,7 @@ from app.workflow.contracts import (
     ERROR_TURN_TIMEOUT,
     OUTCOME_SUCCESS,
 )
-from app.workflow.models import NodeAttempt, WorkflowVersion
+from app.workflow.models import NodeExecution, WorkflowVersion
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -85,7 +85,7 @@ async def _run_with_node(
     workspace_id: uuid.UUID,
     project_id: uuid.UUID,
     node_key: str = "developer",
-) -> tuple[Any, NodeAttempt]:
+) -> tuple[Any, NodeExecution]:
     """Прогон с активной версией плана и попыткой указанной ноды."""
 
     task = await _task(db_session, workspace_id, project_id)
@@ -117,11 +117,11 @@ async def test_attempt_created_with_number_and_event(
     assert attempt.role_key == "developer"
     assert attempt.input_payload == {"brief": "задача"}
 
-    events = await _events(db_session, "workflow.attempt_started")
+    events = await _events(db_session, "workflow.node_started")
     assert len(events) == 1
     payload = events[0].payload
     assert payload["node_key"] == "developer"
-    assert payload["attempt_number"] == 1
+    assert payload["visit_seq"] == 1
     assert payload["status"] == ATTEMPT_QUEUED
     assert payload["payload_size"] > 0
     # Значения payload в журнал не попадают (D14).
@@ -135,11 +135,11 @@ async def test_second_active_attempt_is_rejected(
     project_id: uuid.UUID,
     request_context: None,
 ) -> None:
-    """Пока у прогона есть активная попытка, вторая не создаётся."""
+    """Пока активна нода `developer`, её дубль не создаётся (параллельные — для разных веток)."""
 
     run, _ = await _run_with_node(db_session, workspace_id, project_id)
     definition = await _definition_of(db_session, run=run)
-    node = definition.node("analyst")
+    node = definition.node("developer")
     assert node is not None
 
     with pytest.raises(attempts.AttemptConflictError):
@@ -174,11 +174,6 @@ async def test_lease_claim_and_heartbeat(
     assert renewed >= lease
     assert claimed.heartbeat_at is not None
 
-    await attempts.release_attempt(db_session, attempt=claimed)
-    released = await attempts.get_attempt(db_session, attempt_id=claimed.id)
-    assert released.lease_owner is None
-    assert released.lease_expires_at is None
-
 
 async def test_executor_lost_after_lease_expired(
     db_session: AsyncSession,
@@ -197,7 +192,7 @@ async def test_executor_lost_after_lease_expired(
 
     assert lost.status == ATTEMPT_FAILED
     assert lost.error_code == ERROR_EXECUTOR_LOST
-    events = await _events(db_session, "workflow.attempt_finished")
+    events = await _events(db_session, "workflow.node_finished")
     assert len(events) == 1
     assert events[0].payload["error_code"] == ERROR_EXECUTOR_LOST
 
@@ -254,9 +249,15 @@ async def test_retry_repeats_node_until_limit(
 
     assert attempts.should_retry(attempt=attempt, node=node, error_code=ERROR_TURN_TIMEOUT)
     second = await attempts.create_attempt(
-        db_session, run=run, node=node, input_payload=attempt.input_payload
+        db_session,
+        run=run,
+        node=node,
+        input_payload=attempt.input_payload,
+        visit_seq=attempt.visit_seq,
+        retry_seq=attempt.retry_seq + 1,
     )
-    assert second.attempt == 2
+    assert second.visit_seq == 1
+    assert second.retry_seq == 1
     assert second.input_payload == attempt.input_payload
 
     await attempts.finish_attempt(
@@ -311,10 +312,11 @@ async def test_create_and_finish_are_idempotent(
         run=run,
         node=node,
         input_payload={"brief": "задача"},
-        attempt_number=attempt.attempt,
+        visit_seq=attempt.visit_seq,
+        retry_seq=attempt.retry_seq,
     )
     assert again.id == attempt.id
-    assert len(await _events(db_session, "workflow.attempt_started")) == 1
+    assert len(await _events(db_session, "workflow.node_started")) == 1
 
     await attempts.finish_attempt(
         db_session, attempt=attempt, status=ATTEMPT_SUCCEEDED, outcome=OUTCOME_SUCCESS
@@ -328,7 +330,7 @@ async def test_create_and_finish_are_idempotent(
 
     assert attempt.status == ATTEMPT_SUCCEEDED
     assert attempt.error_code is None
-    assert len(await _events(db_session, "workflow.attempt_finished")) == 1
+    assert len(await _events(db_session, "workflow.node_finished")) == 1
 
 
 async def _definition_of(db_session: AsyncSession, *, run: Any) -> PlanDefinition:

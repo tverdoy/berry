@@ -31,6 +31,7 @@ APPROVAL_DENIED = "approval.denied"
 APPROVAL_EXPIRED = "approval.expired"
 APPROVAL_CANCELLED = "approval.cancelled"
 ARTIFACT_CREATED = "artifact.created"
+ARTIFACT_UPDATED = "artifact.updated"
 NOTIFICATION_CREATED = "notification.created"
 
 
@@ -143,10 +144,15 @@ class HandoffCreatedPayload(OfficePayload):
     workspace_id: str
     project_id: str
     task_id: str
+    run_id: str | None = None
+    from_node_execution_id: str | None = None
     from_step_id: str | None = None
-    to_step_id: str
-    from_role: str
-    to_role: str
+    to_step_id: str | None = None
+    from_node_key: str | None = None
+    to_node_key: str | None = None
+    outcome: str | None = None
+    from_role: str | None = None
+    to_role: str | None = None
     # Размер payload вместо его значений.
     payload_size: int = Field(default=0, ge=0)
 
@@ -157,9 +163,10 @@ class QuestionAskedPayload(OfficePayload):
     workspace_id: str
     project_id: str
     task_id: str
-    step_id: str
-    session_id: str
-    turn_id: str
+    step_id: str | None = None
+    node_execution_id: str | None = None
+    session_id: str | None = None
+    turn_id: str | None = None
     status: str
     expires_at: str
 
@@ -170,9 +177,10 @@ class QuestionAnsweredPayload(OfficePayload):
     workspace_id: str
     project_id: str
     task_id: str
-    step_id: str
-    session_id: str
-    turn_id: str
+    step_id: str | None = None
+    node_execution_id: str | None = None
+    session_id: str | None = None
+    turn_id: str | None = None
     status: str
     answered_by: str | None = None
     # Длина ответа вместо самого ответа.
@@ -185,9 +193,10 @@ class QuestionClosedPayload(OfficePayload):
     workspace_id: str
     project_id: str
     task_id: str
-    step_id: str
-    session_id: str
-    turn_id: str
+    step_id: str | None = None
+    node_execution_id: str | None = None
+    session_id: str | None = None
+    turn_id: str | None = None
     status: str
 
 
@@ -197,15 +206,13 @@ class ApprovalRequestedPayload(OfficePayload):
     kind: str
     workspace_id: str
     project_id: str | None = None
-    # Сессия и ход есть у подтверждений вызова тулза и приёмки; подтверждение версии
-    # плана может создать человек, у которого их нет (D7).
     session_id: str | None = None
     turn_id: str | None = None
     tool_call_id: str | None = None
     tool_name: str | None = None
     task_id: str | None = None
     step_id: str | None = None
-    # Подтверждение версии плана: прогон и версия, к которым оно относится (D7).
+    node_execution_id: str | None = None
     run_id: str | None = None
     plan_version_id: str | None = None
     status: str
@@ -218,15 +225,13 @@ class ApprovalResolvedPayload(OfficePayload):
     kind: str
     workspace_id: str
     project_id: str | None = None
-    # Сессия и ход есть у подтверждений вызова тулза и приёмки; подтверждение версии
-    # плана может создать человек, у которого их нет (D7).
     session_id: str | None = None
     turn_id: str | None = None
     tool_call_id: str | None = None
     tool_name: str | None = None
     task_id: str | None = None
     step_id: str | None = None
-    # Подтверждение версии плана: прогон и версия, к которым оно относится (D7).
+    node_execution_id: str | None = None
     run_id: str | None = None
     plan_version_id: str | None = None
     status: str
@@ -239,10 +244,24 @@ class ArtifactCreatedPayload(OfficePayload):
     entity_type: str = "artifact"
     entity_id: str
     workspace_id: str
+    project_id: str | None = None
     task_id: str
     step_id: str | None = None
+    node_execution_id: str | None = None
     kind: str
     # Размер содержимого вместо самого содержимого.
+    content_length: int = Field(default=0, ge=0)
+
+
+class ArtifactUpdatedPayload(OfficePayload):
+    entity_type: str = "artifact"
+    entity_id: str
+    workspace_id: str
+    project_id: str | None = None
+    task_id: str
+    kind: str
+    version: int = Field(ge=1)
+    edited_by: str | None = None
     content_length: int = Field(default=0, ge=0)
 
 
@@ -364,6 +383,11 @@ DEFINITIONS: tuple[EventDefinition, ...] = (
         type=ARTIFACT_CREATED,
         payload_model=ArtifactCreatedPayload,
         description="Создание артефакта задачи",
+    ),
+    EventDefinition(
+        type=ARTIFACT_UPDATED,
+        payload_model=ArtifactUpdatedPayload,
+        description="Редактирование артефакта задачи человеком",
     ),
     EventDefinition(
         type=NOTIFICATION_CREATED,

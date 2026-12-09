@@ -23,7 +23,8 @@ from app.agent.models import (
 )
 from app.agent.providers import create_model, create_provider
 from app.agent.runtime import execute_turn
-from app.agent.turns import mark_running
+from app.agent.sessions import create_role_session
+from app.agent.turns import create_step_turn, mark_running
 from app.core.config import Settings
 from app.office.contracts import (
     APPROVAL_CANCELLED,
@@ -41,9 +42,8 @@ from app.office.events import (
 from app.office.events import (
     TASK_STEP_FINISHED as EVENT_TASK_STEP_FINISHED,
 )
-from app.office.models import Approval, Question
+from app.office.models import Approval, Question, Task, TaskStep
 from app.office.roles import ROLE_TEAM_LEAD
-from app.office.runner import start_step
 from app.office.steps import create_step
 from app.office.tasks import cancel_task, create_task
 from app.tools.contracts import (
@@ -257,6 +257,33 @@ async def test_cancel_task_cancels_step_without_turn(
     assert turns == []
 
 
+async def _start_test_step_turn(
+    db_session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    task: Task,
+    step: TaskStep,
+) -> tuple[AgentSession, AgentTurn]:
+    role_session = await create_role_session(
+        db_session,
+        workspace_id=workspace_id,
+        project_id=task.project_id,
+        role_key=step.role_key,
+        task_id=task.id,
+        step_id=step.id,
+        title=f"{step.role_key}: {task.title}",
+    )
+    turn = await create_step_turn(
+        db_session,
+        agent_session=role_session,
+        content=task.title,
+    )
+    step.session_id = role_session.id
+    step.turn_id = turn.id
+    await db_session.flush()
+    return role_session, turn
+
+
 async def test_cancel_task_cancels_queued_turn_before_it_starts(
     db_session: AsyncSession,
     workspace_id: uuid.UUID,
@@ -272,16 +299,18 @@ async def test_cancel_task_cancels_queued_turn_before_it_starts(
     step = await create_step(
         db_session, workspace_id=workspace_id, task=task, role_key=ROLE_TEAM_LEAD
     )
-    run = await start_step(db_session, workspace_id=workspace_id, step=step)
-    assert run.turn.status == TURN_QUEUED
+    _agent_session, turn = await _start_test_step_turn(
+        db_session, workspace_id=workspace_id, task=task, step=step
+    )
+    assert turn.status == TURN_QUEUED
     await db_session.commit()
 
     await cancel_task(db_session, workspace_id=workspace_id, task=task)
     await db_session.commit()
 
-    await db_session.refresh(run.turn)
-    assert run.turn.status == TURN_CANCELLED
-    assert run.turn.started_at is None
+    await db_session.refresh(turn)
+    assert turn.status == TURN_CANCELLED
+    assert turn.started_at is None
     await db_session.refresh(step)
     assert step.status == STEP_CANCELLED
 
@@ -294,12 +323,7 @@ async def test_cancelled_turn_stops_sandbox(
     tmp_path: Path,
     request_context: None,
 ) -> None:
-    """Песочница хода останавливается, когда отменённый ход завершает воркер (D3, D5).
-
-    Ход помечен как идущий, задача отменена — ход получил запрос отмены. Дальше
-    исполняет воркер: он видит запрос, переводит ход в `cancelled` и закрывает сборку
-    хода, а та останавливает песочницу.
-    """
+    """Песочница хода останавливается, когда отменённый ход завершает воркер (D3, D5)."""
 
     await _role_chain(db_session, workspace_id=workspace_id, project_id=project_id)
     task = await create_task(
@@ -308,8 +332,10 @@ async def test_cancelled_turn_stops_sandbox(
     step = await create_step(
         db_session, workspace_id=workspace_id, task=task, role_key=ROLE_TEAM_LEAD
     )
-    run = await start_step(db_session, workspace_id=workspace_id, step=step)
-    turn_id = run.turn.id
+    agent_session, turn = await _start_test_step_turn(
+        db_session, workspace_id=workspace_id, task=task, step=step
+    )
+    turn_id = turn.id
     await db_session.commit()
 
     driver = FakeDriver()
@@ -327,14 +353,14 @@ async def test_cancelled_turn_stops_sandbox(
             ToolRunContext(
                 workspace_id=workspace_id,
                 project_id=project_id,
-                session_id=run.agent_session.id,
-                turn_id=run.turn.id,
+                session_id=agent_session.id,
+                turn_id=turn.id,
                 tool_call_id=uuid.uuid4(),
                 services=wiring.services,
             )
         )
         # Ход пошёл: с этого момента шаг ждёт, пока ход исполняется.
-        await mark_running(db_session, turn=run.turn)
+        await mark_running(db_session, turn=turn)
         await db_session.commit()
 
         await cancel_task(db_session, workspace_id=workspace_id, task=task)
@@ -342,7 +368,7 @@ async def test_cancelled_turn_stops_sandbox(
 
         result = await execute_turn(
             turn_id=turn_id,
-            job_id=run.turn.job_id,
+            job_id=turn.job_id,
             factory=RecordingFactory(
                 {
                     ROLE_URL: ScriptedAdapter(

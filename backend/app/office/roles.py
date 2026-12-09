@@ -22,20 +22,59 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.office.contracts import RoleContext
 
-# Ключи встроенных ролей офиса.
+# Ключи встроенных профилей агентов v2 (и обратная совместимость ключей Phase 4).
+ROLE_COORDINATOR = "coordinator"
+ROLE_PLANNER = "planner"
+ROLE_ENGINEER = "engineer"
+ROLE_REVIEWER = "reviewer"
+ROLE_QA_E2E = "qa_e2e"
+ROLE_OPS = "ops"
+
 ROLE_CEO = "ceo"
 ROLE_TEAM_LEAD = "team_lead"
 ROLE_ANALYST = "analyst"
 ROLE_DEVELOPER = "developer"
 ROLE_TESTER = "tester"
 ROLE_COO = "coo"
-ROLE_KEYS: tuple[str, ...] = (
+
+CANONICAL_ROLE_KEYS: tuple[str, ...] = (
+    ROLE_COORDINATOR,
+    ROLE_PLANNER,
+    ROLE_ENGINEER,
+    ROLE_REVIEWER,
+    ROLE_QA_E2E,
+    ROLE_OPS,
+)
+LEGACY_ROLE_KEYS: tuple[str, ...] = (
     ROLE_CEO,
     ROLE_TEAM_LEAD,
     ROLE_ANALYST,
     ROLE_DEVELOPER,
     ROLE_TESTER,
     ROLE_COO,
+)
+ROLE_KEYS: tuple[str, ...] = (*CANONICAL_ROLE_KEYS, *LEGACY_ROLE_KEYS)
+
+# Соответствие исторических ключей ролей каноническим профилям v2 (D1).
+ROLE_ALIASES: Mapping[str, str] = MappingProxyType(
+    {
+        ROLE_CEO: ROLE_COORDINATOR,
+        ROLE_TEAM_LEAD: ROLE_PLANNER,
+        ROLE_ANALYST: ROLE_PLANNER,
+        ROLE_DEVELOPER: ROLE_ENGINEER,
+        ROLE_TESTER: ROLE_QA_E2E,
+        ROLE_COO: ROLE_OPS,
+    }
+)
+ROLE_REVERSE_ALIASES: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {
+        ROLE_COORDINATOR: (ROLE_CEO,),
+        ROLE_PLANNER: (ROLE_TEAM_LEAD, ROLE_ANALYST),
+        ROLE_ENGINEER: (ROLE_DEVELOPER,),
+        ROLE_REVIEWER: (),
+        ROLE_QA_E2E: (ROLE_TESTER,),
+        ROLE_OPS: (ROLE_COO,),
+    }
 )
 
 # Тулзы офиса: они описаны в каталоге тулзов, спеки живут в слое тулзов (D7).
@@ -85,6 +124,131 @@ TOOL_SUBAGENT_SPAWN = "subagent_spawn"
 TOOL_WORKFLOW_PLAN = "workflow_plan"
 # Тулз слоя COO: предложение улучшения по находкам анализа (D12, D13).
 TOOL_IMP_CREATE = "imp_create"
+
+# Группы возможностей тулзов для профилей агентов (v2, D1).
+TOOL_GROUP_OFFICE_CORE = "office_core"
+TOOL_GROUP_OFFICE_ACCEPTANCE = "office_acceptance"
+TOOL_GROUP_WORKFLOW_PLAN = "workflow_plan"
+TOOL_GROUP_REPO_READ = "repo_read"
+TOOL_GROUP_REPO_WRITE = "repo_write"
+TOOL_GROUP_SHELL = "shell"
+TOOL_GROUP_GIT_WRITE = "git_write"
+TOOL_GROUP_SUBAGENTS = "subagents"
+TOOL_GROUP_OPS = "ops"
+
+REPO_READ_TOOLS: frozenset[str] = frozenset(
+    {
+        TOOL_READ_FILE,
+        TOOL_GLOB_FILES,
+        TOOL_GREP_SEARCH,
+        TOOL_FS_READ,
+        TOOL_FS_LIST,
+        TOOL_FS_SEARCH,
+        TOOL_GIT_STATUS,
+        TOOL_GIT_DIFF,
+        TOOL_GIT_LOG,
+    }
+)
+REPO_WRITE_TOOLS: frozenset[str] = frozenset(
+    {
+        TOOL_EDIT_FILE,
+        TOOL_APPLY_PATCH,
+        TOOL_WRITE_FILE,
+        TOOL_DELETE_FILE,
+        TOOL_MOVE_FILE,
+        TOOL_FS_WRITE,
+    }
+)
+GIT_WRITE_TOOLS: frozenset[str] = frozenset(
+    {
+        TOOL_GIT_COMMIT,
+        TOOL_GIT_PUSH,
+        TOOL_GIT_OPEN_PR,
+    }
+)
+OFFICE_CORE_TOOLS: frozenset[str] = frozenset(
+    {
+        OFFICE_TOOL_TASK_COMMENT,
+        OFFICE_TOOL_HANDOFF,
+        OFFICE_TOOL_ASK_HUMAN,
+        OFFICE_TOOL_ARTIFACT_CREATE,
+        OFFICE_TOOL_ARTIFACT_LIST,
+        OFFICE_TOOL_OPEN_SURFACE,
+    }
+)
+COORDINATOR_TOOLS: frozenset[str] = frozenset(
+    {
+        OFFICE_TOOL_TASK_CREATE,
+        OFFICE_TOOL_TASK_COMMENT,
+        OFFICE_TOOL_HANDOFF,
+        OFFICE_TOOL_ARTIFACT_LIST,
+        OFFICE_TOOL_OPEN_SURFACE,
+        *REPO_READ_TOOLS,
+    }
+)
+PAIR_MODE_TOOLS: frozenset[str] = frozenset(
+    {
+        *COORDINATOR_TOOLS,
+        OFFICE_TOOL_ARTIFACT_CREATE,
+        *REPO_WRITE_TOOLS,
+        TOOL_SHELL_EXEC,
+        *GIT_WRITE_TOOLS,
+        TOOL_SUBAGENT_SPAWN,
+    }
+)
+
+TOOL_GROUPS: Mapping[str, frozenset[str]] = MappingProxyType(
+    {
+        TOOL_GROUP_OFFICE_CORE: OFFICE_CORE_TOOLS,
+        TOOL_GROUP_OFFICE_ACCEPTANCE: frozenset({OFFICE_TOOL_REQUEST_ACCEPTANCE}),
+        TOOL_GROUP_WORKFLOW_PLAN: frozenset({TOOL_WORKFLOW_PLAN}),
+        TOOL_GROUP_REPO_READ: REPO_READ_TOOLS,
+        TOOL_GROUP_REPO_WRITE: REPO_WRITE_TOOLS,
+        TOOL_GROUP_SHELL: frozenset({TOOL_SHELL_EXEC}),
+        TOOL_GROUP_GIT_WRITE: GIT_WRITE_TOOLS,
+        TOOL_GROUP_SUBAGENTS: frozenset({TOOL_SUBAGENT_SPAWN}),
+        TOOL_GROUP_OPS: frozenset(
+            {
+                TOOL_IMP_CREATE,
+                OFFICE_TOOL_TASK_COMMENT,
+                OFFICE_TOOL_ARTIFACT_CREATE,
+                OFFICE_TOOL_ARTIFACT_LIST,
+                OFFICE_TOOL_OPEN_SURFACE,
+            }
+        ),
+    }
+)
+
+
+def canonical_role_key(role_key: str) -> str:
+    """Возвращает канонический ключ профиля v2 для исторического псевдонима."""
+
+    return ROLE_ALIASES.get(role_key, role_key)
+
+
+def role_alias_candidates(role_key: str) -> tuple[str, ...]:
+    """Ключи-кандидаты для поиска модели или профиля с учётом обратной совместимости."""
+
+    canonical = canonical_role_key(role_key)
+    candidates: list[str] = [role_key]
+    if canonical not in candidates:
+        candidates.append(canonical)
+    for alias in ROLE_REVERSE_ALIASES.get(canonical, ()):
+        if alias not in candidates:
+            candidates.append(alias)
+    return tuple(candidates)
+
+
+def resolve_tool_names(
+    tool_groups: tuple[str, ...] | list[str],
+    tool_names: tuple[str, ...] | list[str] = (),
+) -> frozenset[str]:
+    """Собирает итоговый набор имён тулзов из групп возможностей и явного списка."""
+
+    names: set[str] = set(tool_names)
+    for group in tool_groups:
+        names.update(TOOL_GROUPS.get(group, ()))
+    return frozenset(names)
 
 
 class HandoffPayload(BaseModel):
@@ -277,15 +441,7 @@ ROLES: Mapping[str, RoleDefinition] = MappingProxyType(
                 "Отвечай участнику по существу и на языке собеседника; говори прямо, чего "
                 "не хватает для начала работы."
             ),
-            tool_names=frozenset(
-                {
-                    OFFICE_TOOL_TASK_CREATE,
-                    OFFICE_TOOL_TASK_COMMENT,
-                    OFFICE_TOOL_HANDOFF,
-                    OFFICE_TOOL_ARTIFACT_LIST,
-                    OFFICE_TOOL_OPEN_SURFACE,
-                }
-            ),
+            tool_names=COORDINATOR_TOOLS,
             allow_mcp=False,
             can_request_acceptance=False,
             handoff_contracts=MappingProxyType(
@@ -302,22 +458,16 @@ ROLES: Mapping[str, RoleDefinition] = MappingProxyType(
                 "Ты — руководитель команды. Ты разбиваешь задачу на части, которые можно "
                 "выполнить по отдельности, и распределяешь их между аналитиком, разработчиком "
                 "и тестировщиком.\n"
-                "Каждая часть передаётся отдельным handoff с payload по контракту получателя: "
-                "в payload клади цель, объём и ограничения, а не пересказ всей задачи.\n"
-                "Ты отвечаешь за результат целиком: собираешь ответы ролей, снимаешь "
-                "недостающее через ask_human и возвращаешь CEO итог задачи.\n"
+                "Перед планированием изучай репозиторий в режиме чтения, чтобы декомпозиция "
+                "опиралась на реальную кодовую базу.\n"
                 "План задачи сохраняешь тулзом workflow_plan: ноды, рёбра и лимиты. План "
                 "меняется только новой версией, а во время прогона её подтверждает человек."
             ),
             tool_names=frozenset(
                 {
-                    OFFICE_TOOL_TASK_COMMENT,
-                    OFFICE_TOOL_HANDOFF,
-                    OFFICE_TOOL_ASK_HUMAN,
-                    OFFICE_TOOL_ARTIFACT_CREATE,
-                    OFFICE_TOOL_ARTIFACT_LIST,
-                    OFFICE_TOOL_OPEN_SURFACE,
+                    *OFFICE_CORE_TOOLS,
                     TOOL_WORKFLOW_PLAN,
+                    *REPO_READ_TOOLS,
                 }
             ),
             allow_mcp=False,
@@ -511,8 +661,143 @@ ROLES: Mapping[str, RoleDefinition] = MappingProxyType(
             can_request_acceptance=False,
             handoff_contracts=MappingProxyType({}),
         ),
+        ROLE_COORDINATOR: RoleDefinition(
+            role_key=ROLE_COORDINATOR,
+            name="Координатор",
+            purpose=(
+                "Ассистент проекта: изучает код в режиме чтения, помогает формулировать задачи "
+                "и запускает подходящие плейбуки."
+            ),
+            instructions=(
+                "Ты — Координатор проекта. Ты помогаешь участнику разобраться в кодовой базе "
+                "(в режиме чтения), формулируешь задачи и запускаешь их по подходящему плейбуку "
+                "(`quick_fix`, `feature_delivery`, `parallel_fullstack`, `code_review`).\n"
+                "В режиме Coordinator ты не вносишь правки в файлы напрямую; для прямой работы "
+                "с кодом участник может переключить сессию в Direct Pair Mode."
+            ),
+            tool_names=COORDINATOR_TOOLS,
+            allow_mcp=False,
+            can_request_acceptance=False,
+            handoff_contracts=MappingProxyType({}),
+        ),
+        ROLE_PLANNER: RoleDefinition(
+            role_key=ROLE_PLANNER,
+            name="Планировщик",
+            purpose=(
+                "Изучает репозиторий в режиме чтения, готовит спецификацию и формирует DAG-план."
+            ),
+            instructions=(
+                "Ты — Планировщик. Сначала изучи реальный код репозитория доступными read-only "
+                "тулзами, зафиксируй спецификацию (`spec`) и построй план (`workflow_plan`).\n"
+                "Не выдумывай требования: при неоднозначности используй `ask_human`."
+            ),
+            tool_names=frozenset({*OFFICE_CORE_TOOLS, TOOL_WORKFLOW_PLAN, *REPO_READ_TOOLS}),
+            allow_mcp=False,
+            can_request_acceptance=False,
+            handoff_contracts=MappingProxyType({}),
+        ),
+        ROLE_ENGINEER: RoleDefinition(
+            role_key=ROLE_ENGINEER,
+            name="Инженер",
+            purpose=(
+                "Реализует изменения в песочнице, запускает проверки, коммитит и открывает PR."
+            ),
+            instructions=(
+                "Ты — Инженер. Вноси точечные, проверяемые изменения в кодовой базе песочницы, "
+                "прогоняй тесты и линтеры, фиксируй изменения в ветке задачи и передавай итог "
+                "через `handoff` с артефактами и `git_ref`."
+            ),
+            tool_names=frozenset(
+                {
+                    *OFFICE_CORE_TOOLS,
+                    *REPO_READ_TOOLS,
+                    *REPO_WRITE_TOOLS,
+                    TOOL_SHELL_EXEC,
+                    *GIT_WRITE_TOOLS,
+                    TOOL_SUBAGENT_SPAWN,
+                }
+            ),
+            allow_mcp=True,
+            can_request_acceptance=False,
+            handoff_contracts=MappingProxyType({}),
+        ),
+        ROLE_REVIEWER: RoleDefinition(
+            role_key=ROLE_REVIEWER,
+            name="Ревьюер",
+            purpose=("Проводит независимое ревью diff и спецификации в режиме чтения."),
+            instructions=(
+                "Ты — Ревьюер. Проверь изменения по diff, спецификации и тестам в режиме чтения. "
+                "При замечаниях оформи отчёт и верни задачу через `handoff` с исходом `rework`; "
+                "если всё корректно — передай дальше с исходом `success`."
+            ),
+            tool_names=frozenset({*OFFICE_CORE_TOOLS, *REPO_READ_TOOLS}),
+            allow_mcp=False,
+            can_request_acceptance=False,
+            handoff_contracts=MappingProxyType({}),
+        ),
+        ROLE_QA_E2E: RoleDefinition(
+            role_key=ROLE_QA_E2E,
+            name="QA / E2E",
+            purpose=("Проверяет поведение, запускает тесты в песочнице и подтверждает готовность."),
+            instructions=(
+                "Ты — QA-инженер. Прогоняй интеграционные и e2e проверки в песочнице, сверяй "
+                "результат со спецификацией и возвращай воспроизводимые дефекты через `rework` "
+                "или подтверждай готовность через `success`."
+            ),
+            tool_names=frozenset(
+                {
+                    *OFFICE_CORE_TOOLS,
+                    OFFICE_TOOL_REQUEST_ACCEPTANCE,
+                    *REPO_READ_TOOLS,
+                    *REPO_WRITE_TOOLS,
+                    TOOL_SHELL_EXEC,
+                }
+            ),
+            allow_mcp=True,
+            can_request_acceptance=True,
+            handoff_contracts=MappingProxyType({}),
+        ),
+        ROLE_OPS: RoleDefinition(
+            role_key=ROLE_OPS,
+            name="Engineering Ops",
+            purpose=("Анализирует метрики поставок, инциденты и формирует предложения улучшений."),
+            instructions=(
+                "Ты — Engineering Ops (COO). Опирайся на фактические метрики, выборки инцидентов "
+                "и конфиги проекта; предлагай конкретные улучшения через `imp_create`."
+            ),
+            tool_names=frozenset(
+                {
+                    TOOL_IMP_CREATE,
+                    OFFICE_TOOL_TASK_COMMENT,
+                    OFFICE_TOOL_ARTIFACT_CREATE,
+                    OFFICE_TOOL_ARTIFACT_LIST,
+                    OFFICE_TOOL_OPEN_SURFACE,
+                }
+            ),
+            allow_mcp=False,
+            can_request_acceptance=False,
+            handoff_contracts=MappingProxyType({}),
+        ),
     }
 )
+
+
+def pair_mode_role_context() -> RoleContext:
+    """Контекст основной сессии в режиме `Direct Pair Mode` (v2, D1)."""
+
+    return RoleContext(
+        role_key=ROLE_COORDINATOR,
+        name="Direct Pair Mode",
+        instructions=(
+            "Ты работаешь в режиме Direct Pair Mode напрямую с разработчиком на персистентной "
+            "ветке сессии. Ты можешь читать и править файлы, запускать команды в песочнице, "
+            "коммитить изменения и открывать PR согласно политике тулзов проекта."
+        ),
+        tool_names=PAIR_MODE_TOOLS,
+        allow_mcp=True,
+        handoff_targets=frozenset(),
+        can_request_acceptance=False,
+    )
 
 
 def get_role(role_key: str) -> RoleDefinition | None:

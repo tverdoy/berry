@@ -72,6 +72,7 @@ def test_artifact_and_notification_kinds() -> None:
     assert contracts.NOTIFICATION_KINDS == (
         "question_asked",
         "acceptance_requested",
+        "approval_requested",
         "task_blocked",
         "task_done",
         "imp_proposed",

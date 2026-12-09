@@ -48,11 +48,12 @@ DEFAULT_LIMIT = 50
 
 
 class ProjectQuestionItem(BaseModel):
-    """Вопрос проекта: текст, контекст, задача, шаг, срок и ответ."""
+    """Вопрос проекта: текст, контекст, задача, шаг/узел, срок и ответ."""
 
     id: uuid.UUID
     task_id: uuid.UUID
-    step_id: uuid.UUID
+    step_id: uuid.UUID | None
+    node_execution_id: uuid.UUID | None = None
     status: str
     question: str
     context: str | None
@@ -117,12 +118,13 @@ async def _question_of(session: AsyncSession, *, question_id: uuid.UUID) -> Ques
 
 
 def _item(question: Question) -> ProjectQuestionItem:
-    """Вопрос в ответе API: текст, контекст, задача, шаг, срок и ответ."""
+    """Вопрос в ответе API: текст, контекст, задача, шаг/узел, срок и ответ."""
 
     return ProjectQuestionItem(
         id=question.id,
         task_id=question.task_id,
         step_id=question.step_id,
+        node_execution_id=question.node_execution_id,
         status=question.status,
         question=question.question,
         context=question.context,

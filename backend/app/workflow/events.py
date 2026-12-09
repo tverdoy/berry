@@ -15,12 +15,16 @@ PLAN_CREATED = "workflow.plan_created"
 VERSION_CREATED = "workflow.version_created"
 VERSION_APPROVED = "workflow.version_approved"
 VERSION_REJECTED = "workflow.version_rejected"
+VERSION_EXPIRED = "workflow.version_expired"
+PLAN_VERSION_ACTIVATED = "workflow.plan_version_activated"
 RUN_STARTED = "workflow.run_started"
 RUN_FINISHED = "workflow.run_finished"
 RUN_CANCELLED = "workflow.run_cancelled"
 ATTEMPT_STARTED = "workflow.attempt_started"
 ATTEMPT_FINISHED = "workflow.attempt_finished"
+NODE_STARTED = "workflow.node_started"
 NODE_FINISHED = "workflow.node_finished"
+STEERING_SENT = "workflow.steering_sent"
 BUDGET_CHANGED = "workflow.budget_changed"
 BUDGET_EXHAUSTED = "workflow.budget_exhausted"
 LIMITS_REACHED = "workflow.limits_reached"
@@ -153,6 +157,54 @@ class AttemptFinishedPayload(WorkflowPayload):
     payload_size: int = Field(default=0, ge=0)
 
 
+class PlanVersionActivatedPayload(WorkflowPayload):
+    """Атомарное переключение активного прогона на новую версию плана (v2, D3)."""
+
+    entity_type: str = "execution_run"
+    entity_id: str
+    workspace_id: str
+    project_id: str
+    task_id: str
+    run_id: str
+    plan_id: str
+    previous_version_id: str | None = None
+    version_id: str
+    version: int = Field(ge=1)
+
+
+class NodeStartedPayload(WorkflowPayload):
+    """Каноническое событие запуска узла единого DAG-движка v2."""
+
+    entity_type: str = "node_execution"
+    entity_id: str
+    workspace_id: str
+    project_id: str
+    task_id: str
+    run_id: str
+    node_key: str
+    node_type: str
+    profile_key: str | None = None
+    visit_seq: int = Field(default=1, ge=1)
+    retry_seq: int = Field(default=0, ge=0)
+    fanout_group_id: str | None = None
+    status: str
+    payload_size: int = Field(default=0, ge=0)
+
+
+class SteeringSentPayload(WorkflowPayload):
+    """Отправка направляющей заметки `steering` активному узлу (без текста в журнале)."""
+
+    entity_type: str = "node_steering_note"
+    entity_id: str
+    workspace_id: str
+    project_id: str
+    task_id: str
+    run_id: str
+    node_execution_id: str
+    author_id: str | None = None
+    content_length: int = Field(default=0, ge=0)
+
+
 class NodeFinishedPayload(WorkflowPayload):
     """Каноническое событие завершения узла единого DAG-движка v2 (D1, D10)."""
 
@@ -235,6 +287,18 @@ DEFINITIONS: tuple[EventDefinition, ...] = (
         description="Отклонение новой версии плана человеком",
     ),
     EventDefinition(
+        type=VERSION_EXPIRED,
+        payload_model=VersionDecidedPayload,
+        retention_class="audit",
+        description="Истечение срока подтверждения новой версии плана",
+    ),
+    EventDefinition(
+        type=PLAN_VERSION_ACTIVATED,
+        payload_model=PlanVersionActivatedPayload,
+        retention_class="audit",
+        description="Атомарное переключение прогона на новую версию плана",
+    ),
+    EventDefinition(
         type=RUN_STARTED,
         payload_model=RunStartedPayload,
         description="Запуск прогона плана",
@@ -263,10 +327,20 @@ DEFINITIONS: tuple[EventDefinition, ...] = (
         description="Завершение попытки ноды",
     ),
     EventDefinition(
+        type=NODE_STARTED,
+        payload_model=NodeStartedPayload,
+        description="Запуск исполнения узла DAG",
+    ),
+    EventDefinition(
         type=NODE_FINISHED,
         payload_model=NodeFinishedPayload,
         retention_class="metrics",
         description="Завершение исполнения узла DAG",
+    ),
+    EventDefinition(
+        type=STEERING_SENT,
+        payload_model=SteeringSentPayload,
+        description="Направляющая заметка в активный узел",
     ),
     EventDefinition(
         type=BUDGET_CHANGED,

@@ -16,6 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent.errors import TurnActiveError
 from app.agent.events import AGENT_SESSION_ARCHIVED, AGENT_SESSION_CREATED
 from app.agent.models import (
+    ASSISTANT_MODE_COORDINATOR,
+    ASSISTANT_MODES,
     SESSION_ACTIVE,
     SESSION_ARCHIVED,
     SESSION_KIND_MAIN,
@@ -58,14 +60,17 @@ async def create_session(
     project_id: uuid.UUID,
     created_by: uuid.UUID | None,
     title: str | None = None,
+    assistant_mode: str = ASSISTANT_MODE_COORDINATOR,
 ) -> AgentSession:
     """Создаёт активную сессию агента в проекте и публикует событие создания."""
 
+    mode = _validate_assistant_mode(assistant_mode)
     agent_session = AgentSession(
         workspace_id=workspace_id,
         project_id=project_id,
         title=_validate_title(title),
         status=SESSION_ACTIVE,
+        assistant_mode=mode,
         created_by=created_by,
     )
     session.add(agent_session)
@@ -84,6 +89,24 @@ async def create_session(
     return agent_session
 
 
+async def update_session(
+    session: AsyncSession,
+    *,
+    agent_session: AgentSession,
+    title: str | None = None,
+    assistant_mode: str | None = None,
+) -> AgentSession:
+    """Обновляет название или режим основной сессии (`coordinator` / `pair`)."""
+
+    if title is not None:
+        agent_session.title = _validate_title(title)
+    if assistant_mode is not None:
+        agent_session.assistant_mode = _validate_assistant_mode(assistant_mode)
+    await session.flush()
+    await session.refresh(agent_session)
+    return agent_session
+
+
 async def create_role_session(
     session: AsyncSession,
     *,
@@ -92,15 +115,10 @@ async def create_role_session(
     role_key: str,
     task_id: uuid.UUID,
     step_id: uuid.UUID | None = None,
+    node_execution_id: uuid.UUID | None = None,
     title: str | None = None,
 ) -> AgentSession:
-    """Сессия роли офиса: вид `role`, роль, задача и шаг (D4).
-
-    В сессии роли исполняется шаг задачи: ход получает системный промпт роли и реестр
-    по набору тулзов роли. Сессия роли не показывается в списке сессий проекта.
-
-    Ключ роли проверяет слой офиса: агент знает только имя роли и не знает каталога.
-    """
+    """Сессия роли офиса: вид `role`, профиль, задача и узел `node_execution_id` (D4, v2)."""
 
     agent_session = AgentSession(
         workspace_id=workspace_id,
@@ -111,6 +129,7 @@ async def create_role_session(
         role_key=role_key,
         task_id=task_id,
         step_id=step_id,
+        node_execution_id=node_execution_id,
     )
     session.add(agent_session)
     await session.flush()
@@ -300,6 +319,13 @@ async def session_totals(session: AsyncSession, *, agent_session: AgentSession) 
         cache_creation_tokens=int(tokens[3]),
         reasoning_tokens=int(tokens[4]),
     )
+
+
+def _validate_assistant_mode(mode: str) -> str:
+    cleaned = mode.strip()
+    if cleaned not in ASSISTANT_MODES:
+        raise ValidationError(f"Недопустимый режим ассистента: {mode}")
+    return cleaned
 
 
 def _validate_title(title: str | None) -> str:

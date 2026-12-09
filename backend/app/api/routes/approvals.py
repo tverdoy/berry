@@ -75,6 +75,7 @@ class ApprovalQueueItem(BaseModel):
     summary: str | None
     task_id: uuid.UUID | None
     step_id: uuid.UUID | None
+    node_execution_id: uuid.UUID | None = None
     requested_at: datetime
     expires_at: datetime
     decided_at: datetime | None
@@ -136,6 +137,7 @@ def _queue_item(approval: Approval, *, project_id: uuid.UUID) -> ApprovalQueueIt
         summary=approval.summary,
         task_id=approval.task_id,
         step_id=approval.step_id,
+        node_execution_id=approval.node_execution_id,
         requested_at=approval.requested_at,
         expires_at=approval.expires_at,
         decided_at=approval.decided_at,
@@ -146,7 +148,7 @@ def _queue_item(approval: Approval, *, project_id: uuid.UUID) -> ApprovalQueueIt
         turn_id=approval.turn_id,
         tool_call_id=approval.tool_call_id,
         arguments=safe_args if isinstance(safe_args, dict) else None,
-        run_id=approval.run_id,
+        run_id=approval.execution_run_id or approval.run_id,
         plan_version_id=approval.plan_version_id,
     )
 

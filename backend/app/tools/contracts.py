@@ -492,7 +492,7 @@ class ToolRunContext:
 
 
 class TurnSuspendRequested(Exception):  # noqa: N818 - доменный сигнал приостановки хода
-    """Сигнал двухфазной приостановки хода на ожидании подтверждения человека (D2, D8)."""
+    """Сигнал двухфазной приостановки хода (`tool_call`/`question`/`task_acceptance`)."""
 
     def __init__(
         self,
@@ -503,14 +503,18 @@ class TurnSuspendRequested(Exception):  # noqa: N818 - доменный сигн
         arguments: dict[str, Any],
         kind: str,
         mcp_server_id: uuid.UUID | None = None,
+        wait_kind: str = "tool_call",
+        extra: dict[str, Any] | None = None,
     ) -> None:
-        super().__init__(f"Требуется подтверждение для вызова {tool_name}")
+        super().__init__(f"Требуется ожидание человека для вызова {tool_name}")
         self.call_id = call_id
         self.provider_call_id = provider_call_id
         self.tool_name = tool_name
         self.arguments = arguments
         self.kind = kind
         self.mcp_server_id = mcp_server_id
+        self.wait_kind = wait_kind
+        self.extra = extra or {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -620,7 +624,10 @@ class TurnBootstrapContext:
     role_key: str | None = None
     task_id: uuid.UUID | None = None
     step_id: uuid.UUID | None = None
+    node_execution_id: uuid.UUID | None = None
     in_workflow_run: bool = False
+    allowed_outcomes: tuple[str, ...] = ()
+    output_schema: dict[str, Any] | None = None
 
 
 class ToolRegistryBuilder:
@@ -688,9 +695,20 @@ class ApprovalDecisionInfo:
     expires_at: datetime | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class QuestionDecisionInfo:
+    """Результат ожидания ответа на вопрос человеку без прямой зависимости от ORM офиса."""
+
+    id: uuid.UUID
+    status: str
+    answer: str | None = None
+    answered_by: uuid.UUID | None = None
+    expires_at: datetime | None = None
+
+
 @runtime_checkable
 class ApprovalBackend(Protocol):
-    """Контракт создания, ожидания и отмены подтверждений вызовов тулзов (v2, D7)."""
+    """Контракт durable suspend/resume ожиданий (`tool_call`, `question`, `task_acceptance`)."""
 
     async def create_approval(
         self,
@@ -702,6 +720,29 @@ class ApprovalBackend(Protocol):
         tool_call_id: uuid.UUID,
         tool_name: str,
         arguments: dict[str, Any],
+        deadline: datetime | None,
+    ) -> uuid.UUID: ...
+
+    async def create_acceptance_approval(
+        self,
+        session: AsyncSession,
+        *,
+        workspace_id: uuid.UUID,
+        session_id: uuid.UUID,
+        turn_id: uuid.UUID,
+        summary: str,
+        deadline: datetime | None,
+    ) -> uuid.UUID: ...
+
+    async def create_question(
+        self,
+        session: AsyncSession,
+        *,
+        workspace_id: uuid.UUID,
+        session_id: uuid.UUID,
+        turn_id: uuid.UUID,
+        question: str,
+        context: str | None,
         deadline: datetime | None,
     ) -> uuid.UUID: ...
 
@@ -720,14 +761,43 @@ class ApprovalBackend(Protocol):
         approval_id: uuid.UUID,
     ) -> ApprovalDecisionInfo | None: ...
 
-    async def wait_for_decision(
+    async def get_question(
         self,
+        session: AsyncSession,
         *,
-        approval_id: uuid.UUID,
         turn_id: uuid.UUID,
+    ) -> QuestionDecisionInfo | None: ...
+
+    async def expire_question(
+        self,
+        session: AsyncSession,
+        *,
         workspace_id: uuid.UUID,
-        poll_seconds: float,
-    ) -> ApprovalDecisionInfo: ...
+        question_id: uuid.UUID,
+    ) -> QuestionDecisionInfo | None: ...
+
+    async def finalize_acceptance_decision(
+        self,
+        session: AsyncSession,
+        *,
+        workspace_id: uuid.UUID,
+        approval_id: uuid.UUID,
+    ) -> dict[str, Any]: ...
+
+    async def on_turn_waiting_human(
+        self,
+        session: AsyncSession,
+        *,
+        turn_id: uuid.UUID,
+        wait_kind: str,
+    ) -> None: ...
+
+    async def on_turn_resumed(
+        self,
+        session: AsyncSession,
+        *,
+        turn_id: uuid.UUID,
+    ) -> None: ...
 
     async def cancel_pending_approvals(
         self,
@@ -760,12 +830,15 @@ class TaskGitHook(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class ResolvedTurnContext:
-    """Разрешённый доменный контекст хода: роль, промпт и признак воркфлоу (v2, D7)."""
+    """Разрешённый доменный контекст хода: роль, промпт, граф и ограничения (v2, D7)."""
 
     role: ToolRoleScope | None = None
     system_prompt: str | None = None
     in_workflow_run: bool = False
     excluded_tools: tuple[str, ...] = ()
+    node_execution_id: uuid.UUID | None = None
+    allowed_outcomes: tuple[str, ...] = ()
+    output_schema: dict[str, Any] | None = None
 
 
 @runtime_checkable

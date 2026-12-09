@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from app.office.contracts import ARTIFACT_KINDS
+from app.office.surfaces import SETTINGS_SECTIONS
 from app.tools.contracts import (
     TOOL_KIND_BUILTIN,
     TOOL_MODE_ALLOWED,
@@ -16,7 +17,7 @@ from app.tools.contracts import (
 
 TASK_CREATE_SPEC = ToolSpec(
     name="task_create",
-    description="Создать задачу проекта.",
+    description="Создать задачу проекта (опционально сразу запустить плейбук).",
     parameters={
         "type": "object",
         "properties": {
@@ -27,6 +28,13 @@ TASK_CREATE_SPEC = ToolSpec(
             "description": {
                 "type": "string",
                 "description": "Описание задачи: что нужно сделать.",
+            },
+            "playbook_slug": {
+                "type": "string",
+                "description": (
+                    "Необязательный slug плейбука (например, `quick_fix`, `feature_delivery`, "
+                    "`parallel_fullstack`, `code_review`) для немедленного запуска DAG-прогона."
+                ),
             },
         },
         "required": ["title"],
@@ -69,38 +77,60 @@ TASK_COMMENT_SPEC = ToolSpec(
 
 HANDOFF_SPEC = ToolSpec(
     name="handoff",
-    description="Передать задачу другой роли офиса.",
+    description=(
+        "Передать результат работы дальше по графу прогона или запустить задачу "
+        "по плейбуку/профилю из основной сессии."
+    ),
     parameters={
         "type": "object",
         "properties": {
-            "to_role": {
-                "type": "string",
-                "description": "Ключ роли-получателя: например, `team_lead`.",
-            },
-            "payload": {
-                "type": "object",
-                "description": "Данные для роли-получателя; проверяются по контракту роли.",
-            },
-            "summary": {
-                "type": "string",
-                "description": "Краткое описание передачи.",
-            },
             "outcome": {
                 "type": "string",
                 "enum": ["success", "rework", "failure"],
+                "description": "Исход работы узла: в прогоне выбирается из исходящих рёбер узла.",
+            },
+            "summary": {
+                "type": "string",
+                "description": "Краткое описание выполненной работы и передачи.",
+            },
+            "artifacts": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Идентификаторы созданных или обновлённых артефактов задачи.",
+            },
+            "git_ref": {
+                "type": "string",
+                "description": "Имя ветки или SHA коммита с внесёнными изменениями.",
+            },
+            "details": {
+                "type": "object",
                 "description": (
-                    "Исход работы роли: в прогоне обязателен, вне прогона не учитывается."
+                    "Структурированные детали результата (проверяются по output_schema узла)."
                 ),
+            },
+            "to_role": {
+                "type": "string",
+                "description": (
+                    "Необязательный ключ профиля-получателя (вне прогона — для запуска "
+                    "одноузлового прогона из Coordinator; в прогоне не требуется)."
+                ),
+            },
+            "playbook_slug": {
+                "type": "string",
+                "description": "Необязательный slug плейбука для запуска задачи вне прогона.",
+            },
+            "payload": {
+                "type": "object",
+                "description": "Совместимое поле данных передачи (дополняет `details`).",
             },
             "task_id": {
                 "type": "string",
                 "description": (
-                    "Идентификатор задачи; в ходе шага берётся из шага, в основной"
-                    " сессии проекта аргумент обязателен."
+                    "Идентификатор задачи; в ходе узла берётся автоматически, в основной "
+                    "сессии проекта обязателен."
                 ),
             },
         },
-        "required": ["to_role"],
         "additionalProperties": False,
     },
     kind=TOOL_KIND_BUILTIN,
@@ -256,6 +286,14 @@ OPEN_SURFACE_SPEC = ToolSpec(
                         "type": "string",
                         "description": (
                             "Идентификатор предложения улучшения для поверхности `improvement`."
+                        ),
+                    },
+                    "section": {
+                        "type": "string",
+                        "enum": list(SETTINGS_SECTIONS),
+                        "description": (
+                            "Необязательный раздел поверхности `settings` "
+                            "(например, `tools`, `profiles`, `playbooks`, `environment`)."
                         ),
                     },
                 },

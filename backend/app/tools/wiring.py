@@ -422,17 +422,23 @@ async def build_turn_wiring(
         role_key = agent_session.role_key
         task_id = agent_session.task_id
         step_id = agent_session.step_id
+        node_execution_id = agent_session.node_execution_id
         if resolver is not None:
             resolved = await resolver.resolve(session, agent_session=agent_session)
             role = resolved.role
             system_prompt = resolved.system_prompt
             in_workflow_run = resolved.in_workflow_run
             resolver_excluded = resolved.excluded_tools
+            node_execution_id = resolved.node_execution_id or node_execution_id
+            allowed_outcomes = resolved.allowed_outcomes
+            output_schema = resolved.output_schema
         else:
             role = None
             system_prompt = None
             in_workflow_run = False
             resolver_excluded = ()
+            allowed_outcomes = ()
+            output_schema = None
 
     host_git = (
         git
@@ -494,7 +500,10 @@ async def build_turn_wiring(
         role_key=role_key,
         task_id=task_id,
         step_id=step_id,
+        node_execution_id=node_execution_id,
         in_workflow_run=in_workflow_run,
+        allowed_outcomes=allowed_outcomes,
+        output_schema=output_schema,
     )
     builder = ToolRegistryBuilder()
     providers = registered_providers()

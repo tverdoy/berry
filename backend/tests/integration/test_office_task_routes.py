@@ -384,7 +384,7 @@ async def test_human_step_is_started_by_member(
 
     assert started.status_code == 201, started.text
     body = started.json()
-    assert body["role_key"] == "analyst"
+    assert body["role_key"] == "planner"
     assert body["status"] == "queued"
     assert body["source"] == "human"
     assert body["seq"] == 1
@@ -393,13 +393,13 @@ async def test_human_step_is_started_by_member(
     card = await team.owner.client.get(f"/api/tasks/{task_id}")
     assert card.status_code == 200
     assert card.json()["task"]["status"] == "in_progress"
-    assert card.json()["task"]["current_role"] == "analyst"
+    assert card.json()["task"]["current_role"] == "planner"
     assert len(card.json()["steps"]) == 1
     assert len(card.json()["timeline"]) == 1
 
     listed = await team.owner.client.get(f"/api/projects/{project_id}/tasks")
     assert listed.json()[0]["active_step"] is not None
-    assert listed.json()[0]["active_step"]["role_key"] == "analyst"
+    assert listed.json()[0]["active_step"]["role_key"] == "planner"
 
 
 async def test_second_step_is_rejected(

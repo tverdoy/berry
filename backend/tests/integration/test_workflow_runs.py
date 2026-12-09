@@ -28,7 +28,6 @@ from app.workflow.contracts import (
     ATTEMPT_SUCCEEDED,
     ATTEMPT_WAITING_HUMAN,
     ERROR_NO_ROUTE,
-    NODE_TYPE_HUMAN_APPROVAL,
     OUTCOME_FAILURE,
     OUTCOME_HUMAN_REJECT,
     OUTCOME_SUCCESS,
@@ -39,7 +38,7 @@ from app.workflow.contracts import (
     RUN_WAITING_HUMAN,
     VERSION_ACTIVE,
 )
-from app.workflow.models import NodeAttempt, WorkflowRun, WorkflowVersion
+from app.workflow.models import ExecutionRun, NodeExecution, WorkflowVersion
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -123,7 +122,7 @@ async def _events(db_session: AsyncSession, event_type: str) -> list[Event]:
     return list(result.scalars().all())
 
 
-async def _attempts(db_session: AsyncSession, run: WorkflowRun) -> list[NodeAttempt]:
+async def _attempts(db_session: AsyncSession, run: ExecutionRun) -> list[NodeExecution]:
     return await attempts.list_attempts(db_session, run=run)
 
 
@@ -196,7 +195,7 @@ async def test_start_run_for_version_starts_first_version_only(
     assert later is None
 
     db_session.expire_all()
-    stored = list((await db_session.execute(select(WorkflowRun))).scalars().all())
+    stored = list((await db_session.execute(select(ExecutionRun))).scalars().all())
     assert len(stored) == 1
 
 
@@ -367,14 +366,30 @@ async def test_waiting_human_and_resume(
 
     attempt = await attempts.create_attempt(db_session, run=run, node=node)
 
-    await runs.wait_for_human(db_session, run=run, attempt=attempt, kind=NODE_TYPE_HUMAN_APPROVAL)
+    await attempts.mark_waiting_human(db_session, attempt=attempt)
+    from app.office.approvals import create_approval
+    from app.office.contracts import APPROVAL_KIND_TASK_ACCEPTANCE
+
+    approval = await create_approval(
+        db_session,
+        workspace_id=workspace_id,
+        kind=APPROVAL_KIND_TASK_ACCEPTANCE,
+        task_id=task.id,
+        execution_run_id=run.id,
+        node_execution_id=attempt.id,
+        summary="Проверка приёмки",
+    )
+    await runs.recompute_run_and_task_status(db_session, run=run)
 
     assert run.status == RUN_WAITING_HUMAN
     assert attempt.status == ATTEMPT_WAITING_HUMAN
     await db_session.refresh(task)
     assert task.status == TASK_AWAITING_ACCEPTANCE
 
-    await runs.resume_run(db_session, run=run)
+    approval.status = "approved"
+    attempt.status = ATTEMPT_SUCCEEDED
+    await db_session.flush()
+    await runs.recompute_run_and_task_status(db_session, run=run)
     assert run.status == RUN_RUNNING
 
 
@@ -542,8 +557,10 @@ async def test_run_view_matches_route_contract(
         "task_id",
         "plan_id",
         "version_id",
+        "playbook_slug",
         "status",
         "current_node_key",
+        "waiting_nodes_count",
         "iterations",
         "rework_count",
         "spent_cost_usd",

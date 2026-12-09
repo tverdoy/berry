@@ -29,15 +29,20 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_actor
+from app.api.deps import get_actor, require_csrf
 from app.api.transactions import TransactionalRoute
 from app.core.config import get_settings
 from app.core.db import get_db_session
 from app.core.errors import NotFoundError
 from app.identity.policy import Action, ActorContext, authorize
-from app.office.artifacts import get_artifact, list_task_artifacts
+from app.office.artifacts import (
+    get_artifact,
+    list_artifact_revisions,
+    list_task_artifacts,
+    update_artifact,
+)
 from app.office.contracts import ARTIFACT_DIFF, ARTIFACT_PULL_REQUEST
-from app.office.models import Artifact, Task
+from app.office.models import Artifact, ArtifactRevision, Task
 
 router = APIRouter(route_class=TransactionalRoute, tags=["office"])
 
@@ -46,15 +51,41 @@ PULL_REQUEST_KEYS = ("provider", "repository", "number", "url", "head_branch", "
 
 
 class ArtifactItem(BaseModel):
-    """Артефакт: вид, название, содержимое или адрес, метаданные и время появления."""
+    """Артефакт: вид, название, содержимое или адрес, версия, метаданные и время."""
 
     id: uuid.UUID
     kind: str
     title: str
     content: str | None
     url: str | None
+    version: int = 1
     metadata: dict[str, Any]
     created_at: datetime
+    updated_at: datetime | None = None
+
+
+class ArtifactUpdateRequest(BaseModel):
+    """Запрос редактирования `spec`-артефакта человеком."""
+
+    content: str
+    title: str | None = None
+
+
+class ArtifactRevisionItem(BaseModel):
+    """Ревизия артефакта: номер версии, содержимое, автор правки и время."""
+
+    id: uuid.UUID
+    artifact_id: uuid.UUID
+    version: int
+    content: str
+    edited_by: uuid.UUID | None
+    created_at: datetime
+
+
+class ArtifactRevisionListResponse(BaseModel):
+    """История ревизий артефакта."""
+
+    revisions: list[ArtifactRevisionItem]
 
 
 class ArtifactListResponse(BaseModel):
@@ -107,7 +138,7 @@ async def _artifact_scope(
 
 
 def _item(artifact: Artifact) -> ArtifactItem:
-    """Артефакт в ответе API: вид, название, содержимое или адрес и метаданные."""
+    """Артефакт в ответе API: вид, название, содержимое или адрес, версия и метаданные."""
 
     return ArtifactItem(
         id=artifact.id,
@@ -115,8 +146,21 @@ def _item(artifact: Artifact) -> ArtifactItem:
         title=artifact.title,
         content=artifact.content,
         url=artifact.url,
+        version=int(artifact.version),
         metadata=dict(artifact.metadata_),
         created_at=artifact.created_at,
+        updated_at=artifact.updated_at,
+    )
+
+
+def _revision_item(revision: ArtifactRevision) -> ArtifactRevisionItem:
+    return ArtifactRevisionItem(
+        id=revision.id,
+        artifact_id=revision.artifact_id,
+        version=int(revision.version),
+        content=revision.content,
+        edited_by=revision.edited_by,
+        created_at=revision.created_at,
     )
 
 
@@ -251,3 +295,54 @@ async def get_artifact_endpoint(
     )
     artifact = await get_artifact(session, workspace_id=workspace_id, artifact_id=artifact_id)
     return _detail_item(artifact)
+
+
+@router.patch("/artifacts/{artifact_id}", response_model=ArtifactDetail)
+async def update_artifact_endpoint(
+    artifact_id: uuid.UUID,
+    payload: ArtifactUpdateRequest,
+    actor: ActorContext = Depends(get_actor),
+    session: AsyncSession = Depends(get_db_session),
+    _: None = Depends(require_csrf),
+) -> ArtifactDetail:
+    """Редактирует `spec`-артефакт человеком: сохраняет ревизию и публикует `artifact.updated`."""
+
+    workspace_id, project_id = await _artifact_scope(session, artifact_id=artifact_id)
+    await authorize(
+        session,
+        actor,
+        Action.ARTIFACT_WRITE,
+        workspace_id=workspace_id,
+        project_id=project_id,
+    )
+    updated = await update_artifact(
+        session,
+        workspace_id=workspace_id,
+        artifact_id=artifact_id,
+        content=payload.content,
+        title=payload.title,
+        edited_by=actor.user_id,
+    )
+    return _detail_item(updated)
+
+
+@router.get("/artifacts/{artifact_id}/revisions", response_model=ArtifactRevisionListResponse)
+async def list_artifact_revisions_endpoint(
+    artifact_id: uuid.UUID,
+    actor: ActorContext = Depends(get_actor),
+    session: AsyncSession = Depends(get_db_session),
+) -> ArtifactRevisionListResponse:
+    """История ревизий редактируемого артефакта."""
+
+    workspace_id, project_id = await _artifact_scope(session, artifact_id=artifact_id)
+    await authorize(
+        session,
+        actor,
+        Action.ARTIFACT_READ,
+        workspace_id=workspace_id,
+        project_id=project_id,
+    )
+    revisions = await list_artifact_revisions(
+        session, workspace_id=workspace_id, artifact_id=artifact_id
+    )
+    return ArtifactRevisionListResponse(revisions=[_revision_item(item) for item in revisions])

@@ -102,7 +102,7 @@ REQUIRED_ARGUMENTS = {
     "subagent_spawn": ("task",),
     "task_create": ("title",),
     "task_comment": ("content",),
-    "handoff": ("to_role",),
+    "handoff": (),
     "ask_human": ("question",),
     "request_acceptance": ("summary",),
     "artifact_create": ("kind", "title"),

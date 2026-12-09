@@ -31,6 +31,7 @@ from app.api.routes import (
     mcp_servers,
     members,
     notifications,
+    playbooks,
     projects,
     providers,
     questions,
@@ -182,6 +183,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(workflow.router, prefix="/api")
     app.include_router(artifacts.router, prefix="/api")
     app.include_router(roles.router, prefix="/api")
+    app.include_router(roles.skills_router, prefix="/api")
+    app.include_router(playbooks.router, prefix="/api")
     app.include_router(notifications.router, prefix="/api")
     # Реестр поверхностей проекта (Phase 6): ключи, маршруты, права и параметры.
     app.include_router(surfaces.router, prefix="/api")

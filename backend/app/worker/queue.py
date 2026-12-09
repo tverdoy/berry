@@ -55,7 +55,6 @@ from app.worker.models import (
     Job,
     PeriodicSchedule,
 )
-from app.worker.pool import TurnSlot, get_pools
 
 log = get_logger(__name__)
 
@@ -86,8 +85,7 @@ PERIODIC_JOBS: dict[str, int] = {
     "sandbox.cleanup": 3600,
     "sandbox.daemon_check": 60,
     "worker.migration_check": 60,
-    "office.recover": 60,
-    "workflow.recover": 30,
+    "execution.recover": 30,
     "coo.analyze": 900,
 }
 
@@ -397,14 +395,10 @@ async def mark_failed(
     return isinstance(result, CursorResult) and result.rowcount > 0
 
 
-async def _run_handler(job_id: uuid.UUID, worker_id: str, *, slot: TurnSlot | None = None) -> None:
-    """Исполняет захваченную задачу; слот активного пула освобождается в любом исходе."""
+async def _run_handler(job_id: uuid.UUID, worker_id: str) -> None:
+    """Исполняет захваченную задачу."""
 
-    try:
-        await _execute_handler(job_id, worker_id, slot=slot)
-    finally:
-        if slot is not None:
-            get_pools().release(slot)
+    await _execute_handler(job_id, worker_id)
 
 
 async def _load_job_snapshot(job_id: uuid.UUID) -> Job | None:
@@ -439,7 +433,7 @@ async def _invoke_handler_isolated(handler: JobHandler, job: Job) -> None:
             raise
 
 
-async def _execute_handler(job_id: uuid.UUID, worker_id: str, *, slot: TurnSlot | None) -> None:
+async def _execute_handler(job_id: uuid.UUID, worker_id: str) -> None:
     """Трёхфазное исполнение задачи: snapshot -> изолированный handler -> fenced finalization."""
 
     job = await _load_job_snapshot(job_id)
@@ -447,8 +441,6 @@ async def _execute_handler(job_id: uuid.UUID, worker_id: str, *, slot: TurnSlot 
         return
 
     turn_id = _payload_turn_id(job)
-    if slot is not None and turn_id is not None:
-        get_pools().bind(slot, turn_id)
 
     parent_context = (
         extract_trace_context({"traceparent": job.traceparent}) if job.traceparent else None
@@ -738,12 +730,10 @@ async def claim_next(
         return job.id if job is not None else None
 
 
-async def run_claimed_job(
-    job_id: uuid.UUID, worker_id: str, *, slot: TurnSlot | None = None
-) -> None:
+async def run_claimed_job(job_id: uuid.UUID, worker_id: str) -> None:
     """Исполняет взятую задачу: 3 короткие фазы, fenced lease и heartbeat."""
 
-    await _run_handler(job_id, worker_id, slot=slot)
+    await _run_handler(job_id, worker_id)
 
 
 async def process_next(worker_id: str, *, queues: Sequence[str] = (DEFAULT_QUEUE,)) -> bool:
@@ -898,23 +888,24 @@ async def workflow_loop(worker_id: str, stop: asyncio.Event) -> None:
 
 
 async def agent_loop(worker_id: str, stop: asyncio.Event) -> None:
-    """Изолированный цикл очереди `agent` со своей квотой конкурентности (D1, D11)."""
+    """Изолированный цикл очереди `agent` со своей квотой конкурентности (v2, D1, D11).
+
+    Ожидающие человека ходы (`waiting_human`) освобождают слот воркера немедленно,
+    поэтому отдельный пул ожидания (`TurnPools`) не нужен.
+    """
 
     settings = get_settings()
-    pools = get_pools()
-    limit = pools.active_limit
+    concurrency = max(1, settings.agent_max_concurrent_turns)
     running: set[asyncio.Task[None]] = set()
     log.info(
         "agent_worker.started",
         worker_id=worker_id,
         queue=AGENT_QUEUE,
-        max_concurrent_turns=limit,
-        max_concurrent_waiting_turns=pools.waiting_limit,
+        max_concurrent_turns=concurrency,
     )
     while not stop.is_set():
         _reap(running)
-        slot = await pools.try_reserve_active()
-        if slot is None:
+        if len(running) >= concurrency:
             await _wait_slot(running, stop=stop, wait_seconds=settings.worker_poll_interval_seconds)
             continue
         try:
@@ -923,10 +914,9 @@ async def agent_loop(worker_id: str, stop: asyncio.Event) -> None:
             log.exception("agent_worker.claim_failed", worker_id=worker_id)
             job_id = None
         if job_id is None:
-            pools.release(slot)
             await _wait_stop(stop, settings.worker_poll_interval_seconds)
             continue
-        running.add(asyncio.create_task(run_claimed_job(job_id, worker_id, slot=slot)))
+        running.add(asyncio.create_task(run_claimed_job(job_id, worker_id)))
 
     await _drain(
         running, wait_seconds=settings.worker_shutdown_timeout_seconds, label="agent_worker"

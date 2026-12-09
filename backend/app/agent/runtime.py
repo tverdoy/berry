@@ -65,6 +65,7 @@ from app.agent.loop import RESULT_SUCCESS, AdapterFactory, Attempt, build_adapte
 from app.agent.messages import ToolResultRecord, add_message, add_tool_result_message
 from app.agent.models import (
     MESSAGE_ROLE_ASSISTANT,
+    MESSAGE_ROLE_USER,
     STREAM_DELTA,
     STREAM_THINKING_DELTA,
     STREAM_TOOL_CALL_STARTED,
@@ -156,6 +157,27 @@ _MAX_DELTA_BATCH_CHARS = 4096
 
 # Проверка отмены: читает состояние хода в уже открытой транзакции.
 CancelProbe = Callable[[AsyncSession], Awaitable[bool]]
+# Загрузчик направляющих заметок (`steering`) для активной сессии/узла без импорта `app.workflow`.
+SteeringLoader = Callable[[AsyncSession, uuid.UUID], Awaitable[list[str]]]
+# Резолвер алиасов ролей для fallback-поиска назначений моделей (`coordinator` <-> `ceo` и др.).
+RoleAliasResolver = Callable[[str | None], tuple[str | None, tuple[str, ...]]]
+
+_steering_loader: SteeringLoader | None = None
+_role_alias_resolver: RoleAliasResolver | None = None
+
+
+def register_steering_loader(loader: SteeringLoader | None) -> None:
+    """Регистрирует загрузчик pending steering-заметок, вызываемый перед каждой итерацией хода."""
+
+    global _steering_loader
+    _steering_loader = loader
+
+
+def register_role_alias_resolver(resolver: RoleAliasResolver | None) -> None:
+    """Регистрирует резолвер алиасов ролей для `resolve_chain` без импорта `app.office`."""
+
+    global _role_alias_resolver
+    _role_alias_resolver = resolver
 
 
 @dataclass(slots=True)
@@ -544,6 +566,11 @@ async def run_turn_loop(
         if await _cancelled(probe):
             state.result = await _finish(state, cancelled=True)
             return state.result
+
+        # Доставка live steering-заметок от участника перед следующей итерацией модели (v2, D3).
+        conversation = await _deliver_steering_notes(
+            state, conversation=conversation, system_prompt=system_prompt
+        )
 
         # Mid-turn compaction проверяется перед КАЖДОЙ итерацией (Слой 1 + Слой 2).
         conversation = await compact_conversation(
@@ -1041,54 +1068,80 @@ async def _perform_two_phase_suspend(
         turn = await session.get(AgentTurn, state.turn_id)
         if turn is None:
             return
-        # Срок approval независим от активного таймаута хода (`deadline=None`).
-        approval_id = await backend.create_approval(
-            session,
-            workspace_id=state.workspace_id,
-            session_id=state.session_id,
-            turn_id=state.turn_id,
-            tool_call_id=req.call_id,
-            tool_name=req.tool_name,
-            arguments=req.arguments,
-            deadline=None,
-        )
-        call = await session.get(AgentToolCall, req.call_id)
-        if call is not None:
-            call.status = TOOL_CALL_PENDING_APPROVAL
-            call.approval_id = approval_id
-            call.started_at = datetime.now(UTC)
-            await session.flush()
-            await publish(
+        approval_id: uuid.UUID | None = None
+        question_id: uuid.UUID | None = None
+        # Срок ожидания человека независим от активного таймаута хода (`deadline=None`).
+        if req.wait_kind == "question":
+            question_id = await backend.create_question(
                 session,
-                event_type=TOOL_CALL_STARTED,
-                payload={
-                    "entity_id": str(call.id),
-                    "session_id": str(state.session_id),
-                    "turn_id": str(state.turn_id),
-                    "name": call.name,
-                    "kind": call.kind,
-                    "iteration": call.iteration,
-                    "position": call.position,
-                },
-                idempotency_key=f"tool_call:{call.id}:started",
                 workspace_id=state.workspace_id,
-            )
-            await append_event(
-                session,
                 session_id=state.session_id,
                 turn_id=state.turn_id,
-                type=STREAM_TOOL_CALL_STARTED,
-                data=dict(
-                    tool_call_started_data(
-                        tool_call_id=call.id,
-                        turn_id=state.turn_id,
-                        name=call.name,
-                        kind=call.kind,
-                        iteration=call.iteration,
-                        status=TOOL_CALL_PENDING_APPROVAL,
-                    )
-                ),
+                question=str(req.extra.get("question") or req.arguments.get("question") or ""),
+                context=req.extra.get("context", req.arguments.get("context")),
+                deadline=None,
             )
+        elif req.wait_kind == "task_acceptance":
+            approval_id = await backend.create_acceptance_approval(
+                session,
+                workspace_id=state.workspace_id,
+                session_id=state.session_id,
+                turn_id=state.turn_id,
+                summary=str(req.extra.get("summary") or req.arguments.get("summary") or ""),
+                deadline=None,
+            )
+        else:
+            approval_id = await backend.create_approval(
+                session,
+                workspace_id=state.workspace_id,
+                session_id=state.session_id,
+                turn_id=state.turn_id,
+                tool_call_id=req.call_id,
+                tool_name=req.tool_name,
+                arguments=req.arguments,
+                deadline=None,
+            )
+        call = await session.get(AgentToolCall, req.call_id)
+        if call is not None:
+            already_started = call.started_at is not None
+            call.status = TOOL_CALL_PENDING_APPROVAL
+            if approval_id is not None:
+                call.approval_id = approval_id
+            if not already_started:
+                call.started_at = datetime.now(UTC)
+            await session.flush()
+            if not already_started:
+                await publish(
+                    session,
+                    event_type=TOOL_CALL_STARTED,
+                    payload={
+                        "entity_id": str(call.id),
+                        "session_id": str(state.session_id),
+                        "turn_id": str(state.turn_id),
+                        "name": call.name,
+                        "kind": call.kind,
+                        "iteration": call.iteration,
+                        "position": call.position,
+                    },
+                    idempotency_key=f"tool_call:{call.id}:started",
+                    workspace_id=state.workspace_id,
+                )
+                await append_event(
+                    session,
+                    session_id=state.session_id,
+                    turn_id=state.turn_id,
+                    type=STREAM_TOOL_CALL_STARTED,
+                    data=dict(
+                        tool_call_started_data(
+                            tool_call_id=call.id,
+                            turn_id=state.turn_id,
+                            name=call.name,
+                            kind=call.kind,
+                            iteration=call.iteration,
+                            status=TOOL_CALL_PENDING_APPROVAL,
+                        )
+                    ),
+                )
 
         turn.attempts = [attempt.as_dict() for attempt in state.attempts]
         if state.model is not None:
@@ -1105,18 +1158,24 @@ async def _perform_two_phase_suspend(
             approval_id=approval_id,
             tool_call_id=req.call_id,
         )
+        await backend.on_turn_waiting_human(session, turn_id=state.turn_id, wait_kind=req.wait_kind)
+        stream_data: dict[str, Any] = {
+            "turn_id": str(state.turn_id),
+            "wait_kind": req.wait_kind,
+            "tool_call_id": str(req.call_id),
+            "tool_name": req.tool_name,
+            "iteration": iteration,
+        }
+        if approval_id is not None:
+            stream_data["approval_id"] = str(approval_id)
+        if question_id is not None:
+            stream_data["question_id"] = str(question_id)
         await append_event(
             session,
             session_id=state.session_id,
             turn_id=state.turn_id,
             type=STREAM_TURN_WAITING_HUMAN,
-            data={
-                "turn_id": str(state.turn_id),
-                "approval_id": str(approval_id),
-                "tool_call_id": str(req.call_id),
-                "tool_name": req.tool_name,
-                "iteration": iteration,
-            },
+            data=stream_data,
         )
 
 
@@ -1431,6 +1490,11 @@ async def _begin(
         state.lease_owner = lease_owner
         state.run_started_monotonic = time.monotonic()
 
+        if was_waiting_human:
+            backend = get_approval_backend()
+            if backend is not None:
+                await backend.on_turn_resumed(session, turn_id=state.turn_id)
+
         if was_queued and agent_session is not None:
             await publish(
                 session,
@@ -1548,6 +1612,32 @@ async def fail_interrupted_turn(session: AsyncSession, *, turn: AgentTurn) -> No
 _fail_interrupted = fail_interrupted_turn
 
 
+async def _deliver_steering_notes(
+    state: TurnState, *, conversation: Conversation, system_prompt: str
+) -> Conversation:
+    """Атомарно забирает pending steering-заметки узла и добавляет их в контекст хода."""
+
+    loader = _steering_loader
+    if loader is None or state.session_id is None:
+        return conversation
+    async with session_scope() as session:
+        notes = await loader(session, state.turn_id)
+        if not notes:
+            return conversation
+        agent_session = await session.get(AgentSession, state.session_id)
+        if agent_session is None:
+            return conversation
+        for note_text in notes:
+            await add_message(
+                session,
+                agent_session=agent_session,
+                role=MESSAGE_ROLE_USER,
+                content=f"[Направление от участника]: {note_text}",
+                turn_id=state.turn_id,
+            )
+    return await _reload_conversation(state, system_prompt=system_prompt)
+
+
 async def _prepare(
     state: TurnState, *, system_prompt: str | None = None
 ) -> tuple[list[ResolvedModel], Conversation, str] | None:
@@ -1561,11 +1651,16 @@ async def _prepare(
             return None
         state.workspace_id = agent_session.workspace_id
         state.project_id = agent_session.project_id
+        effective_role_key = agent_session.role_key
+        fallback_role_keys: tuple[str, ...] = ()
+        if _role_alias_resolver is not None:
+            effective_role_key, fallback_role_keys = _role_alias_resolver(agent_session.role_key)
         chain = await resolve_chain(
             session,
             workspace_id=agent_session.workspace_id,
             project_id=agent_session.project_id,
-            role_key=agent_session.role_key,
+            role_key=effective_role_key,
+            fallback_role_keys=fallback_role_keys,
         )
         prompt = system_prompt
         if prompt is None:

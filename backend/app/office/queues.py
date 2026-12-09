@@ -22,7 +22,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.models import AgentSession
@@ -120,26 +120,48 @@ async def pending_approvals(
     kind: str | None = None,
     limit: int | None = None,
 ) -> list[ApprovalEntry]:
-    """Ожидающие подтверждения workspace: от более ранних к более поздним.
+    """Ожидающие подтверждения workspace (`LEFT OUTER JOIN AgentSession + Task`)."""
 
-    Проект подтверждения берётся из его сессии: в таблице `approvals` проекта нет,
-    а очередь workspace показывает подтверждения всех проектов workspace (D7).
-    Перечень видимых проектов ограничивает очередь: подтверждение закрытого
-    проекта не попадает в очередь участника без доступа к нему (D14).
-    """
-
+    resolved_project = func.coalesce(AgentSession.project_id, Task.project_id)
+    resolved_workspace = func.coalesce(AgentSession.workspace_id, Task.workspace_id)
     stmt = (
-        select(Approval, AgentSession.project_id)
-        .join(AgentSession, AgentSession.id == Approval.session_id)
+        select(Approval, resolved_project)
+        .outerjoin(AgentSession, AgentSession.id == Approval.session_id)
+        .outerjoin(Task, Task.id == Approval.task_id)
         .where(
-            AgentSession.workspace_id == workspace_id,
+            resolved_workspace == workspace_id,
             Approval.status == APPROVAL_PENDING,
         )
     )
     if project_id is not None:
-        stmt = stmt.where(AgentSession.project_id == project_id)
+        stmt = stmt.where(
+            or_(
+                and_(
+                    AgentSession.workspace_id == workspace_id,
+                    AgentSession.project_id == project_id,
+                ),
+                and_(
+                    Task.workspace_id == workspace_id,
+                    Task.project_id == project_id,
+                ),
+            )
+        )
     if project_ids is not None:
-        stmt = stmt.where(AgentSession.project_id.in_(list(project_ids)))
+        allowed_projects = list(project_ids)
+        if not allowed_projects:
+            return []
+        stmt = stmt.where(
+            or_(
+                and_(
+                    AgentSession.workspace_id == workspace_id,
+                    AgentSession.project_id.in_(allowed_projects),
+                ),
+                and_(
+                    Task.workspace_id == workspace_id,
+                    Task.project_id.in_(allowed_projects),
+                ),
+            )
+        )
     if kind is not None:
         stmt = stmt.where(Approval.kind == kind)
     stmt = stmt.order_by(Approval.requested_at, Approval.id).limit(queue_limit(limit))

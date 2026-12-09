@@ -58,6 +58,7 @@ class ArtifactCreateTool:
                     workspace_id=ctx.workspace_id,
                     task=task,
                     step=step_context.step,
+                    node_execution_id=step_context.node_execution_id,
                     kind=_text_argument(arguments, "kind"),
                     title=_text_argument(arguments, "title"),
                     content=_optional_text_argument(arguments, "content"),

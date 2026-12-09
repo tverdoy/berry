@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -31,6 +32,24 @@ from app.events.publisher import publish
 TOKENS_PER_PRICE_UNIT = Decimal(1_000_000)
 COST_QUANTUM = Decimal("0.000001")
 USAGE_PURPOSES = (USAGE_PURPOSE_TURN, USAGE_PURPOSE_COMPACTION, USAGE_PURPOSE_SUBAGENT)
+
+UsageRecordedHook = Callable[
+    [AsyncSession, AgentSession, AgentTurn | None, AgentUsage], Awaitable[None]
+]
+_usage_hooks: list[UsageRecordedHook] = []
+
+
+def register_usage_hook(hook: UsageRecordedHook) -> None:
+    """Регистрирует хук, вызываемый в той же транзакции при записи `AgentUsage` (v2, D12)."""
+
+    if hook not in _usage_hooks:
+        _usage_hooks.append(hook)
+
+
+def clear_usage_hooks() -> None:
+    """Очищает зарегистрированные хуки учёта расхода (для тестов)."""
+
+    _usage_hooks.clear()
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +207,8 @@ async def record_usage(
     )
     session.add(row)
     await session.flush()
+    for hook in list(_usage_hooks):
+        await hook(session, agent_session, turn, row)
     await publish(
         session,
         event_type=AGENT_USAGE_RECORDED,

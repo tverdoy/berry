@@ -1,16 +1,10 @@
-"""Бюджет прогона, лимиты итераций и rework, circuit breaker (D12).
+"""Бюджет прогона, лимиты итераций и rework, circuit breaker (v2, D12).
 
-Бюджет прогона — лимиты по стоимости и токенам плюс пределы числа итераций и
-переходов rework. Лимиты задаются настройками; план может только снизить их, а
-участник с правом `workflow.write` меняет бюджет активного прогона.
-
-Расход считается по записям `agent_usage` ходов попыток прогона, а не по оценке:
-стоимость и токены берутся из фактических записей расхода. Перезапуск сохраняет
-накопленный расход: расход нового прогона включает расход прежних прогонов
-задачи, поэтому перезапуск не обходит бюджет.
-
-В журнал, метрики и спаны попадают только идентификаторы, коды, счётчики и суммы:
-содержимое плана и значения payload попыток не публикуются (D14).
+Расход `ExecutionRun.spent_cost_usd` и `spent_tokens` инкрементируется атомарно при каждой
+записи `AgentUsage` в рамках прогона и суммируется с прошлыми прогонами задачи при проверке
+бюджета, чтобы перезапуск не обходил лимит. Лимит `rework_limit_reached` проверяется строго
+на переходах `rework`/`human_reject`/`conflict`, а `max_iterations` и `circuit_breaker` —
+на каждом запуске узла, включая ретраи.
 """
 
 from __future__ import annotations
@@ -21,7 +15,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.models import AgentUsage
@@ -37,9 +31,8 @@ from app.workflow.contracts import (
     ERROR_REWORK_LIMIT_REACHED,
 )
 from app.workflow.events import BUDGET_CHANGED, BUDGET_EXHAUSTED, LIMITS_REACHED
-from app.workflow.models import NodeAttempt, WorkflowRun
+from app.workflow.models import ExecutionRun, NodeExecution
 
-# Ключи лимитов прогона: они же хранятся в `workflow_runs.limits` (D12).
 LIMIT_COST_USD = "cost_usd"
 LIMIT_TOKENS = "tokens"
 LIMIT_MAX_ITERATIONS = "max_iterations"
@@ -53,11 +46,7 @@ LIMIT_KEYS: tuple[str, ...] = (
 
 
 class WorkflowStopError(AppError):
-    """Остановка прогона по причине: код причины хранится в `code` (D12).
-
-    Ошибка поднимается перед созданием попытки: вызывающий переводит прогон в
-    итоговый статус, публикует событие остановки и уведомляет участников.
-    """
+    """Остановка прогона по причине: код причины хранится в `code` (D12)."""
 
     status_code = 409
     code = "workflow_stopped"
@@ -65,17 +54,24 @@ class WorkflowStopError(AppError):
 
 
 class BudgetExhaustedError(WorkflowStopError):
-    """Бюджет прогона исчерпан: новая попытка не создаётся (D12)."""
+    """Бюджет прогона исчерпан: новый узел не создаётся (D12)."""
 
     code = ERROR_BUDGET_EXHAUSTED
     message = "Бюджет прогона исчерпан"
 
 
 class IterationLimitReachedError(WorkflowStopError):
-    """Достигнут лимит итераций прогона: новая попытка не создаётся (D12)."""
+    """Достигнут лимит итераций прогона: новый узел не создаётся (D12)."""
 
     code = ERROR_ITERATION_LIMIT_REACHED
     message = "Достигнут лимит итераций прогона"
+
+
+class CircuitBreakerOpenError(WorkflowStopError):
+    """Сработал circuit breaker: повторяющийся отказ узлов."""
+
+    code = ERROR_CIRCUIT_BREAKER_OPEN
+    message = "Сработал circuit breaker прогона"
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,11 +129,7 @@ def resolve_limits(
     plan_limits: Mapping[str, Any] | None,
     settings: Settings | None = None,
 ) -> dict[str, float | int | None]:
-    """Лимиты прогона: настройки, сниженные планом (D12).
-
-    План может только снизить лимит настройки: большее значение игнорируется, а
-    проверка плана отклоняет такой план раньше.
-    """
+    """Лимиты прогона: настройки, сниженные планом (D12)."""
 
     defaults = settings_limits(settings)
     resolved: dict[str, float | int | None] = {}
@@ -153,13 +145,8 @@ def resolve_limits(
     return resolved
 
 
-def run_limits(run: WorkflowRun) -> dict[str, float | int | None]:
-    """Лимиты прогона: сохранённые значения, снятый лимит — `None` (D12).
-
-    Ключ со значением `null` — лимит снят участником: настройка не подставляется.
-    Отсутствующий ключ — лимит настройки: так читаются прогоны, созданные до снятия
-    лимита. Испорченное значение тоже даёт лимит настройки.
-    """
+def run_limits(run: ExecutionRun) -> dict[str, float | int | None]:
+    """Лимиты прогона: сохранённые значения, снятый лимит — `None` (D12)."""
 
     stored = run.limits or {}
     defaults = settings_limits()
@@ -181,26 +168,56 @@ def event_limits(limits: Mapping[str, float | int | None]) -> dict[str, float | 
     return {key: value for key, value in limits.items() if value is not None}
 
 
-async def attempt_spend(session: AsyncSession, *, attempt: NodeAttempt) -> RunSpend:
-    """Расход попытки: записи `agent_usage` её хода."""
+async def increment_run_spend_for_turn(
+    session: AsyncSession,
+    *,
+    turn_id: uuid.UUID,
+    cost_usd: Decimal | None,
+    tokens: int,
+) -> None:
+    """Атомарно увеличивает `spent_cost_usd` и `spent_tokens` прогона при записи `AgentUsage`."""
+
+    delta_cost = cost_usd if cost_usd is not None else Decimal("0")
+    delta_tokens = max(0, int(tokens))
+    if delta_cost == 0 and delta_tokens == 0:
+        return
+    run_ids = list(
+        (
+            await session.execute(
+                select(NodeExecution.run_id).where(NodeExecution.turn_id == turn_id).distinct()
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not run_ids:
+        return
+    await session.execute(
+        update(ExecutionRun)
+        .where(ExecutionRun.id.in_(run_ids))
+        .values(
+            spent_cost_usd=ExecutionRun.spent_cost_usd + delta_cost,
+            spent_tokens=ExecutionRun.spent_tokens + delta_tokens,
+        )
+    )
+
+
+async def attempt_spend(session: AsyncSession, *, attempt: NodeExecution) -> RunSpend:
+    """Расход узла: записи `agent_usage` его хода."""
 
     if attempt.turn_id is None:
         return RunSpend(cost_usd=Decimal("0"), tokens=0)
     return await _usage_sum(session, turn_ids=[attempt.turn_id])
 
 
-async def run_spend(session: AsyncSession, *, run: WorkflowRun) -> RunSpend:
-    """Расход прогона: записи `agent_usage` ходов его попыток (D12).
-
-    Учитываются и прежние прогоны задачи: перезапуск сохраняет накопленный
-    расход, поэтому повторные перезапуски не обходят бюджет.
-    """
+async def run_spend(session: AsyncSession, *, run: ExecutionRun) -> RunSpend:
+    """Фактический расход прогона с учётом прошлых прогонов задачи (D12)."""
 
     run_ids = [run.id, *await _prior_run_ids(session, run=run)]
     stmt = (
         select(AgentUsage.cost, AgentUsage.input_tokens, AgentUsage.output_tokens)
-        .join(NodeAttempt, NodeAttempt.turn_id == AgentUsage.turn_id)
-        .where(NodeAttempt.run_id.in_(run_ids))
+        .join(NodeExecution, NodeExecution.turn_id == AgentUsage.turn_id)
+        .where(NodeExecution.run_id.in_(run_ids))
     )
     rows = (await session.execute(stmt)).all()
     cost = Decimal("0")
@@ -209,11 +226,14 @@ async def run_spend(session: AsyncSession, *, run: WorkflowRun) -> RunSpend:
         if row_cost is not None:
             cost += Decimal(row_cost)
         tokens += int(input_tokens) + int(output_tokens)
-    return RunSpend(cost_usd=cost, tokens=tokens)
+    # Учитываем также накопленный счётчик прогона (например, унаследованный при restart).
+    effective_cost = max(cost, Decimal(run.spent_cost_usd or 0))
+    effective_tokens = max(tokens, int(run.spent_tokens or 0))
+    return RunSpend(cost_usd=effective_cost, tokens=effective_tokens)
 
 
-async def refresh_run_spend(session: AsyncSession, *, run: WorkflowRun) -> RunSpend:
-    """Пересчитывает накопленный расход прогона и сохраняет его."""
+async def refresh_run_spend(session: AsyncSession, *, run: ExecutionRun) -> RunSpend:
+    """Синхронизирует накопленный расход прогона с фактическими записями `agent_usage`."""
 
     spend = await run_spend(session, run=run)
     run.spent_cost_usd = spend.cost_usd
@@ -222,11 +242,8 @@ async def refresh_run_spend(session: AsyncSession, *, run: WorkflowRun) -> RunSp
     return spend
 
 
-async def check_budget(session: AsyncSession, *, run: WorkflowRun) -> BudgetStatus:
-    """Проверяет бюджет прогона перед созданием попытки (D12).
-
-    Бюджет исчерпан, когда накопленный расход достиг лимита стоимости или токенов.
-    """
+async def check_budget(session: AsyncSession, *, run: ExecutionRun) -> BudgetStatus:
+    """Проверяет бюджет прогона перед созданием узла (D12)."""
 
     limits = run_limits(run)
     spend = await run_spend(session, run=run)
@@ -245,7 +262,7 @@ async def check_budget(session: AsyncSession, *, run: WorkflowRun) -> BudgetStat
     )
 
 
-def check_limits(run: WorkflowRun) -> LimitsStatus:
+def check_limits(run: ExecutionRun) -> LimitsStatus:
     """Проверяет лимиты числа итераций и переходов rework прогона (D12)."""
 
     limits = run_limits(run)
@@ -267,20 +284,16 @@ def check_limits(run: WorkflowRun) -> LimitsStatus:
 async def circuit_breaker_status(
     session: AsyncSession,
     *,
-    run: WorkflowRun,
+    run: ExecutionRun,
     threshold: int | None = None,
 ) -> BreakerStatus:
-    """Состояние circuit breaker: одинаковый код отказа подряд (D12).
-
-    Счётчик считает отказы подряд с одним кодом: успешная попытка и смена кода
-    отказа обнуляют его.
-    """
+    """Состояние circuit breaker: одинаковый код отказа подряд по завершённым узлам (D12)."""
 
     limit = threshold if threshold is not None else int(get_settings().workflow_breaker_threshold)
     stmt = (
-        select(NodeAttempt.status, NodeAttempt.error_code)
-        .where(NodeAttempt.run_id == run.id)
-        .order_by(NodeAttempt.created_at, NodeAttempt.node_key, NodeAttempt.attempt)
+        select(NodeExecution.status, NodeExecution.error_code)
+        .where(NodeExecution.run_id == run.id, NodeExecution.finished_at.is_not(None))
+        .order_by(NodeExecution.finished_at, NodeExecution.created_at, NodeExecution.id)
     )
     rows = (await session.execute(stmt)).all()
     code: str | None = None
@@ -299,23 +312,19 @@ async def circuit_breaker_status(
 async def change_budget(
     session: AsyncSession,
     *,
-    run: WorkflowRun,
+    run: ExecutionRun,
     limits: Mapping[str, Any] | None = None,
     changed_by: uuid.UUID | None = None,
-) -> WorkflowRun:
-    """Меняет лимиты активного прогона и публикует `workflow.budget_changed` (D12).
+) -> ExecutionRun:
+    """Меняет лимиты прогона под `FOR UPDATE` и публикует `workflow.budget_changed` (D12)."""
 
-    Ключ в `limits` — «применить», отсутствующий ключ — «не менять», а `null` —
-    «снять лимит»: снятый лимит сохраняется в `run.limits` как `None` и больше не
-    ограничивает прогон. Снятие лимита — осознанное действие участника с правом
-    `workflow.write`, настройки его не ограничивают.
-
-    Накопленный расход не меняется: лимит ниже расхода допустим, но новые попытки
-    не создаются, пока лимит не поднимут. Лимит может быть и выше значения
-    настройки: настройка ограничивает план, а не участника.
-    """
-
-    previous = run_limits(run)
+    locked = (
+        await session.execute(
+            select(ExecutionRun).where(ExecutionRun.id == run.id).with_for_update()
+        )
+    ).scalar_one_or_none()
+    target = locked if locked is not None else run
+    previous = run_limits(target)
     updated = dict(previous)
     for key in LIMIT_KEYS:
         if limits is None or key not in limits:
@@ -328,35 +337,30 @@ async def change_budget(
         else:
             updated[key] = _positive_int(value, key)
 
-    run.limits = {key: updated[key] for key in LIMIT_KEYS}
+    target.limits = {key: updated[key] for key in LIMIT_KEYS}
     await session.flush()
     await publish(
         session,
         event_type=BUDGET_CHANGED,
         payload={
-            "entity_id": str(run.id),
-            "workspace_id": str(run.workspace_id),
-            "project_id": str(run.project_id),
-            "task_id": str(run.task_id),
+            "entity_id": str(target.id),
+            "workspace_id": str(target.workspace_id),
+            "project_id": str(target.project_id),
+            "task_id": str(target.task_id),
             "previous_limits": event_limits(previous),
             "limits": event_limits(updated),
-            "spent_cost_usd": float(run.spent_cost_usd),
-            "spent_tokens": int(run.spent_tokens),
+            "spent_cost_usd": float(target.spent_cost_usd),
+            "spent_tokens": int(target.spent_tokens),
             "changed_by": str(changed_by) if changed_by is not None else None,
         },
-        idempotency_key=f"workflow_run:{run.id}:budget:{uuid.uuid4()}",
-        workspace_id=run.workspace_id,
+        idempotency_key=f"workflow_run:{target.id}:budget:{uuid.uuid4()}",
+        workspace_id=target.workspace_id,
     )
-    return run
+    return target
 
 
-async def publish_stop(session: AsyncSession, *, run: WorkflowRun, error_code: str) -> None:
-    """Публикует событие и метрику остановки прогона по бюджету или лимиту (D12).
-
-    Исчерпание бюджета даёт `workflow.budget_exhausted`, достижение лимита и
-    срабатывание circuit breaker — `workflow.limits_reached`. Причина остановки
-    попадает и в метрику.
-    """
+async def publish_stop(session: AsyncSession, *, run: ExecutionRun, error_code: str) -> None:
+    """Публикует событие и метрику остановки прогона по бюджету или лимиту (D12)."""
 
     limits = run_limits(run)
     if error_code == ERROR_BUDGET_EXHAUSTED:
@@ -398,25 +402,22 @@ async def publish_stop(session: AsyncSession, *, run: WorkflowRun, error_code: s
             workspace_id=run.workspace_id,
         )
     else:
-        # Остановка по другой причине описывается событием `workflow.run_finished`.
         return
     record_workflow_budget_exhausted(reason=error_code)
 
 
-async def _prior_run_ids(session: AsyncSession, *, run: WorkflowRun) -> list[uuid.UUID]:
+async def _prior_run_ids(session: AsyncSession, *, run: ExecutionRun) -> list[uuid.UUID]:
     """Прежние прогоны задачи: их расход входит в расход текущего прогона (D12)."""
 
-    stmt = select(WorkflowRun.id).where(
-        WorkflowRun.task_id == run.task_id,
-        (WorkflowRun.created_at < run.created_at)
-        | ((WorkflowRun.created_at == run.created_at) & (WorkflowRun.id < run.id)),
+    stmt = select(ExecutionRun.id).where(
+        ExecutionRun.task_id == run.task_id,
+        (ExecutionRun.created_at < run.created_at)
+        | ((ExecutionRun.created_at == run.created_at) & (ExecutionRun.id < run.id)),
     )
     return list((await session.execute(stmt)).scalars().all())
 
 
 async def _usage_sum(session: AsyncSession, *, turn_ids: list[uuid.UUID]) -> RunSpend:
-    """Сумма записей расхода по ходам."""
-
     if not turn_ids:
         return RunSpend(cost_usd=Decimal("0"), tokens=0)
     stmt = select(AgentUsage.cost, AgentUsage.input_tokens, AgentUsage.output_tokens).where(

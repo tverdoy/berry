@@ -58,6 +58,7 @@ EVENT_FIELDS = {
     "entity_type",
     "entity_id",
     "workspace_id",
+    "project_id",
     "user_id",
     "kind",
     "task_id",

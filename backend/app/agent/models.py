@@ -46,6 +46,13 @@ SESSION_KIND_ROLE = "role"
 SESSION_KINDS = (SESSION_KIND_MAIN, SESSION_KIND_SUBAGENT, SESSION_KIND_ROLE)
 # Ограничение вида сессии собирается из списка видов: набор один.
 SESSION_KIND_CHECK = "kind IN (" + ", ".join(f"'{value}'" for value in SESSION_KINDS) + ")"
+# Режим работы основной сессии проекта: координатор или парная разработка (v2, D1).
+ASSISTANT_MODE_COORDINATOR = "coordinator"
+ASSISTANT_MODE_PAIR = "pair"
+ASSISTANT_MODES = (ASSISTANT_MODE_COORDINATOR, ASSISTANT_MODE_PAIR)
+ASSISTANT_MODE_CHECK = (
+    "assistant_mode IN (" + ", ".join(f"'{value}'" for value in ASSISTANT_MODES) + ")"
+)
 MESSAGE_ROLE_USER = "user"
 MESSAGE_ROLE_ASSISTANT = "assistant"
 MESSAGE_ROLE_SUMMARY = "summary"
@@ -297,6 +304,7 @@ class AgentSession(Base):
     __table_args__ = (
         CheckConstraint("status IN ('active', 'archived')", name="agent_sessions_status"),
         CheckConstraint(SESSION_KIND_CHECK, name="agent_sessions_kind"),
+        CheckConstraint(ASSISTANT_MODE_CHECK, name="agent_sessions_assistant_mode"),
         Index("ix_agent_sessions_workspace_id", "workspace_id"),
         Index("ix_agent_sessions_project_id", "project_id"),
     )
@@ -314,6 +322,13 @@ class AgentSession(Base):
     kind: Mapped[str] = mapped_column(
         String(16), nullable=False, default=SESSION_KIND_MAIN, server_default=SESSION_KIND_MAIN
     )
+    # Режим основной сессии ассистента: `coordinator` или `pair` (v2, D1).
+    assistant_mode: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default=ASSISTANT_MODE_COORDINATOR,
+        server_default=ASSISTANT_MODE_COORDINATOR,
+    )
     # Сессия и ход родителя: заполняются только для саб-агента (D9).
     # Ссылка на родительский ход soft: внешний ключ создал бы цикл со ссылкой
     # agent_turns.session_id -> agent_sessions.id, и Alembic перестал бы сверять
@@ -329,6 +344,8 @@ class AgentSession(Base):
         UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=True
     )
     step_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    # Soft-ссылка на узел DAG `node_executions` (без циклического FK).
+    node_execution_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
     )

@@ -9,23 +9,15 @@ from __future__ import annotations
 import json
 import uuid
 
-import pytest
 from app.agent.models import TURN_QUEUED, AgentTurn
 from app.agent.sessions import create_role_session
-from app.core.config import get_settings
 from app.office.contracts import (
-    ERROR_HANDOFF_ALREADY_DONE,
-    ERROR_INVALID_HANDOFF_PAYLOAD,
-    ERROR_STEP_LIMIT_REACHED,
     ERROR_TASK_BUSY,
-    STEP_QUEUED,
-    STEP_SUCCEEDED,
-    TASK_BLOCKED,
     TASK_IN_PROGRESS,
     TASK_NEW,
 )
 from app.office.models import Task, TaskComment, TaskStep
-from app.office.roles import ROLE_ANALYST, ROLE_CEO, ROLE_TEAM_LEAD
+from app.office.roles import ROLE_ANALYST, ROLE_TEAM_LEAD
 from app.office.steps import create_step
 from app.office.tasks import create_task
 from app.office.tools.open_surface import OpenSurfaceTool
@@ -210,13 +202,13 @@ async def test_assistant_creates_task(
     assert record.status == TOOL_CALL_SUCCEEDED
 
 
-async def test_handoff_from_main_session_creates_first_step(
+async def test_handoff_from_main_session_starts_execution_run(
     db_session: AsyncSession,
     workspace_id: uuid.UUID,
     project_id: uuid.UUID,
     request_context: None,
 ) -> None:
-    """Handoff из основной сессии: отправитель `ceo`, создаётся первый шаг (D7)."""
+    """Handoff из основной сессии (`Coordinator`): запускает единый `ExecutionRun` (v2, D1)."""
 
     setup = await _main_turn(db_session, workspace_id=workspace_id, project_id=project_id)
     created = await _call(
@@ -243,37 +235,32 @@ async def test_handoff_from_main_session_creates_first_step(
         },
     )
 
-    assert outcome.status == TOOL_CALL_SUCCEEDED
+    assert outcome.status == TOOL_CALL_SUCCEEDED, outcome.content
     result = json.loads(outcome.content)
-    assert result["from_role"] == ROLE_CEO
-    assert result["to_role"] == ROLE_TEAM_LEAD
-    assert result["seq"] == 1
+    assert result["from_role"] == "coordinator"
+    assert result["to_role"] == "planner"
+    assert result["run_id"]
     task = await _task(db_session, task_id=task_id)
     assert task.status == TASK_IN_PROGRESS
-    assert task.current_role == ROLE_TEAM_LEAD
-    steps = await _steps(db_session, task_id=task.id)
-    assert len(steps) == 1
-    assert steps[0].from_role == ROLE_CEO
-    assert steps[0].status == STEP_QUEUED
+    assert task.current_role == "planner"
 
 
-async def test_handoff_from_main_session_with_active_step_is_busy(
+async def test_handoff_from_main_session_with_active_run_is_busy(
     db_session: AsyncSession,
     workspace_id: uuid.UUID,
     project_id: uuid.UUID,
     request_context: None,
 ) -> None:
-    """У задачи уже есть активный шаг: handoff из основной сессии даёт `task_busy`."""
+    """У задачи уже есть активный прогон: повторный `handoff` даёт `task_busy`."""
 
     setup = await _main_turn(db_session, workspace_id=workspace_id, project_id=project_id)
     task = await create_task(
         db_session, workspace_id=workspace_id, project_id=project_id, title=TITLE
     )
     task_id = str(task.id)
-    await create_step(db_session, workspace_id=workspace_id, task=task, role_key=ROLE_TEAM_LEAD)
     await db_session.commit()
 
-    outcome = await _call(
+    first = await _call(
         workspace_id=workspace_id,
         project_id=project_id,
         session_id=setup.session_id,
@@ -285,79 +272,42 @@ async def test_handoff_from_main_session_with_active_step_is_busy(
             "payload": {"goal": "Цель задачи"},
         },
     )
+    assert first.status == TOOL_CALL_SUCCEEDED
 
-    assert outcome.status == TOOL_CALL_FAILED
-    assert outcome.error_code == ERROR_TASK_BUSY
-    record = await _last_record(db_session, turn_id=setup.turn_id)
-    assert record.status == TOOL_CALL_FAILED
-    assert record.error_code == ERROR_TASK_BUSY
-
-
-async def test_second_handoff_in_step_keeps_error_code(
-    db_session: AsyncSession,
-    workspace_id: uuid.UUID,
-    project_id: uuid.UUID,
-    request_context: None,
-) -> None:
-    """Повторный handoff из закрытого шага: `handoff_already_done` в записи вызова."""
-
-    task = await create_task(
-        db_session, workspace_id=workspace_id, project_id=project_id, title=TITLE
-    )
-    task_id = task.id
-    _, _step, setup = await _step_turn(
-        db_session, workspace_id=workspace_id, project_id=project_id, task=task
-    )
-    arguments: dict[str, object] = {
-        "to_role": ROLE_ANALYST,
-        "summary": SUMMARY,
-        "payload": {"goal": "Цель части задачи"},
-    }
-
-    first = await _call(
-        workspace_id=workspace_id,
-        project_id=project_id,
-        session_id=setup.session_id,
-        turn_id=setup.turn_id,
-        name="handoff",
-        arguments=arguments,
-    )
     second = await _call(
         workspace_id=workspace_id,
         project_id=project_id,
         session_id=setup.session_id,
         turn_id=setup.turn_id,
         name="handoff",
-        arguments=arguments,
+        arguments={
+            "to_role": ROLE_TEAM_LEAD,
+            "task_id": task_id,
+            "payload": {"goal": "Повторный запуск"},
+        },
     )
 
-    assert first.status == TOOL_CALL_SUCCEEDED
     assert second.status == TOOL_CALL_FAILED
-    assert second.error_code == ERROR_HANDOFF_ALREADY_DONE
+    assert second.error_code == ERROR_TASK_BUSY
     record = await _last_record(db_session, turn_id=setup.turn_id)
     assert record.status == TOOL_CALL_FAILED
-    assert record.error_code == ERROR_HANDOFF_ALREADY_DONE
-    steps = await _steps(db_session, task_id=task_id)
-    assert len(steps) == 2
-    assert steps[0].status == STEP_SUCCEEDED
-    assert steps[1].role_key == ROLE_ANALYST
+    assert record.error_code == ERROR_TASK_BUSY
 
 
-async def test_invalid_handoff_payload_keeps_error_code(
+async def test_handoff_without_target_or_playbook_keeps_error_code(
     db_session: AsyncSession,
     workspace_id: uuid.UUID,
     project_id: uuid.UUID,
     request_context: None,
 ) -> None:
-    """Payload не проходит контракт получателя: `invalid_handoff_payload`, шаг не создан."""
+    """Handoff без `to_role` и `playbook_slug` сохраняет `invalid_arguments` в `AgentToolCall`."""
 
+    setup = await _main_turn(db_session, workspace_id=workspace_id, project_id=project_id)
     task = await create_task(
         db_session, workspace_id=workspace_id, project_id=project_id, title=TITLE
     )
-    task_id = task.id
-    _, _, setup = await _step_turn(
-        db_session, workspace_id=workspace_id, project_id=project_id, task=task
-    )
+    task_id = str(task.id)
+    await db_session.commit()
 
     outcome = await _call(
         workspace_id=workspace_id,
@@ -365,14 +315,45 @@ async def test_invalid_handoff_payload_keeps_error_code(
         session_id=setup.session_id,
         turn_id=setup.turn_id,
         name="handoff",
-        arguments={"to_role": ROLE_ANALYST, "payload": {"goal": 1}},
+        arguments={"task_id": task_id, "summary": SUMMARY},
     )
 
     assert outcome.status == TOOL_CALL_FAILED
-    assert outcome.error_code == ERROR_INVALID_HANDOFF_PAYLOAD
+    assert outcome.error_code == "invalid_arguments"
     record = await _last_record(db_session, turn_id=setup.turn_id)
-    assert record.error_code == ERROR_INVALID_HANDOFF_PAYLOAD
-    assert len(await _steps(db_session, task_id=task_id)) == 1
+    assert record.status == TOOL_CALL_FAILED
+    assert record.error_code == "invalid_arguments"
+
+
+async def test_handoff_with_unknown_role_keeps_error_code(
+    db_session: AsyncSession,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_context: None,
+) -> None:
+    """Неизвестная целевая роль в `handoff` сохраняет код ошибки в `AgentToolCall`."""
+
+    setup = await _main_turn(db_session, workspace_id=workspace_id, project_id=project_id)
+    task = await create_task(
+        db_session, workspace_id=workspace_id, project_id=project_id, title=TITLE
+    )
+    task_id = str(task.id)
+    await db_session.commit()
+
+    outcome = await _call(
+        workspace_id=workspace_id,
+        project_id=project_id,
+        session_id=setup.session_id,
+        turn_id=setup.turn_id,
+        name="handoff",
+        arguments={"task_id": task_id, "to_role": "ghost_role"},
+    )
+
+    assert outcome.status == TOOL_CALL_FAILED
+    assert outcome.error_code is not None
+    record = await _last_record(db_session, turn_id=setup.turn_id)
+    assert record.status == TOOL_CALL_FAILED
+    assert record.error_code == outcome.error_code
 
 
 async def test_comment_in_step_is_saved(
@@ -411,23 +392,23 @@ async def test_comment_in_step_is_saved(
     assert comments[0].author_id is None
 
 
-async def test_step_limit_blocks_task_and_keeps_error_code(
+async def test_handoff_on_cancelled_task_returns_task_busy(
     db_session: AsyncSession,
     workspace_id: uuid.UUID,
     project_id: uuid.UUID,
     request_context: None,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Лимит шагов: `step_limit_reached`, задача остаётся заблокированной (D3)."""
+    """Запуск задачи в итоговом статусе (`cancelled`) отклоняется с `task_busy`."""
 
-    monkeypatch.setattr(get_settings(), "office_max_steps_per_task", 1)
+    from app.office.tasks import cancel_task
+
+    setup = await _main_turn(db_session, workspace_id=workspace_id, project_id=project_id)
     task = await create_task(
         db_session, workspace_id=workspace_id, project_id=project_id, title=TITLE
     )
-    task_id = task.id
-    _, _, setup = await _step_turn(
-        db_session, workspace_id=workspace_id, project_id=project_id, task=task
-    )
+    await cancel_task(db_session, workspace_id=workspace_id, task=task)
+    task_id = str(task.id)
+    await db_session.commit()
 
     outcome = await _call(
         workspace_id=workspace_id,
@@ -435,13 +416,10 @@ async def test_step_limit_blocks_task_and_keeps_error_code(
         session_id=setup.session_id,
         turn_id=setup.turn_id,
         name="handoff",
-        arguments={"to_role": ROLE_ANALYST, "payload": {"goal": "Цель части задачи"}},
+        arguments={"task_id": task_id, "to_role": ROLE_ANALYST},
     )
 
     assert outcome.status == TOOL_CALL_FAILED
-    assert outcome.error_code == ERROR_STEP_LIMIT_REACHED
+    assert outcome.error_code == ERROR_TASK_BUSY
     record = await _last_record(db_session, turn_id=setup.turn_id)
-    assert record.error_code == ERROR_STEP_LIMIT_REACHED
-    blocked = await _task(db_session, task_id=str(task_id))
-    assert blocked.status == TASK_BLOCKED
-    assert len(await _steps(db_session, task_id=task_id)) == 1
+    assert record.error_code == ERROR_TASK_BUSY
