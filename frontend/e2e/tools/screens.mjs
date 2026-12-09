@@ -21,20 +21,20 @@ mkdirSync(outDir, { recursive: true });
 
 const browser = await chromium.launch();
 const context = await browser.newContext({
-  viewport: { width: 1512, height: 900 },
-  deviceScaleFactor: 1,
-  colorScheme: scheme,
-  locale: 'ru-RU',
+    viewport: { width: 1512, height: 900 },
+    deviceScaleFactor: 1,
+    colorScheme: scheme,
+    locale: 'ru-RU',
 });
 const page = await context.newPage();
 
 async function shot(name) {
-  if (only && !only.test(name)) {
-    return;
-  }
-  await page.waitForTimeout(900);
-  await page.screenshot({ path: path.join(outDir, `${name}-${scheme}.png`) });
-  console.log('shot', name);
+    if (only && !only.test(name)) {
+        return;
+    }
+    await page.waitForTimeout(900);
+    await page.screenshot({ path: path.join(outDir, `${name}-${scheme}.png`) });
+    console.log('shot', name);
 }
 
 await page.goto(`${BASE_URL}/login`);
@@ -57,47 +57,47 @@ const projects = await (await api.get(`${BASE_URL}/api/workspaces/${wid}/project
 let best = projects[0];
 let bestCount = -1;
 for (const project of projects.slice(0, 60)) {
-  const response = await api.get(`${BASE_URL}/api/projects/${project.id}/tasks`);
-  if (!response.ok()) continue;
-  const body = await response.json();
-  const items = Array.isArray(body) ? body : (body.items ?? []);
-  if (items.length > bestCount) {
-    best = project;
-    bestCount = items.length;
-  }
+    const response = await api.get(`${BASE_URL}/api/projects/${project.id}/tasks`);
+    if (!response.ok()) continue;
+    const body = await response.json();
+    const items = Array.isArray(body) ? body : (body.items ?? []);
+    if (items.length > bestCount) {
+        best = project;
+        bestCount = items.length;
+    }
 }
 const base = `${BASE_URL}/workspaces/${wid}/projects/${best.id}`;
 for (const [name, suffix] of [
-  ['03-board', '/board'],
-  ['05-queues', '/queues'],
-  ['06-artifacts', '/artifacts'],
-  ['07-settings', '/settings'],
-  ['08-coo', '/coo'],
-  ['09-improvements', '/improvements'],
-  ['10-tools', '/tools'],
+    ['03-board', '/board'],
+    ['05-queues', '/queues'],
+    ['06-artifacts', '/artifacts'],
+    ['07-settings', '/settings'],
+    ['08-coo', '/coo'],
+    ['09-improvements', '/improvements'],
+    ['10-tools', '/tools'],
 ]) {
-  await page.goto(base + suffix);
-  await shot(name);
+    await page.goto(base + suffix);
+    await shot(name);
 }
 const taskResponse = await api.get(`${BASE_URL}/api/projects/${best.id}/tasks`);
 if (taskResponse.ok()) {
-  const body = await taskResponse.json();
-  const items = Array.isArray(body) ? body : (body.items ?? []);
-  if (items[0]) {
-    await page.goto(`${base}/tasks/${items[0].id}`);
-    await shot('04-task');
-  }
+    const body = await taskResponse.json();
+    const items = Array.isArray(body) ? body : (body.items ?? []);
+    if (items[0]) {
+        await page.goto(`${base}/tasks/${items[0].id}`);
+        await shot('04-task');
+    }
 }
 for (const [name, suffix] of [
-  ['11-providers', `/workspaces/${wid}/providers`],
-  ['12-members', `/workspaces/${wid}/members`],
-  ['13-invites', `/workspaces/${wid}/invites`],
-  ['14-sessions', `/workspaces/${wid}/sessions`],
-  ['15-tokens', '/tokens'],
-  ['16-notfound', '/definitely-missing'],
+    ['11-providers', `/workspaces/${wid}/providers`],
+    ['12-members', `/workspaces/${wid}/members`],
+    ['13-invites', `/workspaces/${wid}/invites`],
+    ['14-sessions', `/workspaces/${wid}/sessions`],
+    ['15-tokens', '/tokens'],
+    ['16-notfound', '/definitely-missing'],
 ]) {
-  await page.goto(BASE_URL + suffix);
-  await shot(name);
+    await page.goto(BASE_URL + suffix);
+    await shot(name);
 }
 
 await browser.close();

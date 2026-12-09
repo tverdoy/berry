@@ -772,7 +772,7 @@ textarea.bd-field__control {
 
 .bd-section__title {
   font-family: var(--font-pixel);
-  font-size: var(--font-size-pixel);
+  font-size: var(--font-size-pixel-sm);
   letter-spacing: var(--letter-spacing-pixel);
   line-height: 1;
   text-transform: uppercase;
@@ -976,6 +976,7 @@ textarea.bd-field__control {
 .bd-progress__cell {
   flex: 1 1 0;
   min-width: var(--border-width);
+  max-width: var(--space-5);
   background: var(--color-border);
 }
 
@@ -1060,7 +1061,7 @@ textarea.bd-field__control {
   min-width: 0;
   color: var(--color-text-muted);
   font-family: var(--font-pixel);
-  font-size: var(--font-size-pixel);
+  font-size: var(--font-size-pixel-sm);
   letter-spacing: var(--letter-spacing-pixel);
   line-height: 1;
   text-transform: uppercase;
@@ -1071,6 +1072,21 @@ textarea.bd-field__control {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Значение контекста — обычным шрифтом: длинные имена не читаются пикселем. */
+.bd-surface-header__context {
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  letter-spacing: normal;
+  text-transform: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+.bd-surface-header__context a {
+  color: inherit;
 }
 
 .bd-surface-header__title-row {
