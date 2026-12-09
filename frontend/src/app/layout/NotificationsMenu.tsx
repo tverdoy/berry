@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 
 import { ApiError, errorMessage } from '../../api/client';
 import {
+  fetchImprovementSubject,
   fetchUnreadCount,
   getTaskCard,
   listNotifications,
@@ -10,16 +12,12 @@ import {
   markNotificationRead,
 } from '../../api/office';
 import { NOTIFICATION_KIND_LABELS } from '../../api/types';
-import type { Notification, Role } from '../../api/types';
+import type { Notification, NotificationList, Role, UnreadCount } from '../../api/types';
+import { Badge, Button, Glyph } from '../../design/components';
+import { notificationPath } from '../../domain/navigation';
 import { formatDateTime, formatRelative } from '../format';
 import { canReadNotifications, canWriteNotifications } from '../permissions';
-import { Badge, Button, Glyph } from '../../design/components';
-import { getImprovement } from '../../surfaces/improvements/api';
-import { notificationPath } from '../../surfaces/improvements/improvements-model';
 import './notifications.css';
-
-/** Интервал опроса счётчика непрочитанных уведомлений (D10). */
-const POLL_INTERVAL_MS = 30_000;
 
 export interface NotificationsMenuProps {
   /** Роль участника: по ней решается видимость уведомлений и отметка прочитанным. */
@@ -27,81 +25,52 @@ export interface NotificationsMenuProps {
 }
 
 /**
- * Уведомления в шапке: счётчик непрочитанных, список и переход к задаче (D10).
+ * Уведомления в боковой панели: счётчик непрочитанных, список и переход к поверхности.
  *
- * Счётчик обновляется опросом API раз в 30 секунд: запросы не накапливаются, пока
- * предыдущий не завершён, а таймер снимается при размонтировании. Список
- * открывается по кнопке шапки и содержит свои уведомления от новых к старым.
- *
- * Уведомление хранит только идентификатор задачи, поэтому перед переходом
- * загружается карточка задачи: из неё берутся workspace и проект. Если карточка
- * недоступна, показывается понятное сообщение, а не падение.
- *
- * Отметка прочитанным событий не публикует: состояние обновляется из ответа API.
+ * Обновление выполняется без 30-секундного поллинга: кэш React Query инвалидируется
+ * единым потоком `WorkspaceStreamProvider` при получении `notification.created` и при
+ * переподключении (`reconcile on open`).
  */
 export function NotificationsMenu({ role }: NotificationsMenuProps) {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const canRead = canReadNotifications(role);
   const canWrite = canWriteNotifications(role);
 
   const [open, setOpen] = useState(false);
-  const [unreadCount, setUnreadCount] = useState<number | null>(null);
-  const [items, setItems] = useState<Notification[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [markingAll, setMarkingAll] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
-  // Опрос счётчика: запросы не накапливаются, состояние не меняется после размонтирования.
-  useEffect(() => {
-    if (!canRead) return;
-    let disposed = false;
-    let inFlight = false;
+  const unreadQuery = useQuery<UnreadCount>({
+    queryKey: ['notifications', 'unread-count'],
+    queryFn: fetchUnreadCount,
+    enabled: canRead,
+  });
 
-    const poll = async () => {
-      if (inFlight) return;
-      inFlight = true;
-      try {
-        const result = await fetchUnreadCount();
-        if (!disposed) setUnreadCount(result.unread_count);
-      } catch (cause) {
-        if (!disposed) setError(errorMessage(cause));
-      } finally {
-        inFlight = false;
-      }
-    };
+  const listQuery = useQuery<NotificationList>({
+    queryKey: ['notifications', 'list'],
+    queryFn: () => listNotifications(),
+    enabled: canRead && open,
+  });
 
-    void poll();
-    const timer = window.setInterval(() => {
-      void poll();
-    }, POLL_INTERVAL_MS);
+  const unreadCount = unreadQuery.data?.unread_count ?? null;
+  const items: Notification[] = listQuery.data
+    ? [...listQuery.data.notifications].sort(
+        (left, right) => Date.parse(right.created_at) - Date.parse(left.created_at),
+      )
+    : [];
+  const loading = listQuery.isLoading;
+  const error =
+    actionError ??
+    (listQuery.error
+      ? errorMessage(listQuery.error)
+      : unreadQuery.error
+        ? errorMessage(unreadQuery.error)
+        : null);
 
-    return () => {
-      disposed = true;
-      window.clearInterval(timer);
-    };
-  }, [canRead]);
-
-  const loadList = useCallback(async () => {
-    setLoading(true);
-    try {
-      const result = await listNotifications();
-      // Список приходит от новых к старым; порядок уточняется на клиенте.
-      setItems(
-        [...result.notifications].sort(
-          (left, right) => Date.parse(right.created_at) - Date.parse(left.created_at),
-        ),
-      );
-      setError(null);
-    } catch (cause) {
-      setError(errorMessage(cause));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  // Клик вне списка закрывает его.
+  // Клик вне панели и клавиша Escape закрывают список с возвратом фокуса на триггер.
   useEffect(() => {
     if (!open) return;
     const handlePointerDown = (event: MouseEvent) => {
@@ -110,7 +79,6 @@ export function NotificationsMenu({ role }: NotificationsMenuProps) {
         setOpen(false);
       }
     };
-    // Escape закрывает список и возвращает фокус на кнопку (спека `design-language`).
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       event.stopPropagation();
@@ -129,68 +97,81 @@ export function NotificationsMenu({ role }: NotificationsMenuProps) {
     const next = !open;
     setOpen(next);
     if (next) {
-      void loadList();
+      setActionError(null);
+      void queryClient.invalidateQueries({ queryKey: ['notifications', 'list'] });
     }
   };
 
-  /**
-   * Отметка одного уведомления прочитанным: счётчик и список обновляются.
-   * Возвращает false, если отметка не удалась: ошибка показана, переход не выполняется.
-   */
+  /** Отметка одного уведомления прочитанным: обновляем кэш React Query. */
   const handleMarkRead = async (notification: Notification): Promise<boolean> => {
     if (!canWrite || notification.read_at) return true;
     setBusyId(notification.id);
     try {
       const updated = await markNotificationRead(notification.id);
-      setItems((current) => current.map((item) => (item.id === updated.id ? updated : item)));
-      setUnreadCount((count) => (count === null ? count : Math.max(0, count - 1)));
-      setError(null);
+      queryClient.setQueryData<NotificationList>(['notifications', 'list'], (current) =>
+        current
+          ? {
+              ...current,
+              notifications: current.notifications.map((item) =>
+                item.id === updated.id ? updated : item,
+              ),
+            }
+          : current,
+      );
+      queryClient.setQueryData<UnreadCount>(['notifications', 'unread-count'], (current) =>
+        current ? { unread_count: Math.max(0, current.unread_count - 1) } : current,
+      );
+      setActionError(null);
       return true;
     } catch (cause) {
-      setError(errorMessage(cause));
+      setActionError(errorMessage(cause));
       return false;
     } finally {
       setBusyId(null);
     }
   };
 
-  /** Массовая отметка: сервер отвечает числом отмеченных, состояние — из ответа. */
+  /** Массовая отметка прочитанными. */
   const handleMarkAll = async () => {
     setMarkingAll(true);
     try {
       const result = await markAllNotificationsRead();
-      setUnreadCount((count) => (count === null ? count : Math.max(0, count - result.marked)));
       const readAt = new Date().toISOString();
-      setItems((current) =>
-        current.map((item) => (item.read_at ? item : { ...item, read_at: readAt })),
+      queryClient.setQueryData<UnreadCount>(['notifications', 'unread-count'], (current) =>
+        current ? { unread_count: Math.max(0, current.unread_count - result.marked) } : current,
       );
-      setError(null);
+      queryClient.setQueryData<NotificationList>(['notifications', 'list'], (current) =>
+        current
+          ? {
+              ...current,
+              notifications: current.notifications.map((item) =>
+                item.read_at ? item : { ...item, read_at: readAt },
+              ),
+            }
+          : current,
+      );
+      setActionError(null);
     } catch (cause) {
-      setError(errorMessage(cause));
+      setActionError(errorMessage(cause));
     } finally {
       setMarkingAll(false);
     }
   };
 
-  /**
-   * Переход к поверхности уведомления: адрес собирается из самой сущности.
-   *
-   * Уведомление о предложении улучшения ведёт на карточку предложения, остальные —
-   * на задачу. Workspace и проект берутся из карточки: в уведомлении их нет.
-   */
+  /** Переход к поверхности уведомления: карточка предложения или задачи. */
   const handleOpenTarget = async (notification: Notification) => {
     if (notification.kind === 'imp_proposed') {
       if (!notification.imp_id) {
-        setError('Уведомление не связано с предложением.');
+        setActionError('Уведомление не связано с предложением.');
         return;
       }
       setBusyId(notification.id);
       try {
-        const card = await getImprovement(notification.imp_id);
+        const subject = await fetchImprovementSubject(notification.imp_id);
         setOpen(false);
-        navigate(notificationPath(notification, card));
+        navigate(notificationPath(notification, subject));
       } catch (cause) {
-        setError(targetUnavailableMessage(cause));
+        setActionError(targetUnavailableMessage(cause));
       } finally {
         setBusyId(null);
       }
@@ -198,25 +179,23 @@ export function NotificationsMenu({ role }: NotificationsMenuProps) {
     }
 
     if (!notification.task_id) {
-      setError('Уведомление не связано с задачей.');
+      setActionError('Уведомление не связано с задачей.');
       return;
     }
     setBusyId(notification.id);
     try {
       const card = await getTaskCard(notification.task_id);
-      const task = card.task;
       setOpen(false);
-      navigate(notificationPath(notification, task));
+      navigate(notificationPath(notification, card.task));
     } catch (cause) {
-      setError(targetUnavailableMessage(cause));
+      setActionError(targetUnavailableMessage(cause));
     } finally {
       setBusyId(null);
     }
   };
 
-  /** Выбор уведомления: отметка прочитанным и переход к поверхности. */
   const handleSelect = async (notification: Notification) => {
-    setError(null);
+    setActionError(null);
     const marked = await handleMarkRead(notification);
     if (!marked) return;
     await handleOpenTarget(notification);

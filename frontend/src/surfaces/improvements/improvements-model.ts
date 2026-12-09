@@ -104,13 +104,7 @@ export interface NotificationSubject {
   id: string;
 }
 
-/**
- * Адрес поверхности, к которой ведёт уведомление (D17).
- *
- * Уведомление хранит только идентификатор, поэтому workspace и проект берутся из
- * самой сущности: карточки предложения или карточки задачи. Уведомление о
- * предложении улучшения открывает карточку предложения, остальные — задачу.
- */
+/** Адрес поверхности, к которой ведёт уведомление. */
 export function notificationPath(notification: Notification, subject: NotificationSubject): string {
   if (notification.kind === 'imp_proposed') {
     return improvementPath(subject.workspace_id, subject.project_id, subject.id);
