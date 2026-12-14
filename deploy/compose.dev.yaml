@@ -12,7 +12,8 @@ x-dev-env: &dev-env
   BERRY_ENVIRONMENT: development
   BERRY_LOG_FORMAT: json
   BERRY_LOG_LEVEL: INFO
-  BERRY_DATABASE_URL: ${BERRY_DATABASE_URL:-postgresql+asyncpg://berry:berry@postgres:5432/berry}
+  BERRY_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-berry}:${POSTGRES_PASSWORD:-berry}@postgres:5432/${POSTGRES_DB:-berry}
+  BERRY_CORS_ORIGINS: '${BERRY_CORS_ORIGINS:-["http://localhost:5173"]}'
   BERRY_SESSION_COOKIE_SECURE: "false"
   BERRY_OTEL_ENABLED: "true"
   BERRY_MASTER_KEY: ${BERRY_MASTER_KEY:-}
@@ -21,6 +22,7 @@ x-dev-env: &dev-env
   BERRY_GIT_API_BASE_URL: http://fake-git-host:8002
   BERRY_GIT_ALLOW_LOCAL_REPOS: "true"
   BERRY_SANDBOX_EGRESS_PROXY_URL: http://egress-proxy:3128
+  BERRY_SANDBOX_EGRESS_NETWORK: ${BERRY_SANDBOX_EGRESS_NETWORK:-berry-egress-net}
 
 services:
   postgres:
@@ -31,7 +33,7 @@ services:
     volumes:
       - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     ports:
-      - "5433:5432"
+      - "${BERRY_POSTGRES_PORT:-5433}:5432"
 
   migrate:
     environment: *dev-env
@@ -41,7 +43,7 @@ services:
       <<: *dev-env
       BERRY_OTEL_SERVICE_NAME: berry-api
     ports:
-      - "8000:8000"
+      - "${BERRY_API_PORT:-8000}:8000"
 
   sandbox-init:
     image: alpine:3.20
@@ -91,7 +93,7 @@ services:
       <<: *dev-env
       BERRY_OTEL_SERVICE_NAME: berry-fake-provider
     ports:
-      - "8001:8001"
+      - "${BERRY_FAKE_PROVIDER_PORT:-8001}:8001"
     networks:
       - berry-internal
     restart: unless-stopped
@@ -103,7 +105,7 @@ services:
       <<: *dev-env
       BERRY_OTEL_SERVICE_NAME: berry-fake-git-host
     ports:
-      - "8002:8002"
+      - "${BERRY_FAKE_GIT_HOST_PORT:-8002}:8002"
     networks:
       - berry-internal
     restart: unless-stopped
@@ -115,7 +117,7 @@ services:
       <<: *dev-env
       BERRY_OTEL_SERVICE_NAME: berry-fake-mcp
     ports:
-      - "8003:8003"
+      - "${BERRY_FAKE_MCP_PORT:-8003}:8003"
     healthcheck:
       test:
         [

@@ -37,21 +37,32 @@ cd frontend && pnpm test:e2e e2e/auth.spec.ts
 
 ## Переменные окружения
 
-| Переменная                     | По умолчанию                   | Назначение                                                   |
-| ------------------------------ | ------------------------------ | ------------------------------------------------------------ |
-| `BERRY_E2E_BASE_URL`           | `http://localhost:5173`        | адрес фронтенда                                              |
-| `BERRY_API_URL`                | `http://localhost:8000`        | адрес API                                                    |
-| `BERRY_E2E_OWNER_USERNAME`     | `owner`                        | логин владельца установки                                    |
-| `BERRY_E2E_OWNER_PASSWORD`     | `owner-password-123`           | пароль владельца                                             |
-| `BERRY_E2E_RESET_DB`           | не задана                      | `1` — сбросить БД перед прогоном                             |
-| `BERRY_E2E_FAKE_PROVIDER_URL`  | `http://fake-provider:8001/v1` | base URL фиктивного провайдера для сценариев агента          |
-| `BERRY_E2E_FAKE_GIT_HOST_URL`  | `http://localhost:8002`        | адрес фиктивного git-хоста: PR без внешнего GitHub           |
-| `BERRY_E2E_FAKE_MCP_URL`       | `http://fake-mcp:8003/mcp`     | адрес фиктивного MCP-сервера внутри сети compose             |
-| `BERRY_SANDBOX_ROOT`           | не задана                      | задана — воркер на хосте: посев репозитория локально         |
-| `BERRY_SANDBOX_HOST_ROOT`      | `BERRY_SANDBOX_ROOT`           | путь каталога песочниц на хосте: репозиторий создаётся здесь |
-| `BERRY_E2E_INSTALLATION_EMPTY` | —                              | проставляется подготовкой: `1`, если установка пуста         |
-| `BERRY_E2E_FRONTEND_PORT`      | `5173`                         | порт фронтенда: его поднимает Vite                           |
-| `BERRY_E2E_COO_SCENARIO`       | не задана                      | `1` — включить сквозной сценарий слоя COO (Phase 7)          |
+Конфигурации `vite.config.ts`, `playwright.config.ts` и `e2e/global-setup.ts` автоматически
+подхватывают несекретные параметры изоляции из `../.env` текущего дерева/worktree
+(`COMPOSE_PROJECT_NAME`, `POSTGRES_DB`, `BERRY_API_PORT`, `BERRY_FRONTEND_PORT`,
+`BERRY_API_URL`, `BERRY_E2E_BASE_URL`, `BERRY_E2E_FRONTEND_PORT`); переменные окружения shell
+всегда имеют приоритет над `.env`.
+
+| Переменная                     | По умолчанию                                    | Назначение                                                         |
+| ------------------------------ | ----------------------------------------------- | ------------------------------------------------------------------ |
+| `BERRY_E2E_BASE_URL`           | `http://localhost:${BERRY_FRONTEND_PORT:-5173}` | адрес фронтенда                                                    |
+| `BERRY_API_URL`                | `http://localhost:${BERRY_API_PORT:-8000}`      | адрес API                                                          |
+| `BERRY_API_PORT`               | `8000`                                          | порт API (используется прокси Vite, если не задан `BERRY_API_URL`) |
+| `BERRY_FRONTEND_PORT`          | `5173`                                          | порт dev-сервера Vite (уступает `BERRY_E2E_FRONTEND_PORT`)         |
+| `BERRY_FRONTEND_PREVIEW_PORT`  | `4173`                                          | порт preview-сервера Vite                                          |
+| `COMPOSE_PROJECT_NAME`         | `berry`                                         | имя Compose-проекта (для `BERRY_E2E_RESET_DB=1` в worktree)        |
+| `POSTGRES_DB`                  | `berry`                                         | имя БД, которую сбрасывает `BERRY_E2E_RESET_DB=1`                  |
+| `BERRY_E2E_OWNER_USERNAME`     | `owner`                                         | логин владельца установки                                          |
+| `BERRY_E2E_OWNER_PASSWORD`     | `owner-password-123`                            | пароль владельца                                                   |
+| `BERRY_E2E_RESET_DB`           | не задана                                       | `1` — сбросить БД текущего дерева/worktree перед прогоном          |
+| `BERRY_E2E_FAKE_PROVIDER_URL`  | `http://fake-provider:8001/v1`                  | base URL фиктивного провайдера для сценариев агента                |
+| `BERRY_E2E_FAKE_GIT_HOST_URL`  | `http://localhost:8002`                         | адрес фиктивного git-хоста: PR без внешнего GitHub                 |
+| `BERRY_E2E_FAKE_MCP_URL`       | `http://fake-mcp:8003/mcp`                      | адрес фиктивного MCP-сервера внутри сети compose                   |
+| `BERRY_SANDBOX_ROOT`           | не задана                                       | задана — воркер на хосте: посев репозитория локально               |
+| `BERRY_SANDBOX_HOST_ROOT`      | `BERRY_SANDBOX_ROOT`                            | путь каталога песочниц на хосте: репозиторий создаётся здесь       |
+| `BERRY_E2E_INSTALLATION_EMPTY` | —                                               | проставляется подготовкой: `1`, если установка пуста               |
+| `BERRY_E2E_FRONTEND_PORT`      | `BERRY_FRONTEND_PORT` / `5173`                  | явный порт фронтенда для раннера полного сценария                  |
+| `BERRY_E2E_COO_SCENARIO`       | не задана                                       | `1` — включить сквозной сценарий слоя COO (Phase 7)                |
 
 ## Сценарии агента
 

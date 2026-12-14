@@ -4,7 +4,16 @@ import { fileURLToPath } from 'node:url';
 
 import { request } from '@playwright/test';
 
-const API_BASE_URL = process.env.BERRY_API_URL ?? 'http://localhost:8000';
+import {
+  buildComposeResetArgs,
+  loadDotenvSafeKeys,
+  resolveApiTarget,
+  resolveDotenvPath,
+} from './worktree-env.ts';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const dotenvValues = loadDotenvSafeKeys(repoRoot);
+const API_BASE_URL = resolveApiTarget(dotenvValues, process.env);
 const OWNER_USERNAME = process.env.BERRY_E2E_OWNER_USERNAME ?? 'owner';
 const OWNER_PASSWORD = process.env.BERRY_E2E_OWNER_PASSWORD ?? 'owner-password-123';
 
@@ -12,7 +21,7 @@ const OWNER_PASSWORD = process.env.BERRY_E2E_OWNER_PASSWORD ?? 'owner-password-1
 // схемы, и таблицы новых фаз остаются заполненными — сценарий «с пустой установки»
 // начинается не с пустой базы. Версия миграций не очищается.
 const LIST_TABLES_SQL =
-  "SELECT coalesce(string_agg(tablename, ', ' ORDER BY tablename), '') " +
+  "SELECT coalesce(string_agg(quote_ident(tablename), ', ' ORDER BY tablename), '') " +
   "FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'alembic_version'";
 
 /**
@@ -55,20 +64,8 @@ async function globalSetup(): Promise<void> {
 }
 
 function resetDatabase(): void {
-  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-  const psql = [
-    'compose',
-    '-f',
-    'deploy/compose.yaml',
-    'exec',
-    '-T',
-    'postgres',
-    'psql',
-    '-U',
-    'berry',
-    '-d',
-    'berry',
-  ];
+  const dotenvPath = resolveDotenvPath(repoRoot);
+  const psql = buildComposeResetArgs(dotenvPath, dotenvValues, process.env);
   const tables = execFileSync('docker', [...psql, '-At', '-c', LIST_TABLES_SQL], {
     cwd: repoRoot,
     encoding: 'utf-8',

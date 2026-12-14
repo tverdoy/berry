@@ -21,6 +21,8 @@ import {
   waitForTaskStatus,
 } from './helpers';
 
+import { getComposeBaseArgs } from './worktree-env.ts';
+
 const BASE_URL = process.env.BERRY_E2E_BASE_URL ?? 'http://localhost:5173';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -224,7 +226,7 @@ function noopWorker(): WorkerController {
 
 function composeWorker(): WorkerController {
   const run = (action: 'start' | 'stop'): void => {
-    execFileSync('docker', ['compose', '-f', 'deploy/compose.yaml', action, 'worker'], {
+    execFileSync('docker', [...getComposeBaseArgs(REPO_ROOT), action, 'worker'], {
       cwd: REPO_ROOT,
       stdio: 'pipe',
     });

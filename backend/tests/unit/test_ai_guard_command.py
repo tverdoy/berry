@@ -126,3 +126,316 @@ def test_agy_and_minimax_cli_contracts(capsys: pytest.CaptureFixture[str]) -> No
     captured_mm = capsys.readouterr()
     assert rc_mm == 2
     assert ".env" in captured_mm.err
+
+
+def _init_repo_with_optional_worktree(
+    tmp_path: Path, *, with_worktree: bool
+) -> tuple[Path, Path | None]:
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True)
+    subprocess.run(["git", "-C", str(repo), "init", "-b", "trunk"], check=True)  # noqa: S603,S607
+    subprocess.run(  # noqa: S603
+        ["git", "-C", str(repo), "config", "user.email", "test@berry.local"],  # noqa: S607
+        check=True,
+    )
+    subprocess.run(  # noqa: S603
+        ["git", "-C", str(repo), "config", "user.name", "Berry Test"],  # noqa: S607
+        check=True,
+    )
+    (repo / "README.md").write_text("# berry\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)  # noqa: S603,S607
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True)  # noqa: S603,S607
+
+    wt_dir: Path | None = None
+    if with_worktree:
+        wt_dir = repo / ".worktrees" / "feature-a"
+        wt_dir.parent.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            "git",
+            "-C",
+            str(repo),
+            "worktree",
+            "add",
+            "-b",
+            "feat/feature-a",
+            str(wt_dir),
+            "trunk",
+        ]
+        subprocess.run(cmd, check=True)  # noqa: S603
+    return repo, wt_dir
+
+
+def test_primary_tree_guard_allows_solo_mode_and_warns_or_blocks_parallel(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Одиночный режим -> allow; при worktree -> ask; при lock -> deny; в worktree -> allow."""
+    mod = _load_guard_module()
+
+    # 1. Одиночный режим без worktree и без блокировки -> allow.
+    solo_repo, _ = _init_repo_with_optional_worktree(tmp_path / "solo", with_worktree=False)
+    assert (
+        mod.evaluate_tool_call(
+            "edit_file",
+            {"Path": str(solo_repo / "README.md")},
+            repo_root=solo_repo,
+            env={},
+        ).decision
+        == "allow"
+    )
+
+    # 2. Есть дочерний worktree без lock -> правка корня даёт ask, правка внутри worktree -> allow.
+    par_repo, wt_dir = _init_repo_with_optional_worktree(tmp_path / "par", with_worktree=True)
+    assert wt_dir is not None
+    assert (
+        mod.evaluate_tool_call(
+            "edit_file",
+            {"Path": str(par_repo / "README.md")},
+            repo_root=par_repo,
+            env={},
+        ).decision
+        == "ask"
+    )
+    assert (
+        mod.evaluate_tool_call(
+            "edit_file",
+            {"Path": str(wt_dir / "README.md")},
+            repo_root=par_repo,
+            env={},
+        ).decision
+        == "allow"
+    )
+    assert (
+        mod.evaluate_tool_call(
+            "read_file",
+            {"Path": str(par_repo / "README.md")},
+            repo_root=par_repo,
+            env={},
+        ).decision
+        == "allow"
+    )
+    # Строгий режим и override.
+    assert (
+        mod.evaluate_tool_call(
+            "write_file",
+            {"Path": str(par_repo / "README.md")},
+            repo_root=par_repo,
+            env={"BERRY_PRIMARY_TREE_GUARD": "strict"},
+        ).decision
+        == "deny"
+    )
+    assert (
+        mod.evaluate_tool_call(
+            "write_file",
+            {"Path": str(par_repo / "README.md")},
+            repo_root=par_repo,
+            env={"BERRY_ALLOW_PRIMARY_TREE_EDIT": "1"},
+        ).decision
+        == "allow"
+    )
+
+    # Мутирующий git в корне -> ask, в worktree через cd -> allow, git status -> allow.
+    assert (
+        mod.evaluate_shell_command(
+            "git commit -m 'test'", repo_root=par_repo, cwd=par_repo, env={}
+        ).decision
+        == "ask"
+    )
+    assert (
+        mod.evaluate_shell_command(
+            f"cd {wt_dir} && git commit -m 'test'", repo_root=par_repo, cwd=par_repo, env={}
+        ).decision
+        == "allow"
+    )
+    assert (
+        mod.evaluate_shell_command(
+            "git status --short", repo_root=par_repo, cwd=par_repo, env={}
+        ).decision
+        == "allow"
+    )
+
+    # 3. Установлена блокировка корня -> чужая правка и git commit получают deny, владелец -> allow.
+    lock_file = par_repo / ".git" / "berry-primary-tree.lock"
+    lock_file.write_text(
+        json.dumps({"owner": "session-main", "reason": "PR review"}),
+        encoding="utf-8",
+    )
+    locked_verdict = mod.evaluate_tool_call(
+        "edit_file",
+        {"Path": str(par_repo / "README.md")},
+        repo_root=par_repo,
+        env={},
+    )
+    assert locked_verdict.decision == "deny"
+    assert "session-main" in locked_verdict.reason
+
+    assert (
+        mod.evaluate_tool_call(
+            "edit_file",
+            {"Path": str(par_repo / "README.md")},
+            repo_root=par_repo,
+            env={"BERRY_PRIMARY_LOCK_OWNER": "session-main"},
+        ).decision
+        == "allow"
+    )
+    assert (
+        mod.evaluate_tool_call(
+            "edit_file",
+            {"Path": str(wt_dir / "README.md")},
+            repo_root=par_repo,
+            env={},
+        ).decision
+        == "allow"
+    )
+
+    # Проверяем CLI-контракт Antigravity и MiniMax для заблокированного корня.
+    agy_lock_payload = json.dumps(
+        {
+            "workspacePaths": [str(par_repo)],
+            "cwd": str(par_repo),
+            "toolCall": {
+                "id": "toolu_lock",
+                "name": "write_file",
+                "args": {"Path": str(par_repo / "README.md")},
+            },
+        }
+    )
+    capsys.readouterr()
+    assert mod.main(["--hook-agy"], stdin_text=agy_lock_payload) == 0
+    agy_out = json.loads(capsys.readouterr().out)
+    assert agy_out["decision"] == "deny"
+
+    mm_lock_payload = json.dumps(
+        {
+            "cwd": str(par_repo),
+            "tool_name": "edit",
+            "tool_input": {"path": str(par_repo / "README.md")},
+        }
+    )
+    assert (
+        mod.main(["--hook-minimax", "--repo-root", str(par_repo)], stdin_text=mm_lock_payload) == 2
+    )
+    assert "session-main" in capsys.readouterr().err
+
+
+def test_guard_blocks_symlinks_nested_agents_md_git_make_and_lock_bypasses(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Закрывает обходы через симлинки, вложенный AGENTS.md, git/make-флаги, subshell и unlock."""
+    mod = _load_guard_module()
+    repo, wt_dir = _init_repo_with_optional_worktree(tmp_path / "sec", with_worktree=True)
+    assert wt_dir is not None
+
+    # Создаём .env, симлинк на него, симлинк на корень, симлинк-побег из worktree
+    # и вложенный backend/AGENTS.md.
+    (repo / ".env").write_text("BERRY_MASTER_KEY=secret\n", encoding="utf-8")
+    env_link = repo / "public.txt"
+    env_link.symlink_to(repo / ".env")
+    sym_repo = tmp_path / "sym_repo"
+    sym_repo.symlink_to(repo)
+    wt_escape = wt_dir / "escape.md"
+    wt_escape.symlink_to(repo / "README.md")
+    (repo / "backend").mkdir()
+    (repo / "backend" / "AGENTS.md").write_text("# Backend\n", encoding="utf-8")
+
+    # Блокируем корневое дерево от имени session-main.
+    (repo / ".git" / "berry-primary-tree.lock").write_text(
+        json.dumps({"owner": "session-main", "reason": "audit"}),
+        encoding="utf-8",
+    )
+
+    # 1. Симлинк на .env блокируется.
+    assert (
+        mod.evaluate_tool_call(
+            "read_file", {"Path": str(env_link)}, repo_root=repo, cwd=repo, env={}
+        ).decision
+        == "deny"
+    )
+    assert (
+        mod.evaluate_shell_command("cat public.txt", repo_root=repo, cwd=repo, env={}).decision
+        == "deny"
+    )
+
+    # 2. Симлинк на корень и симлинк-побег из worktree блокируются.
+    assert (
+        mod.evaluate_tool_call(
+            "edit_file", {"Path": str(sym_repo / "README.md")}, repo_root=sym_repo, env={}
+        ).decision
+        == "deny"
+    )
+    assert (
+        mod.evaluate_tool_call(
+            "write_to_file", {"Path": str(wt_escape)}, repo_root=repo, env={}
+        ).decision
+        == "deny"
+    )
+
+    # 3. Вложенный backend/AGENTS.md не приводит к fail-open через _resolve_hook_context.
+    nested_payload = json.dumps(
+        {
+            "cwd": str(repo / "backend"),
+            "toolCall": {
+                "id": "toolu_nested",
+                "name": "edit_file",
+                "args": {"Path": str(repo / "README.md")},
+            },
+        }
+    )
+    capsys.readouterr()
+    assert mod.main(["--hook-agy"], stdin_text=nested_payload) == 0
+    assert json.loads(capsys.readouterr().out)["decision"] == "deny"
+
+    # 4. Обходы git, subshell, cd --, make -C, shell-запись и снятие чужого lock блокируются.
+    for blocked_cmd in (
+        "(git push --force origin trunk)",
+        "git --namespace ns push --force origin trunk",
+        "git -c alias.ci=commit ci -m evil",
+        f"git --git-dir={repo / '.git'} --work-tree={repo} commit -m evil",
+        f"GIT_DIR={repo / '.git'} GIT_WORK_TREE={repo} git commit -m evil",
+        f"git -C{repo} rm README.md",
+        f"cd -- {repo} && git commit -m evil",
+        f"(cd {repo} && git commit -m evil)",
+        f"make -C {repo} e2e-reset",
+        f"make --directory={repo} up",
+        "make worktree-unlock",
+        "make worktree-lock FORCE=1 OWNER=attacker",
+        f"python3 {repo / 'scripts' / 'ai' / 'worktree.py'} unlock",
+        f"python3 {repo / 'scripts' / 'ai' / 'worktree.py'} lock --force --owner attacker",
+        f"python3 {repo / 'scripts' / 'ai' / 'worktree.py'} list > {repo / 'README.md'}",
+        f"python3 {repo / 'scripts' / 'ai' / 'worktree.py'} list > {repo / '.env'}",
+        f"cd /tmp > {repo / 'README.md'}",
+        f"echo pwn>{repo / 'README.md'}",
+        f"rm -f {repo / '.git' / 'berry-primary-tree.lock'}",
+        f"echo hi > {repo / 'README.md'}",
+        f"sed -i 's/a/b/' {repo / 'README.md'}",
+    ):
+        verdict = mod.evaluate_shell_command(blocked_cmd, repo_root=repo, cwd=wt_dir, env={})
+        assert verdict.decision == "deny", f"Ожидался deny для: {blocked_cmd} (получено: {verdict})"
+
+    # 5. python3 -c с подстрокой worktree.py не попадает в allowlist worktree.py.
+    assert (
+        mod._match_worktree_cli_subcommand(
+            ["python3", "-c", "import os", "scripts/ai/worktree.py"], wt_dir, None
+        )
+        is None
+    )
+    assert (
+        mod.evaluate_shell_command(
+            "python3 -c 'print(1)' scripts/ai/worktree.py && git push origin trunk",
+            repo_root=repo,
+            cwd=wt_dir,
+            env={},
+        ).decision
+        == "deny"
+    )
+
+    # 6. Легитимная команда `make -C <wt> up` из корня разрешена (цель — дочерний worktree).
+    assert (
+        mod.evaluate_shell_command(
+            f"make -C {wt_dir} up", repo_root=repo, cwd=repo, env={}
+        ).decision
+        == "allow"
+    )

@@ -31,7 +31,7 @@
 - Линтеры, форматтеры и типы (backend + frontend): `make lint` / автоформат: `make format`
 - Тесты backend: `make test-unit` (без Postgres), `make test-integration`, `make eval` (база `berry_eval`)
 - Фронтенд и e2e: `cd frontend && pnpm build`, `make e2e`
-- Параллельный изолированный поток (`git worktree` + свои БД): `make worktree-new TASK=<slug>`, `make worktree-list`, `make worktree-rm TASK=<slug>`
+- Параллельный изолированный поток (`git worktree` + порты, Compose, зависимости и БД): `make worktree-new TASK=<slug>`, `make worktree-list`, `make worktree-rm TASK=<slug>`, `make worktree-lock` / `make worktree-unlock`
 - OpenSpec: `openspec list --json`, `openspec status --change <change> --json`, `openspec validate --specs --strict`
 
 ## Порядок работы агента

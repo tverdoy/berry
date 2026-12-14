@@ -5,7 +5,17 @@ import { fileURLToPath } from 'node:url';
 import { expect, request } from '@playwright/test';
 import type { APIRequestContext, Browser, BrowserContext, Page } from '@playwright/test';
 
-export const API_BASE_URL = process.env.BERRY_API_URL ?? 'http://localhost:8000';
+import {
+  getComposeBaseArgs,
+  loadDotenvSafeKeys,
+  resolveApiTarget,
+  resolveFakeGitHostUrl,
+} from './worktree-env.ts';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const DOTENV_VALUES = loadDotenvSafeKeys(REPO_ROOT);
+
+export const API_BASE_URL = resolveApiTarget(DOTENV_VALUES, process.env);
 export const OWNER_USERNAME = process.env.BERRY_E2E_OWNER_USERNAME ?? 'owner';
 export const OWNER_PASSWORD = process.env.BERRY_E2E_OWNER_PASSWORD ?? 'owner-password-123';
 export const OWNER_WORKSPACE_NAME = 'Основной workspace';
@@ -146,7 +156,7 @@ export const FAKE_PROVIDER_BASE_URL =
 export const FAKE_PROVIDER_API_KEY = 'fake-key';
 
 /** Фиктивный git-хост: PR открывается без внешнего GitHub (D7). */
-export const FAKE_GIT_HOST_URL = process.env.BERRY_E2E_FAKE_GIT_HOST_URL ?? 'http://localhost:8002';
+export const FAKE_GIT_HOST_URL = resolveFakeGitHostUrl(DOTENV_VALUES, process.env);
 /** Фиктивный MCP-сервер: адрес, доступный API и воркеру внутри сети compose (D8). */
 export const FAKE_MCP_URL = process.env.BERRY_E2E_FAKE_MCP_URL ?? 'http://fake-mcp:8003/mcp';
 /** Токен репозитория: фиктивный git-хост принимает любой непустой Bearer-токен. */
@@ -176,13 +186,11 @@ export function toolScenario(calls: ScenarioToolCall[]): string {
   return ['Задача для агента:', ...blocks].join(' ');
 }
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-
-/** Команда в контейнере воркера: у него есть каталог песочниц и git. */
+/** Команда в контейнере воркера текущего дерева/worktree: у него есть каталог песочниц и git. */
 function composeExec(args: string[]): string {
   return execFileSync(
     'docker',
-    ['compose', '-f', 'deploy/compose.yaml', 'exec', '-T', 'worker', ...args],
+    [...getComposeBaseArgs(REPO_ROOT), 'exec', '-T', 'worker', ...args],
     { cwd: REPO_ROOT, encoding: 'utf8' },
   );
 }

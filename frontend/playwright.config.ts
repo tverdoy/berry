@@ -1,23 +1,30 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import { defineConfig, devices } from '@playwright/test';
+
+import { applyWorktreeEnvToProcessEnv } from './e2e/worktree-env.ts';
 
 /**
  * Конфигурация браузерных e2e-тестов berry.
  *
- * Сценарии работают с общей dev-БД и идут последовательно (workers: 1),
+ * Сценарии работают с dev-БД текущего дерева/worktree и идут последовательно (workers: 1),
  * поэтому перед прогоном её нужно очистить: `make e2e` вызывает `make e2e-reset`.
  *
  * Сброс БД в CI можно пропустить — есть два режима:
  *  - `BERRY_E2E_RESET_DB=1`: Playwright сам очищает БД перед прогоном
- *    (нужен docker compose из корня репозитория);
+ *    (нужен docker compose текущего дерева/worktree);
  *  - переменная не задана: сброс не выполняется, глобальная подготовка только
  *    проверяет, что владелец из `BERRY_E2E_OWNER_USERNAME` существует и может войти.
  *
- * Переменные окружения:
- *  - `BERRY_E2E_BASE_URL` — адрес фронтенда (по умолчанию http://localhost:5173);
- *  - `BERRY_API_URL` — адрес API (по умолчанию http://localhost:8000);
+ * Переменные окружения (shell приоритетнее `../.env` worktree):
+ *  - `BERRY_E2E_BASE_URL` — адрес фронтенда (по умолчанию `http://localhost:${BERRY_FRONTEND_PORT ?? 5173}`);
+ *  - `BERRY_API_URL` / `BERRY_API_PORT` — адрес API (по умолчанию http://localhost:8000);
  *  - `BERRY_E2E_OWNER_USERNAME` / `BERRY_E2E_OWNER_PASSWORD` — учётная запись владельца.
  */
-const baseURL = process.env.BERRY_E2E_BASE_URL ?? 'http://localhost:5173';
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const resolvedEnv = applyWorktreeEnvToProcessEnv(repoRoot);
+const baseURL = resolvedEnv.BERRY_E2E_BASE_URL;
 
 export default defineConfig({
   testDir: './e2e',
