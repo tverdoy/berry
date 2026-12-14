@@ -25,9 +25,8 @@
   gap: var(--space-3);
   flex-wrap: wrap;
   padding: var(--space-2) var(--space-3);
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
+  border: var(--border-width) solid var(--glass-border);
+  border-radius: var(--radius-lg);
 }
 
 .coo-window-bar__control {
@@ -75,13 +74,13 @@
 }
 
 .coo-kpi--waiting {
-  border-color: var(--color-accent);
-  box-shadow: inset var(--border-width-accent) 0 0 var(--color-accent);
+  border-color: var(--glass-border-accent);
+  box-shadow: var(--shadow-glass-accent);
 }
 
 .coo-kpi--danger {
   border-color: var(--color-danger);
-  box-shadow: inset var(--border-width-accent) 0 0 var(--color-danger);
+  box-shadow: var(--shadow-sm);
 }
 
 .coo-kpi__label {
@@ -129,8 +128,9 @@
   min-width: 0;
   padding: var(--space-4);
   border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   background: var(--color-surface-raised);
+  box-shadow: var(--shadow-xs);
 }
 
 .coo-block__head {
@@ -213,20 +213,23 @@
   white-space: nowrap;
 }
 
-/* Полоса бара: дизер-плотности Bayer 4×4 через mask-image + currentColor. */
+/* Полоса бара: скруглённые дизер-плотности Bayer 4×4 через mask-image + currentColor. */
 .coo-bar {
   display: flex;
   align-items: stretch;
   height: var(--space-3);
-  padding: var(--border-width);
-  border: var(--border-width) solid var(--color-border-strong);
+  padding: var(--space-0);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-pill);
   background: var(--color-surface);
+  overflow: hidden;
 }
 
 .coo-bar__fill,
 .coo-bar__tail {
   flex: 0 0 auto;
   min-width: var(--space-0);
+  border-radius: var(--radius-pill);
   background-color: currentColor;
   -webkit-mask-size: var(--dither-tile) var(--dither-tile);
   mask-size: var(--dither-tile) var(--dither-tile);
@@ -296,8 +299,10 @@
   width: var(--space-3);
   height: var(--space-3);
   padding: var(--border-width);
-  border: var(--border-width) solid var(--color-border-strong);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-xs);
   background: var(--color-surface);
+  overflow: hidden;
 }
 
 .coo-block__swatch > span {
@@ -322,8 +327,9 @@
   display: flex;
   flex-direction: column;
   border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   background: var(--color-surface-raised);
+  box-shadow: var(--shadow-xs);
   overflow: hidden;
 }
 
@@ -422,9 +428,9 @@
 }
 
 .coo-finding__chip {
-  padding: 0 var(--space-1);
+  padding: 0 var(--space-2);
   border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   background: var(--color-surface);
   color: var(--color-text);
 }

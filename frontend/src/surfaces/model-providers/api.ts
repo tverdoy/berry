@@ -16,12 +16,13 @@ import type {
   ProviderType,
 } from '../../api/types';
 
-/** Данные формы провайдера: ключ необязателен только при изменении. */
+/** Данные формы провайдера: ключ необязателен только при изменении; прокси опционален. */
 export interface ProviderInput {
   name: string;
   type: ProviderType;
   base_url: string;
   api_key?: string;
+  proxy_url?: string | null;
   enabled?: boolean;
 }
 

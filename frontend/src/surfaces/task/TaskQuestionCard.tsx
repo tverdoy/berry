@@ -61,7 +61,7 @@ export function TaskQuestionCard({ questions, canAnswer, onAnswer }: TaskQuestio
             return (
               <li
                 key={question.id}
-                className="task-question"
+                className={pending ? 'task-question bd-glass-accent' : 'task-question'}
                 data-testid="question-card"
                 data-status={question.status}
               >

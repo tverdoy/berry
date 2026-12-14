@@ -431,7 +431,7 @@ export function ImprovementSurface({ params }: SurfaceComponentProps) {
 
         <aside className="imp-aside" aria-label="Триаж и сводка предложения">
           {canDecide ? (
-            <section className="imp-triage imp-triage--waiting bd-dither-shadow">
+            <section className="imp-triage imp-triage--waiting bd-glass-accent">
               <div className="imp-triage__banner">
                 <Glyph name="waiting" size="sm" />
                 <span>Ждёт триажа</span>
@@ -475,7 +475,7 @@ export function ImprovementSurface({ params }: SurfaceComponentProps) {
           ) : null}
 
           {canConvert ? (
-            <section className="imp-triage imp-triage--ready bd-dither-shadow">
+            <section className="imp-triage imp-triage--ready bd-glass">
               <div className="imp-triage__body">
                 <h2 className="imp-triage__title">Превратить в задачу</h2>
                 <p className="imp-triage__desc">

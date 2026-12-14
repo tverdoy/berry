@@ -48,7 +48,7 @@ export function Composer({ disabled, canCancel, onSend, onCancel }: ComposerProp
 
   return (
     <form
-      className="assistant-composer"
+      className="assistant-composer bd-glass"
       onSubmit={(event) => {
         event.preventDefault();
         void submit();

@@ -183,3 +183,69 @@ async def test_transport_error_is_reported_as_unavailable() -> None:
     )
 
     assert result.error == ProviderErrorCode.UNAVAILABLE.value
+
+
+async def test_proxy_error_is_reported_as_unavailable_without_leaking_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    proxy_secret = "proxy-top-secret-password"
+    proxy_url = f"http://alice:{proxy_secret}@127.0.0.1:8080"
+    recorder = _RecordingLog()
+    monkeypatch.setattr("app.agent.connection.log", recorder)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ProxyError(f"407 Proxy Authentication Required ({proxy_url})")
+
+    result = await check_connection(
+        provider_type="openai_compatible",
+        base_url=BASE_URL,
+        api_key=API_KEY,
+        proxy_url=proxy_url,
+        transport=_transport(handler),
+    )
+
+    assert result.ok is False
+    assert result.error == ProviderErrorCode.UNAVAILABLE.value
+    assert proxy_secret not in str(result)
+    for event, fields in recorder.calls:
+        assert proxy_secret not in event
+        assert proxy_secret not in str(fields)
+
+
+async def test_check_connection_passes_proxy_url_to_pinned_transport(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    class _RecordingTransport(httpx.AsyncBaseTransport):
+        def __init__(self, *, allow_private: bool | None = None, proxy_url: str | None = None):
+            captured["allow_private"] = allow_private
+            captured["proxy_url"] = proxy_url
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"data": [{"id": "gpt-4o"}]})
+
+    monkeypatch.setattr("app.agent.connection.PinnedSSRFTransport", _RecordingTransport)
+    proxy_url = "socks5://alice:secret@127.0.0.1:1080"
+
+    result = await check_connection(
+        provider_type="openai_compatible",
+        base_url=BASE_URL,
+        api_key=API_KEY,
+        proxy_url=proxy_url,
+    )
+
+    assert result.ok is True
+    assert captured["proxy_url"] == proxy_url
+
+
+async def test_check_connection_maps_blocked_proxy_address_to_unavailable() -> None:
+    result = await check_connection(
+        provider_type="openai_compatible",
+        base_url=BASE_URL,
+        api_key=API_KEY,
+        proxy_url="http://169.254.169.254:8080",
+    )
+
+    assert result.ok is False
+    assert result.error == ProviderErrorCode.UNAVAILABLE.value

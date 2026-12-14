@@ -111,27 +111,7 @@ class FakeRegistry:
         tool = self._tools.get(name)
         if tool is None:
             return None
-
-    async def _poll_test_approval(self, approval_id: uuid.UUID) -> Approval:
-        """Тестовый цикл ожидания для фейкового исполнителя (без production polling)."""
-
-        while True:
-            async with session_scope() as session:
-                if await is_turn_cancelled(session, self.scope.turn_id):
-                    raise ToolCancelled("Ход отменён во время ожидания подтверждения")
-                row = await session.get(Approval, approval_id)
-                if row is None:
-                    raise ToolCancelled("Запрос подтверждения удалён")
-                if row.status == "expired" or (
-                    row.status == "pending" and datetime.now(UTC) >= row.expires_at
-                ):
-                    raise ApprovalExpired("Срок ожидания подтверждения истёк")
-                if row.status == "cancelled":
-                    raise ToolCancelled("Запрос подтверждения отменён")
-                if row.status in ("approved", "denied"):
-                    session.expunge(row)
-                    return row
-            await asyncio.sleep(max(self.poll_seconds, 0.01))
+        return ToolBinding(spec=tool.tool_spec(), builtin=tool.builtin)
 
 
 @dataclass

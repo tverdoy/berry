@@ -72,6 +72,8 @@ export interface SurfaceLinkView {
   surface: SurfaceKind | null;
   path: string;
   task_id: string | null;
+  /** Ход ассистента, в рамках которого открыта поверхность. */
+  turn_id?: string | null;
 }
 
 /** Сводит ожидающие вопросы из API и состояния из событий потока. */
@@ -240,12 +242,17 @@ export function mergePlanVersionViews(
   });
 }
 
-/** Карточка ссылки на поверхность из события потока. */
-export function toSurfaceLinkView(key: string, event: SurfaceOpenEvent): SurfaceLinkView {
+/** Карточка ссылки на поверхность из события потока, привязанная к ходу. */
+export function toSurfaceLinkView(
+  key: string,
+  event: SurfaceOpenEvent,
+  turnId?: string | null,
+): SurfaceLinkView {
   return {
     key,
     surface: event.surface,
     path: event.path,
     task_id: event.task_id,
+    turn_id: turnId ?? null,
   };
 }

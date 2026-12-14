@@ -137,6 +137,9 @@ class ModelProvider(Base):
     base_url: Mapped[str] = mapped_column(String(512), nullable=False)
     encrypted_key: Mapped[str] = mapped_column(Text, nullable=False)
     key_mask: Mapped[str] = mapped_column(String(32), nullable=False)
+    # Опциональный прокси провайдера: полный URL зашифрован (v2.<kid>), наружу идёт только маска.
+    encrypted_proxy_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    proxy_url_mask: Mapped[str | None] = mapped_column(String(512), nullable=True)
     # Пользовательские HTTP-заголовки провайдера (v2, D8; без глобального x-opencode-session).
     extra_headers: Mapped[dict[str, str]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")

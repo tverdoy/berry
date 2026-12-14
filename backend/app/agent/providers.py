@@ -21,7 +21,11 @@ from app.agent.models import (
     ModelProvider,
     ProviderModel,
 )
-from app.agent.urls import validate_provider_base_url
+from app.agent.urls import (
+    mask_proxy_url,
+    validate_provider_base_url,
+    validate_provider_proxy_url,
+)
 from app.core.crypto import build_secret_aad, decrypt_secret, encrypt_secret, mask_secret
 from app.core.errors import ConflictError, NotFoundError, ValidationError
 
@@ -43,6 +47,24 @@ def provider_v2_aad(*, workspace_id: uuid.UUID, provider_id: uuid.UUID) -> str:
     )
 
 
+class _UnsetType:
+    """Сентинел неуказанного поля при частичном обновлении провайдера."""
+
+
+UNSET = _UnsetType()
+
+
+def provider_proxy_v2_aad(*, workspace_id: uuid.UUID, provider_id: uuid.UUID) -> str:
+    """Структурированный v2 AAD для URL прокси провайдера (отдельный от AAD ключа)."""
+
+    return build_secret_aad(
+        workspace_id=workspace_id,
+        project_id=None,
+        entity_type="model_provider_proxy",
+        entity_id=provider_id,
+    )
+
+
 def provider_api_key(provider: ModelProvider) -> str:
     """Расшифровывает ключ провайдера на время вызова модели (v2 и обратная совместимость v1)."""
 
@@ -50,6 +72,17 @@ def provider_api_key(provider: ModelProvider) -> str:
         provider.encrypted_key,
         aad=provider_v2_aad(workspace_id=provider.workspace_id, provider_id=provider.id),
         legacy_v1_aad=provider_aad(provider.id),
+    )
+
+
+def provider_proxy_url(provider: ModelProvider) -> str | None:
+    """Расшифровывает опциональный URL прокси провайдера на время сетевого вызова."""
+
+    if not provider.encrypted_proxy_url:
+        return None
+    return decrypt_secret(
+        provider.encrypted_proxy_url,
+        aad=provider_proxy_v2_aad(workspace_id=provider.workspace_id, provider_id=provider.id),
     )
 
 
@@ -102,10 +135,11 @@ async def create_provider(
     provider_type: str,
     base_url: str,
     api_key: str,
+    proxy_url: str | None = None,
     enabled: bool = True,
     extra_headers: dict[str, str] | None = None,
 ) -> ModelProvider:
-    """Создаёт провайдера: ключ сохраняется только в зашифрованном виде."""
+    """Создаёт провайдера: ключ и опциональный прокси сохраняются только в зашифрованном виде."""
 
     _validate_provider_type(provider_type)
     if not api_key:
@@ -113,6 +147,15 @@ async def create_provider(
     headers = _validate_extra_headers(extra_headers)
     url = await validate_provider_base_url(base_url)
     provider_id = uuid.uuid4()
+    encrypted_proxy_url: str | None = None
+    proxy_url_mask: str | None = None
+    if proxy_url is not None and proxy_url.strip():
+        normalized_proxy = await validate_provider_proxy_url(proxy_url)
+        encrypted_proxy_url = encrypt_secret(
+            normalized_proxy,
+            aad=provider_proxy_v2_aad(workspace_id=workspace_id, provider_id=provider_id),
+        )
+        proxy_url_mask = mask_proxy_url(normalized_proxy)
     provider = ModelProvider(
         id=provider_id,
         workspace_id=workspace_id,
@@ -124,6 +167,8 @@ async def create_provider(
             aad=provider_v2_aad(workspace_id=workspace_id, provider_id=provider_id),
         ),
         key_mask=mask_secret(api_key),
+        encrypted_proxy_url=encrypted_proxy_url,
+        proxy_url_mask=proxy_url_mask,
         extra_headers=headers,
         enabled=enabled,
     )
@@ -145,6 +190,7 @@ async def update_provider(
     provider_type: str | None = None,
     base_url: str | None = None,
     api_key: str | None = None,
+    proxy_url: str | _UnsetType | None = UNSET,
     enabled: bool | None = None,
     extra_headers: dict[str, str] | None = None,
 ) -> list[str]:
@@ -170,6 +216,24 @@ async def update_provider(
         provider.key_mask = mask_secret(api_key)
         # В событие попадает только имя поля: значение ключа не публикуется.
         changed.append("api_key")
+    if not isinstance(proxy_url, _UnsetType):
+        if proxy_url is None or not proxy_url.strip():
+            if provider.encrypted_proxy_url is not None or provider.proxy_url_mask is not None:
+                provider.encrypted_proxy_url = None
+                provider.proxy_url_mask = None
+                changed.append("proxy_url")
+        else:
+            normalized_proxy = await validate_provider_proxy_url(proxy_url)
+            current_proxy = provider_proxy_url(provider)
+            if normalized_proxy != current_proxy:
+                provider.encrypted_proxy_url = encrypt_secret(
+                    normalized_proxy,
+                    aad=provider_proxy_v2_aad(
+                        workspace_id=provider.workspace_id, provider_id=provider.id
+                    ),
+                )
+                provider.proxy_url_mask = mask_proxy_url(normalized_proxy)
+                changed.append("proxy_url")
     if enabled is not None and enabled != provider.enabled:
         provider.enabled = enabled
         changed.append("enabled")

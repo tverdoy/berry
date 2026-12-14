@@ -122,8 +122,22 @@ TOOL_GIT_OPEN_PR = "git_open_pr"
 TOOL_SUBAGENT_SPAWN = "subagent_spawn"
 # Тулз планирования движка: имя записано строкой, слой тулзов подключает реализацию (D1).
 TOOL_WORKFLOW_PLAN = "workflow_plan"
-# Тулз слоя COO: предложение улучшения по находкам анализа (D12, D13).
+# Тулзы слоя Engineering Ops (COO): имена записаны строками без импорта `app.coo` (D1, D12).
 TOOL_IMP_CREATE = "imp_create"
+TOOL_COO_QUERY_METRICS = "coo_query_metrics"
+TOOL_COO_LIST_INCIDENT_SAMPLES = "coo_list_incident_samples"
+TOOL_COO_LIST_IMPROVEMENTS = "coo_list_improvements"
+TOOL_COO_READ_PROFILE_CONFIG = "coo_read_profile_config"
+TOOL_COO_READ_WORKFLOW_PLAN = "coo_read_workflow_plan"
+COO_DIAGNOSTIC_TOOLS: frozenset[str] = frozenset(
+    {
+        TOOL_COO_QUERY_METRICS,
+        TOOL_COO_LIST_INCIDENT_SAMPLES,
+        TOOL_COO_LIST_IMPROVEMENTS,
+        TOOL_COO_READ_PROFILE_CONFIG,
+        TOOL_COO_READ_WORKFLOW_PLAN,
+    }
+)
 
 # Группы возможностей тулзов для профилей агентов (v2, D1).
 TOOL_GROUP_OFFICE_CORE = "office_core"
@@ -210,6 +224,7 @@ TOOL_GROUPS: Mapping[str, frozenset[str]] = MappingProxyType(
         TOOL_GROUP_OPS: frozenset(
             {
                 TOOL_IMP_CREATE,
+                *COO_DIAGNOSTIC_TOOLS,
                 OFFICE_TOOL_TASK_COMMENT,
                 OFFICE_TOOL_ARTIFACT_CREATE,
                 OFFICE_TOOL_ARTIFACT_LIST,
@@ -651,6 +666,7 @@ ROLES: Mapping[str, RoleDefinition] = MappingProxyType(
             tool_names=frozenset(
                 {
                     TOOL_IMP_CREATE,
+                    *COO_DIAGNOSTIC_TOOLS,
                     OFFICE_TOOL_TASK_COMMENT,
                     OFFICE_TOOL_ARTIFACT_CREATE,
                     OFFICE_TOOL_ARTIFACT_LIST,
@@ -768,6 +784,7 @@ ROLES: Mapping[str, RoleDefinition] = MappingProxyType(
             tool_names=frozenset(
                 {
                     TOOL_IMP_CREATE,
+                    *COO_DIAGNOSTIC_TOOLS,
                     OFFICE_TOOL_TASK_COMMENT,
                     OFFICE_TOOL_ARTIFACT_CREATE,
                     OFFICE_TOOL_ARTIFACT_LIST,

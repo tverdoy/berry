@@ -25,7 +25,7 @@ from app.workflow.contracts import (
     RUN_FAILED,
     RUN_RUNNING,
 )
-from app.workflow.models import WorkflowRun, WorkflowVersion
+from app.workflow.models import ExecutionRun, WorkflowVersion
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.helpers import ClientFactory, Team, create_team, csrf_headers, read_events
@@ -152,7 +152,7 @@ async def _foreign_task(db_session: AsyncSession) -> Task:
 
 async def _run(
     db_session: AsyncSession, *, team: Team, project_id: uuid.UUID
-) -> tuple[Task, WorkflowRun, WorkflowVersion]:
+) -> tuple[Task, ExecutionRun, WorkflowVersion]:
     """Задача с активной версией плана и прогоном: их читают маршруты прогона."""
 
     task = await _task(db_session, team=team, project_id=project_id)
@@ -173,7 +173,7 @@ async def _attempt_with_usage(
     *,
     team: Team,
     project_id: uuid.UUID,
-    run: WorkflowRun,
+    run: ExecutionRun,
     version: WorkflowVersion,
     node_key: str,
     cost: Decimal,

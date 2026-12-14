@@ -30,16 +30,50 @@ import {
   WORKFLOW_RUN_STATUSES,
 } from '../../api/types';
 
-/** События потока, меняющие граф (D5). */
+/** События потока, меняющие граф (D5, v2). */
 export const WORKFLOW_GRAPH_EVENT_TYPES: ReadonlySet<string> = new Set([
   'workflow.run_started',
+  'workflow.run_restarted',
   'workflow.attempt_started',
   'workflow.attempt_finished',
+  'workflow.node_started',
+  'workflow.node_finished',
   'workflow.run_finished',
+  'workflow.run_cancelled',
+  'workflow.plan_version_activated',
   'workflow.budget_changed',
   'workflow.budget_exhausted',
   'workflow.limits_reached',
 ]);
+
+/**
+ * Требует ли событие полного перечитывания плана/прогона:
+ * смена активной версии плана, перезапуск прогона или старт нового `run_id`.
+ */
+export function needsGraphReload(
+  event: SurfaceStreamEvent,
+  taskId: string,
+  currentRunId: string | null,
+): boolean {
+  if (!WORKFLOW_GRAPH_EVENT_TYPES.has(event.type)) {
+    return false;
+  }
+  const payload = event.payload ?? {};
+  const eventTaskId = readString(payload, ['task_id']);
+  if (eventTaskId !== null && eventTaskId !== taskId) {
+    return false;
+  }
+  if (event.type === 'workflow.plan_version_activated' || event.type === 'workflow.run_restarted') {
+    return true;
+  }
+  if (event.type === 'workflow.run_started') {
+    const eventRunId = readString(payload, ['run_id']);
+    if (!currentRunId || (eventRunId !== null && eventRunId !== currentRunId)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Применяет событие потока к прогону.
@@ -68,12 +102,15 @@ export function applyWorkflowEvent(
   }
   switch (event.type) {
     case 'workflow.attempt_started':
+    case 'workflow.node_started':
       return applyAttemptStarted(run, payload, event);
     case 'workflow.attempt_finished':
+    case 'workflow.node_finished':
       return applyAttemptFinished(run, payload, event);
     case 'workflow.run_started':
       return applyRunStarted(run, payload);
     case 'workflow.run_finished':
+    case 'workflow.run_cancelled':
       return applyRunFinished(run, payload);
     case 'workflow.budget_changed':
       return applyBudgetChanged(run, payload);

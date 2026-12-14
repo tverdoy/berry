@@ -56,7 +56,7 @@ export function ApprovalQueueCard({
 
   return (
     <li
-      className="hq-item bd-dither-shadow"
+      className="hq-item bd-glass-accent"
       data-testid="queue-approval"
       data-approval-id={approval.id}
       data-kind={approval.kind}

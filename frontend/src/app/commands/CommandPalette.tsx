@@ -98,7 +98,7 @@ function PaletteView({ commands, onClose }: { commands: Command[]; onClose: () =
       onMouseDown={(event) => event.target === event.currentTarget && onClose()}
     >
       <div
-        className="palette bd-dither-shadow"
+        className="palette bd-glass"
         role="dialog"
         aria-modal="true"
         aria-label="Палитра команд"

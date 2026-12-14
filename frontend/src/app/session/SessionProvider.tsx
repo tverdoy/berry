@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 
-import { ApiError, apiRequest, errorMessage, setCsrfToken } from '../../api/client';
+import {
+  ApiError,
+  apiRequest,
+  errorMessage,
+  setCsrfToken,
+  setUnauthorizedHandler,
+} from '../../api/client';
 import type {
   MeResponse,
   SessionResponse,
@@ -53,6 +59,13 @@ export function SessionProvider({ children }: SessionProviderProps) {
       setStatus('error');
     }
   }, [applyMe, reset]);
+
+  useEffect(() => {
+    setUnauthorizedHandler(reset);
+    return () => {
+      setUnauthorizedHandler(null);
+    };
+  }, [reset]);
 
   useEffect(() => {
     void refresh();

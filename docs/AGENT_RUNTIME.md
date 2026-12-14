@@ -50,10 +50,11 @@
 
 ## Провайдеры, модели и адаптеры v2
 
-Провайдер принадлежит workspace (`openai_compatible` или `anthropic`), ключ хранится в
-криптоформате `v2.<kid>` (см. `docs/SECURITY.md`), а пользовательские HTTP-заголовки
-настраиваются per-provider в `model_providers.extra_headers` (глобальный заголовок
-`x-opencode-session` удалён).
+Провайдер принадлежит workspace (`openai_compatible` или `anthropic`), ключ и опциональный
+URL прокси (`http`, `https`, `socks5`) хранятся в криптоформате `v2.<kid>` с раздельными
+AAD (`model_provider` и `model_provider_proxy`, см. `docs/SECURITY.md`), а пользовательские
+HTTP-заголовки настраиваются per-provider в `model_providers.extra_headers` (глобальный
+заголовок `x-opencode-session` удалён).
 
 Возможности и диалект модели (`provider_models`):
 
@@ -66,9 +67,14 @@
 
 Гарантии адаптеров (`openai_compatible.py`, `anthropic.py`, `base.py`, `sse.py`):
 
-- общий пул `httpx.AsyncClient` с `PinnedSSRFTransport` и раздельными таймаутами
-  `connect`/`read`/`write` (`BERRY_AGENT_PROVIDER_CONNECT_TIMEOUT_SECONDS`,
+- ограниченный LRU-пул `httpx.AsyncClient` (`MAX_SHARED_CLIENTS = 32`, ключ по SHA-256
+  отпечатку прокси без открытых учётных данных) поверх `PinnedSSRFTransport` (локальный
+  DNS-pinning целевого `base_url` и проверка хоста прокси против link-local/cloud metadata
+  с разделением TLS SNI прокси и целевого провайдера, `trust_env=False`) и раздельными
+  таймаутами `connect`/`read`/`write` (`BERRY_AGENT_PROVIDER_CONNECT_TIMEOUT_SECONDS`,
   `BERRY_AGENT_PROVIDER_TIMEOUT_SECONDS`, `BERRY_AGENT_PROVIDER_WRITE_TIMEOUT_SECONDS`);
+  отказы и ошибки авторизации прокси транслируются в `provider_unavailable` /
+  `provider_timeout` без утечки учётных данных и штатно запускают fallback-цепочку;
 - нормализация базового URL Anthropic: суффикс `/v1` никогда не дублируется (`/v1/v1`);
 - трансляция `reasoning_content`/`reasoning` и Anthropic `thinking_delta`/`signature_delta`
   в события `ThinkingDelta` → `STREAM_THINKING_DELTA`;

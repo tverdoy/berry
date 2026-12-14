@@ -374,3 +374,259 @@ async def test_connection_check_returns_error_type_without_the_key(
     assert response.status_code == 200
     assert response.json() == {"ok": False, "error": "provider_auth"}
     assert API_KEY not in response.text
+
+
+async def test_provider_proxy_crud_masking_partial_patch_and_clear(
+    client_factory: ClientFactory, db_session: AsyncSession
+) -> None:
+    team = await create_team(client_factory, roles=())
+    proxy_secret = "proxy-api-secret-777"
+    proxy_url = f"socks5://proxyuser:{proxy_secret}@127.0.0.1:1080"
+
+    created_resp = await team.owner.client.post(
+        f"/api/workspaces/{team.workspace_id}/providers",
+        json={
+            "name": "ProxiedOpenAI",
+            "type": "openai_compatible",
+            "base_url": BASE_URL,
+            "api_key": API_KEY,
+            "proxy_url": proxy_url,
+        },
+        headers=csrf_headers(team.owner.csrf),
+    )
+    assert created_resp.status_code == 201, created_resp.text
+    created = created_resp.json()
+    assert created["proxy_url_mask"] == "socks5://proxyuser:********@127.0.0.1:1080"
+    assert proxy_secret not in created_resp.text
+    assert "encrypted_proxy_url" not in created
+
+    created_events = await read_events(db_session, event_type="provider.created")
+    assert created_events[-1].payload["has_proxy"] is True
+    assert proxy_secret not in str(created_events[-1].payload)
+
+    # Частичный PATCH без поля proxy_url сохраняет текущую настройку прокси.
+    rename_resp = await team.owner.client.patch(
+        f"/api/workspaces/{team.workspace_id}/providers/{created['id']}",
+        json={"name": "ProxiedOpenAI-v2"},
+        headers=csrf_headers(team.owner.csrf),
+    )
+    assert rename_resp.status_code == 200, rename_resp.text
+    assert rename_resp.json()["name"] == "ProxiedOpenAI-v2"
+    assert rename_resp.json()["proxy_url_mask"] == "socks5://proxyuser:********@127.0.0.1:1080"
+    assert proxy_secret not in rename_resp.text
+
+    # Явная очистка через null удаляет прокси и фиксирует событие аудита.
+    clear_resp = await team.owner.client.patch(
+        f"/api/workspaces/{team.workspace_id}/providers/{created['id']}",
+        json={"proxy_url": None},
+        headers=csrf_headers(team.owner.csrf),
+    )
+    assert clear_resp.status_code == 200, clear_resp.text
+    assert clear_resp.json()["proxy_url_mask"] is None
+
+    updated_events = await read_events(db_session, event_type="provider.updated")
+    assert updated_events[-1].payload["changed_fields"] == ["proxy_url"]
+    assert updated_events[-1].payload["has_proxy"] is False
+    assert proxy_secret not in str(updated_events[-1].payload)
+
+
+@pytest.mark.parametrize(
+    "bad_proxy_url",
+    [
+        "ftp://127.0.0.1:21",
+        "socks4://127.0.0.1:1080",
+        "http://169.254.169.254:80",
+        "http://100.100.100.200:8080",
+        "socks5://[fd00:ec2::254]:1080",
+        "http://[fe80::1]:8080",
+    ],
+)
+async def test_provider_proxy_rejects_bad_scheme_and_metadata_addresses(
+    client_factory: ClientFactory,
+    bad_proxy_url: str,
+) -> None:
+    team = await create_team(client_factory, roles=())
+
+    response = await team.owner.client.post(
+        f"/api/workspaces/{team.workspace_id}/providers",
+        json={
+            "name": "BadProxy",
+            "type": "openai_compatible",
+            "base_url": BASE_URL,
+            "api_key": API_KEY,
+            "proxy_url": bad_proxy_url,
+        },
+        headers=csrf_headers(team.owner.csrf),
+    )
+
+    assert response.status_code == 400
+
+
+async def _pipe_tcp(reader: Any, writer: Any) -> None:
+    import asyncio
+
+    try:
+        while True:
+            chunk = await reader.read(65536)
+            if not chunk:
+                break
+            writer.write(chunk)
+            await writer.drain()
+    except (ConnectionError, asyncio.CancelledError):
+        pass
+    finally:
+        if not writer.is_closing():
+            writer.close()
+
+
+async def test_connection_check_routes_through_local_http_and_socks5_proxies(
+    client_factory: ClientFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POST /{provider_id}/check реально проходит через локальные HTTP и SOCKS5 прокси."""
+
+    import asyncio
+    import ipaddress
+
+    from app.core.config import get_settings
+
+    # Разрешаем локальный HTTP target в рамках теста, как в dev/e2e-профиле.
+    settings = get_settings()
+    monkeypatch.setattr(settings, "agent_allow_private_provider_urls", True)
+
+    async def local_resolve(host: str) -> list[str]:
+        return ["127.0.0.1"]
+
+    monkeypatch.setattr("app.agent.urls.resolve_host", local_resolve)
+
+    # 1. Локальный mock-провайдер на 127.0.0.1, отвечающий на GET /v1/models.
+    upstream_hits = 0
+
+    async def handle_upstream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        nonlocal upstream_hits
+        try:
+            await reader.readuntil(b"\r\n\r\n")
+            upstream_hits += 1
+            body = b'{"data": [{"id": "gpt-4o"}]}'
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode("ascii")
+                + body
+            )
+            await writer.drain()
+        finally:
+            writer.close()
+
+    upstream_server = await asyncio.start_server(handle_upstream, "127.0.0.1", 0)
+    upstream_port = int(upstream_server.sockets[0].getsockname()[1])
+
+    # 2. Локальный HTTP forward-прокси (для http:// целевого провайдера).
+    http_proxy_hits = 0
+
+    async def handle_http_proxy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        nonlocal http_proxy_hits
+        up_writer: asyncio.StreamWriter | None = None
+        try:
+            req = await reader.readuntil(b"\r\n\r\n")
+            http_proxy_hits += 1
+            first_line, rest = req.split(b"\r\n", 1)
+            method, full_url, proto = first_line.decode("ascii").split(" ", 2)
+            # http://127.0.0.1:<port>/v1/models -> path /v1/models
+            path = "/" + full_url.split("/", 3)[3]
+            up_reader, up_writer = await asyncio.open_connection("127.0.0.1", upstream_port)
+            up_writer.write(f"{method} {path} {proto}\r\n".encode("ascii") + rest)
+            await up_writer.drain()
+            await _pipe_tcp(up_reader, writer)
+        finally:
+            writer.close()
+            if up_writer is not None and not up_writer.is_closing():
+                up_writer.close()
+
+    http_proxy = await asyncio.start_server(handle_http_proxy, "127.0.0.1", 0)
+    http_proxy_port = int(http_proxy.sockets[0].getsockname()[1])
+
+    # 3. Локальный SOCKS5-прокси (без авторизации) на 127.0.0.1.
+    socks_proxy_hits = 0
+
+    async def handle_socks5_proxy(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        nonlocal socks_proxy_hits
+        up_writer: asyncio.StreamWriter | None = None
+        try:
+            ver, nmethods = await reader.readexactly(2)
+            assert ver == 5
+            await reader.readexactly(nmethods)
+            writer.write(b"\x05\x00")
+            await writer.drain()
+            ver, cmd, _rsv, atyp = await reader.readexactly(4)
+            assert ver == 5
+            assert cmd == 1
+            assert atyp == 1
+            host = str(ipaddress.IPv4Address(await reader.readexactly(4)))
+            port = int.from_bytes(await reader.readexactly(2), "big")
+            socks_proxy_hits += 1
+            up_reader, up_writer = await asyncio.open_connection(host, port)
+            writer.write(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x00")
+            await writer.drain()
+            await asyncio.gather(_pipe_tcp(reader, up_writer), _pipe_tcp(up_reader, writer))
+        finally:
+            writer.close()
+            if up_writer is not None and not up_writer.is_closing():
+                up_writer.close()
+
+    socks_proxy = await asyncio.start_server(handle_socks5_proxy, "127.0.0.1", 0)
+    socks_proxy_port = int(socks_proxy.sockets[0].getsockname()[1])
+
+    try:
+        team = await create_team(client_factory, roles=())
+        target_base = f"http://local-llm.internal:{upstream_port}/v1"
+
+        p_http = await team.owner.client.post(
+            f"/api/workspaces/{team.workspace_id}/providers",
+            json={
+                "name": "ViaHttpProxy",
+                "type": "openai_compatible",
+                "base_url": target_base,
+                "api_key": API_KEY,
+                "proxy_url": f"http://127.0.0.1:{http_proxy_port}",
+            },
+            headers=csrf_headers(team.owner.csrf),
+        )
+        assert p_http.status_code == 201, p_http.text
+
+        check_http = await team.owner.client.post(
+            f"/api/workspaces/{team.workspace_id}/providers/{p_http.json()['id']}/check",
+            headers=csrf_headers(team.owner.csrf),
+        )
+        assert check_http.status_code == 200
+        assert check_http.json() == {"ok": True, "error": None}
+        assert http_proxy_hits == 1
+
+        p_socks = await team.owner.client.post(
+            f"/api/workspaces/{team.workspace_id}/providers",
+            json={
+                "name": "ViaSocks5Proxy",
+                "type": "openai_compatible",
+                "base_url": target_base,
+                "api_key": API_KEY,
+                "proxy_url": f"socks5://127.0.0.1:{socks_proxy_port}",
+            },
+            headers=csrf_headers(team.owner.csrf),
+        )
+        assert p_socks.status_code == 201, p_socks.text
+
+        check_socks = await team.owner.client.post(
+            f"/api/workspaces/{team.workspace_id}/providers/{p_socks.json()['id']}/check",
+            headers=csrf_headers(team.owner.csrf),
+        )
+        assert check_socks.status_code == 200
+        assert check_socks.json() == {"ok": True, "error": None}
+        assert socks_proxy_hits == 1
+        assert upstream_hits == 2
+    finally:
+        http_proxy.close()
+        socks_proxy.close()
+        upstream_server.close()
+        await http_proxy.wait_closed()
+        await socks_proxy.wait_closed()
+        await upstream_server.wait_closed()

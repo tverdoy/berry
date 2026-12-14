@@ -2,7 +2,7 @@
 name: office-frontend
 description: >-
   Правила реализации клиентского интерфейса berry (React 19, TypeScript, Vite): app-shell,
-  split-screen кокпит, изолированные поверхности, единый SSE и дизайн-система Dither / Tactical Editorial.
+  split-screen кокпит, изолированные поверхности, единый SSE и дизайн-система Liquid Glass + Dither DNA.
   Используй при создании и правке экранов, поверхностей, стриминг-клиента, форм решений и токенов.
 ---
 
@@ -13,7 +13,7 @@ description: >-
 - Какие серверные маршруты API и события SSE питают экран и есть ли действия человека.
 
 ## Procedure
-1. Прочитай `frontend/AGENTS.md`, `docs/adr/0004-split-screen-surfaces-and-workspace-sse.md` и релевантную спеку (`office-shell`, `agent-chat` или дельты `premium-dither-frontend`).
+1. Прочитай `frontend/AGENTS.md`, `docs/adr/0004-split-screen-surfaces-and-workspace-sse.md` и релевантную спеку (`office-shell`, `agent-chat`, `design-language`, `app-shell`, `surface-presentation`).
 2. Размещай каждую поверхность правой панели строго в `frontend/src/surfaces/<name>/` с регистрацией в `frontend/src/surfaces/registry.ts` и поддержкой deep-link из тулза `open_surface`.
    Причина: поверхности независимы; кросс-импорты `surfaces/<A>` → `surfaces/<B>` запрещены линтером `ARCH-FE-001` (общий код выноси в `frontend/src/design/` или `frontend/src/features/`).
 3. Подписывайся на живые обновления через единый поток событий с курсором, композитной дедупликацией и обязательным `AbortController` при размонтировании (защита от гонок React `StrictMode`), без таймерного polling.

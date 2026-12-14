@@ -421,12 +421,16 @@ async def _assign_fake_model(harness: object, base_url: str, api_key: str) -> No
 
 
 async def _prepare_office_turn(harness: object, *, role: str, content: str) -> uuid.UUID:
-    """Создаёт задачу, шаг роли и ход с меткой сценария фиктивного провайдера."""
+    """Создаёт задачу, ролевую сессию и ход с меткой сценария фиктивного провайдера."""
 
     from app.agent.messages import add_message
-    from app.agent.models import MESSAGE_ROLE_USER
-    from app.office.runner import start_step
-    from app.office.steps import start_human_step
+    from app.agent.models import (
+        MESSAGE_ROLE_USER,
+        SESSION_KIND_ROLE,
+        TURN_QUEUED,
+        AgentSession,
+        AgentTurn,
+    )
     from app.office.tasks import create_task
 
     workspace_id = harness.workspace_id  # type: ignore[attr-defined]
@@ -439,21 +443,27 @@ async def _prepare_office_turn(harness: object, *, role: str, content: str) -> u
             title="Задача нагрузки офиса",
             description="Задача профиля нагрузки офиса.",
         )
-        step = await start_human_step(
-            session,
+        agent_session = AgentSession(
             workspace_id=workspace_id,
-            task=task,
+            project_id=project_id,
+            task_id=task.id,
+            title=f"Роль {role}",
+            kind=SESSION_KIND_ROLE,
             role_key=role,
         )
-        run = await start_step(session, workspace_id=workspace_id, step=step)
+        session.add(agent_session)
+        await session.flush()
+        turn = AgentTurn(session_id=agent_session.id, status=TURN_QUEUED)
+        session.add(turn)
+        await session.flush()
         await add_message(
             session,
-            agent_session=run.agent_session,
+            agent_session=agent_session,
             role=MESSAGE_ROLE_USER,
             content=content,
-            turn_id=run.turn.id,
+            turn_id=turn.id,
         )
-        return run.turn.id
+        return turn.id
 
 
 async def _office_slot(

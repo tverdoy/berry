@@ -41,6 +41,7 @@ export const TOKENS_REL: string;
 export const FONTS_REL: string;
 export const PATTERNS_REL: string;
 export const DITHER_REL: string;
+export const GLASS_REL: string;
 
 export function findColorViolations(file: string, text: string): Violation[];
 export function findSizeViolations(file: string, text: string): Violation[];

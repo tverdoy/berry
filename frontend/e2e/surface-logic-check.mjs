@@ -79,14 +79,21 @@ const FORBIDDEN_MARKERS = [
  * @param {string} type
  * @returns {string}
  */
-function eventFrame(seq, type) {
+function eventFrame(seq, type, txid = '100') {
+    const cursor = txid + ':' + seq;
     const data = JSON.stringify({
         seq,
+        txid,
+        cursor,
         type,
         occurred_at: null,
         payload: { task_id: 'task-' + seq },
     });
-    return 'id: ' + seq + '\nevent: ' + type + '\ndata: ' + data + '\n\n';
+    return 'id: ' + cursor + '\nevent: ' + type + '\ndata: ' + data + '\n\n';
+}
+
+function gapFrame(cursor) {
+    return 'id: ' + cursor + '\nevent: gap\ndata: ' + JSON.stringify({ cursor }) + '\n\n';
 }
 
 /**
@@ -117,9 +124,9 @@ function createFakeFetch(plan, holder) {
         const headers = (init && init.headers) || {};
         requests.push({
             url: String(url),
-            afterSeq: parsed.searchParams.get('after_seq'),
+            afterCursor: parsed.searchParams.get('after_cursor'),
             lastEventId: headers['Last-Event-ID'] ?? null,
-            cursorAtRequest: holder.client ? holder.client.lastSeq() : null,
+            cursorAtRequest: holder.client ? holder.client.lastCursor() : null,
             eventsBefore: holder.events ? holder.events.length : 0,
         });
         const step = plan.shift();
@@ -163,8 +170,12 @@ async function driveStream(plan, expectedCount) {
                     }
                 },
                 onStatus: (status) => statuses.push(status),
-                onGap: (gap) => gaps.push({ fromSeq: gap.fromSeq, toSeq: gap.toSeq }),
-                onError: (message) => errors.push(message),
+                onGap: (gap) => gaps.push({ fromCursor: gap.fromCursor, toCursor: gap.toCursor }),
+                onError: (message) => {
+                    if (message !== null) {
+                        errors.push(message);
+                    }
+                },
                 baseDelayMs: 1,
                 maxDelayMs: 1,
             });
@@ -173,7 +184,7 @@ async function driveStream(plan, expectedCount) {
                 client.stop();
                 reject(new Error('поток не отдал события вовремя'));
             }, STREAM_TIMEOUT_MS);
-            client.start(0);
+            client.start('latest');
         });
     } finally {
         if (timer) {
@@ -222,27 +233,25 @@ export function checkStreamResume(observation) {
     const first = observation.requests[0];
     const second = observation.requests[1];
 
-    if (first.afterSeq !== '0') {
-        problems.push('первое чтение началось не с начала журнала: after_seq=' + first.afterSeq);
-    }
-    if (first.lastEventId !== '0') {
-        problems.push('заголовок Last-Event-ID в первом чтении не 0: ' + first.lastEventId);
+    if (first.afterCursor !== 'latest') {
+        problems.push('первое чтение началось не с latest: after_cursor=' + first.afterCursor);
     }
 
     const cursor = second.cursorAtRequest;
     const lastBefore = seqs[second.eventsBefore - 1];
+    const expectedCursor = '100:' + lastBefore;
     if (cursor === null) {
         problems.push('курсор переподключения неизвестен');
-    } else if (cursor !== lastBefore) {
+    } else if (cursor !== expectedCursor) {
         problems.push(
             'переподключение началось не с последнего курсора: курсор ' +
                 cursor +
-                ', доставлено ' +
-                lastBefore,
+                ', ожидалось ' +
+                expectedCursor,
         );
     }
-    if (second.afterSeq !== String(cursor)) {
-        problems.push('параметр after_seq не совпал с курсором: ' + second.afterSeq);
+    if (second.afterCursor !== String(cursor)) {
+        problems.push('параметр after_cursor не совпал с курсором: ' + second.afterCursor);
     }
     if (second.lastEventId !== String(cursor)) {
         problems.push('заголовок Last-Event-ID не совпал с курсором: ' + second.lastEventId);
@@ -255,7 +264,7 @@ export function checkStreamResume(observation) {
 }
 
 /**
- * Инвариант разрыва: пропущенные события должны быть сообщены подписчику.
+ * Инвариант разрыва: явное событие `gap` от сервера должно сообщаться подписчику.
  *
  * @param {object} observation
  * @returns {string[]} замечания
@@ -266,22 +275,9 @@ export function checkStreamGap(observation) {
         problems.push('разрыв последовательности не сообщён подписчику');
         return problems;
     }
-    const second = observation.requests[1];
-    const seqs = observation.events.map((event) => event.seq);
-    const expectedFrom = seqs[second.eventsBefore - 1];
-    const expectedTo = seqs[second.eventsBefore];
     const gap = observation.gaps[0];
-    if (gap.fromSeq !== expectedFrom || gap.toSeq !== expectedTo) {
-        problems.push(
-            'разрыв определён неверно: ' +
-                gap.fromSeq +
-                ' -> ' +
-                gap.toSeq +
-                ', ожидалось ' +
-                expectedFrom +
-                ' -> ' +
-                expectedTo,
-        );
+    if (!gap.fromCursor || !gap.toCursor || gap.fromCursor === gap.toCursor) {
+        problems.push('разрыв определён неверно: ' + gap.fromCursor + ' -> ' + gap.toCursor);
     }
     return problems;
 }
@@ -486,7 +482,7 @@ export async function runStreamChecks() {
                     eventFrame(2, 'task.status_changed') +
                     eventFrame(3, 'question.asked'),
             },
-            { frames: eventFrame(7, 'approval.approved') },
+            { frames: gapFrame('100:6') + eventFrame(7, 'approval.approved') },
         ],
         4,
     );
@@ -1556,8 +1552,18 @@ export function runSelfTests() {
 
     const brokenResume = {
         requests: [
-            { afterSeq: '0', lastEventId: '0', cursorAtRequest: 0, eventsBefore: 0 },
-            { afterSeq: '0', lastEventId: '0', cursorAtRequest: 0, eventsBefore: 3 },
+            {
+                afterCursor: 'latest',
+                lastEventId: null,
+                cursorAtRequest: 'latest',
+                eventsBefore: 0,
+            },
+            {
+                afterCursor: 'latest',
+                lastEventId: null,
+                cursorAtRequest: 'latest',
+                eventsBefore: 3,
+            },
         ],
         events: [
             { seq: 1, type: 'task.created' },

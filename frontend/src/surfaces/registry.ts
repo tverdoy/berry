@@ -1,15 +1,36 @@
-import type { ComponentType } from 'react';
+import { lazy, type ComponentType } from 'react';
 
 import type { SurfaceKey, SurfaceScope } from '../api/types';
-import { ArtifactSurface } from './artifacts/ArtifactSurface';
-import { BoardSurface } from './board/BoardSurface';
-import { CooSurface } from './coo/CooSurface';
-import { QueuesSurface } from './human-queues/QueuesSurface';
-import { ImprovementSurface } from './improvements/ImprovementSurface';
-import { ImprovementsSurface } from './improvements/ImprovementsSurface';
-import { ProjectSettingsSurface } from './project-settings/ProjectSettingsSurface';
-import { TaskSurface } from './task/TaskSurface';
-import { WorkflowGraphSurface } from './workflow-graph/WorkflowGraphSurface';
+
+const ArtifactSurface = lazy(() =>
+  import('./artifacts/ArtifactSurface').then((m) => ({ default: m.ArtifactSurface })),
+);
+const BoardSurface = lazy(() =>
+  import('./board/BoardSurface').then((m) => ({ default: m.BoardSurface })),
+);
+const CooSurface = lazy(() => import('./coo/CooSurface').then((m) => ({ default: m.CooSurface })));
+const QueuesSurface = lazy(() =>
+  import('./human-queues/QueuesSurface').then((m) => ({ default: m.QueuesSurface })),
+);
+const ImprovementSurface = lazy(() =>
+  import('./improvements/ImprovementSurface').then((m) => ({ default: m.ImprovementSurface })),
+);
+const ImprovementsSurface = lazy(() =>
+  import('./improvements/ImprovementsSurface').then((m) => ({ default: m.ImprovementsSurface })),
+);
+const ProjectSettingsSurface = lazy(() =>
+  import('./project-settings/ProjectSettingsSurface').then((m) => ({
+    default: m.ProjectSettingsSurface,
+  })),
+);
+const TaskSurface = lazy(() =>
+  import('./task/TaskSurface').then((m) => ({ default: m.TaskSurface })),
+);
+const WorkflowGraphSurface = lazy(() =>
+  import('./workflow-graph/WorkflowGraphSurface').then((m) => ({
+    default: m.WorkflowGraphSurface,
+  })),
+);
 
 /**
  * Клиентский реестр поверхностей (D11).

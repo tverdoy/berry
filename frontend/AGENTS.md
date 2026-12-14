@@ -4,7 +4,7 @@
 
 ## Архитектура пакетов `frontend/src/` (контролируется `scripts/ai/check_arch.py`)
 
-- `frontend/src/design/` — трёхслойные дизайн-токены (`tokens.css`, `patterns.css`), шрифты и переиспользуемые примитивы дизайн-системы (Dither / Tactical Editorial, светлая и тёмная темы).
+- `frontend/src/design/` — трёхслойные дизайн-токены (`tokens.css`, `glass.css`, `dither.css`, `patterns.css`), шрифты и переиспользуемые примитивы дизайн-системы («Liquid Glass + Dither DNA»: нейтральный монохром, изумрудный primary, концентрические скругления, светлая и тёмная темы).
 - `frontend/src/app/` — глобальный каркас приложения (`app-shell`), боковая навигация, палитра команд `⌘K`, тосты, хоткеи `?`, `ErrorBoundary` панелей и провайдеры потока/темы.
 - `frontend/src/assistant/` — левая панель ассистента проекта: стриминг сессии, компактная шапка, блоки тулзов/саб-агентов, карточки решений человека и ссылки открытия поверхностей.
 - `frontend/src/surfaces/` — изолированные поверхности правой панели (`board`, `task`, `workflow`, `artifact`, `human-queues`, `coo`, `improvements`, `project-settings`, `model-providers` и др.), маршрутизируемые по реестру `frontend/src/surfaces/registry.ts`.

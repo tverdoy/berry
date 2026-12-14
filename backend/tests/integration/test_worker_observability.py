@@ -24,9 +24,9 @@ def test_wait_metric_contains_only_kind_label() -> None:
     for family in families:
         for sample in family.samples:
             assert set(sample.labels) <= {"kind", "le"}
-            kind = sample.labels.get("kind")
-            if kind is not None:
-                assert kind in WAIT_KINDS
+            sample_kind = sample.labels.get("kind")
+            if sample_kind is not None:
+                assert sample_kind in WAIT_KINDS
 
 
 async def test_migration_check_reports_pending_migrations(

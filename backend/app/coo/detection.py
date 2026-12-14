@@ -1,15 +1,18 @@
-"""Детекция застреваний и аномалий офиса: правила по состоянию и по базовому окну (D5, D6).
+"""Двухуровневая детекция аномалий и застреваний Engineering Ops (v2, D12).
 
-Застревание — это отсутствие событий и истёкшие сроки. Правило смотрит на состояние задач,
-прогонов, попыток, вопросов и подтверждений и на последнее событие журнала, относящееся к
-объекту: прогресс измеряется журналом, а не содержимым задачи (D5).
+Уровень 1 (с 1-го дня, абсолютные пороги):
+- кластеры ошибок (`failure_cluster` по `error_code` в `dimension`);
+- высокий rework (`rework_spike`);
+- всплеск стоимости задачи выше абсолютного порога и долларового пола (`cost_overrun`);
+- просрочки ожидания человека (`human_wait_overrun`).
 
-Аномалия — отклонение от базового окна проекта. Базовое окно — закрытые сутки перед текущим
-окном, пороги приходят из настроек, а находка не создаётся, если выборка меньше
-`BERRY_COO_MIN_SAMPLES` (D6).
-
-Тексты задач, вопросов, ответов, значения payload handoff и содержимое планов здесь не
-читаются: наружу отдаются только идентификаторы, статусы, коды и числа.
+Уровень 2 (скользящее окно 7д против базового 28д):
+- требует `>= min_samples` в ОБОИХ окнах (и в текущем, и в базовом);
+- применяет реальные множители (`cycle_time_factor=1.5x`, `human_wait_factor=2.0x`,
+  `cost_factor=3.0x`) и долларовый пол (`min_cost_floor_usd`), исключая ложные срабатывания
+  на стационарном шуме;
+- включает измерение (`dimension`: `error_code`/`role_key`/`node_type`) для частичного
+  уникального индекса `uq_coo_findings_open WHERE status = 'open'`.
 """
 
 from __future__ import annotations
@@ -20,17 +23,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.models import SESSION_KIND_ROLE, AgentSession, AgentUsage
 from app.coo.contracts import (
     FINDING_KIND_COST_OVERRUN,
     FINDING_KIND_CYCLE_TIME_OUTLIER,
     FINDING_KIND_FAILURE_CLUSTER,
     FINDING_KIND_HUMAN_WAIT_OVERRUN,
     FINDING_KIND_REWORK_SPIKE,
-    FINDING_KIND_STUCK,
     METRIC_CYCLE_TIME,
     METRIC_FAILURE_REASON,
     METRIC_HUMAN_WAIT,
@@ -38,65 +38,31 @@ from app.coo.contracts import (
     METRIC_TASK_COST,
     SEVERITY_CRITICAL,
     SEVERITY_WARNING,
-    SUBJECT_APPROVAL,
-    SUBJECT_ATTEMPT,
     SUBJECT_NODE_TYPE,
     SUBJECT_PROJECT,
-    SUBJECT_QUESTION,
-    SUBJECT_RUN,
     SUBJECT_TASK,
 )
-from app.coo.events import (
-    COO_ANALYSIS_FINISHED,
-    COO_ANALYSIS_STARTED,
-    COO_FINDING_DETECTED,
-    IMP_CONVERTED,
-    IMP_CREATED,
-    IMP_DECIDED,
+from app.coo.health import check_board_health
+from app.coo.metrics import (
+    P50,
+    MetricSeries,
+    exact_percentile,
+    merge_histograms,
+    percentile,
+    read_series,
+    read_task_costs_in_window,
 )
-from app.coo.metrics import P50, MetricSeries, merge_histograms, percentile, read_series
 from app.core.config import Settings, get_settings
-from app.events.models import Event
-from app.office.contracts import (
-    APPROVAL_PENDING,
-    QUESTION_PENDING,
-    TASK_AWAITING_ACCEPTANCE,
-    TASK_BLOCKED_ON_HUMAN,
-    TASK_IN_PROGRESS,
-)
-from app.office.models import Approval, Question, Task
-from app.workflow.contracts import ATTEMPT_RUNNING, RUN_RUNNING, RUN_WAITING_HUMAN
-from app.workflow.models import NodeAttempt, WorkflowRun
 
-# Статусы задачи, для которых ожидается движение (D5).
-STUCK_TASK_STATUSES = (TASK_IN_PROGRESS, TASK_BLOCKED_ON_HUMAN, TASK_AWAITING_ACCEPTANCE)
-# Активные статусы прогона: работа идёт или ждёт человека (D5).
-STUCK_RUN_STATUSES = (RUN_RUNNING, RUN_WAITING_HUMAN)
-
-# События слоя COO не считаются прогрессом задачи или прогона: иначе находка о застревании
-# продлевала бы сама себя.
-COO_PROGRESS_EXCLUDED_TYPES = (
-    COO_ANALYSIS_STARTED,
-    COO_ANALYSIS_FINISHED,
-    COO_FINDING_DETECTED,
-    IMP_CREATED,
-    IMP_DECIDED,
-    IMP_CONVERTED,
-)
-
-# Серьёзность находки по правилу (D5, D6).
 SEVERITY_STUCK = SEVERITY_WARNING
 SEVERITY_BLOCKED = SEVERITY_CRITICAL
 SEVERITY_ANOMALY = SEVERITY_WARNING
 SEVERITY_CLUSTER = SEVERITY_CRITICAL
 
-# Тип события журнала, по которому считается прогресс задачи.
-EVENT_WORKFLOW_RUN_FINISHED = "workflow.run_finished"
-
 
 @dataclass(frozen=True, slots=True)
 class DetectedFinding:
-    """Кандидат находки: вид, серьёзность, объект, метрика и числа (D6)."""
+    """Кандидат находки: вид, серьёзность, объект, метрика, измерение и числа (D12)."""
 
     kind: str
     severity: str
@@ -105,6 +71,7 @@ class DetectedFinding:
     task_id: uuid.UUID | None = None
     run_id: uuid.UUID | None = None
     metric_key: str | None = None
+    dimension: str | None = None
     observed_value: float | None = None
     baseline_value: float | None = None
     threshold: float | None = None
@@ -113,7 +80,7 @@ class DetectedFinding:
 
 @dataclass(frozen=True, slots=True)
 class DetectionThresholds:
-    """Пороги правил детекции из настроек сервиса (D5, D6)."""
+    """Двухуровневые пороги правил детекции из настроек сервиса (D12)."""
 
     stuck_task_seconds: int
     stuck_run_seconds: int
@@ -123,27 +90,41 @@ class DetectionThresholds:
     cost_factor: float
     failure_share: float
     baseline_days: int
+    cycle_time_factor: float = 1.5
+    min_cost_floor_usd: float = 0.5
+    window_days: int = 7
+    abs_min_samples: int = 4
+    abs_failure_min_count: int = 3
+    abs_rework_share: float = 0.5
+    abs_task_cost_usd: float = 5.0
+    abs_human_wait_seconds: int = 14400
 
     @classmethod
     def from_settings(cls, settings: Settings | None = None) -> DetectionThresholds:
-        """Пороги из настроек; по умолчанию — текущая конфигурация сервиса."""
-
         resolved = settings or get_settings()
         return cls(
             stuck_task_seconds=resolved.coo_stuck_task_seconds,
             stuck_run_seconds=resolved.coo_stuck_run_seconds,
             min_samples=resolved.coo_min_samples,
+            cycle_time_factor=resolved.coo_cycle_time_factor,
             human_wait_factor=resolved.coo_human_wait_factor,
             rework_delta=resolved.coo_rework_delta,
             cost_factor=resolved.coo_cost_factor,
+            min_cost_floor_usd=resolved.coo_min_cost_floor_usd,
             failure_share=resolved.coo_failure_share,
+            window_days=resolved.coo_window_days,
             baseline_days=resolved.coo_baseline_days,
+            abs_min_samples=resolved.coo_abs_min_samples,
+            abs_failure_min_count=resolved.coo_abs_failure_min_count,
+            abs_rework_share=resolved.coo_abs_rework_share,
+            abs_task_cost_usd=resolved.coo_abs_task_cost_usd,
+            abs_human_wait_seconds=resolved.coo_abs_human_wait_seconds,
         )
 
 
 @dataclass(frozen=True, slots=True)
 class AnomalyBaseline:
-    """Базовые значения окна проекта: медианы, доли и перцентили по разрезам (D6)."""
+    """Базовые значения 28-дневного окна проекта по разрезам (D12)."""
 
     cycle_time_p90: Mapping[str, float]
     cycle_time_samples: Mapping[str, int]
@@ -160,17 +141,11 @@ class AnomalyBaseline:
 def median(values: Sequence[float]) -> float | None:
     """Медиана выборки; пустая выборка не даёт значения."""
 
-    if not values:
-        return None
-    ordered = sorted(values)
-    middle = len(ordered) // 2
-    if len(ordered) % 2 == 1:
-        return ordered[middle]
-    return (ordered[middle - 1] + ordered[middle]) / 2
+    return exact_percentile(values, P50)
 
 
 def share(*, sum_value: float, count: int) -> float | None:
-    """Доля по корзине метрики: сумма делённая на число наблюдений."""
+    """Доля по выборке: сумма делённая на число наблюдений."""
 
     if count <= 0:
         return None
@@ -178,7 +153,7 @@ def share(*, sum_value: float, count: int) -> float | None:
 
 
 def threshold_from_factor(*, baseline_value: float, factor: float) -> float:
-    """Порог по множителю к базовому значению (ожидание человека, стоимость)."""
+    """Порог по множителю к базовому значению."""
 
     return baseline_value * factor
 
@@ -190,12 +165,16 @@ def threshold_from_delta(*, baseline_value: float, delta: float) -> float:
 
 
 def merged_median(series: Sequence[MetricSeries]) -> float | None:
-    """Медиана объединённых гистограмм рядов: несколько разрезов одной метрики."""
+    """Медиана по рядам одной метрики: гистограмма или взвешенная медиана p50."""
 
     histograms = [item.histogram for item in series if item.histogram is not None]
-    if not histograms:
-        return None
-    return percentile(merge_histograms(histograms), P50)
+    if histograms:
+        return percentile(merge_histograms(histograms), P50)
+    weighted_values: list[float] = []
+    for item in series:
+        if item.p50 is not None and item.count > 0:
+            weighted_values.extend([item.p50] * min(item.count, 1000))
+    return exact_percentile(weighted_values, P50)
 
 
 def compute_baseline(
@@ -206,12 +185,7 @@ def compute_baseline(
     failure_series: Sequence[MetricSeries],
     task_day_costs: Sequence[float],
 ) -> AnomalyBaseline:
-    """Базовые значения окна проекта по рядам метрик (D6).
-
-    Ряды цикла по типам нод дают p90 и число попыток, доля rework — сумма делённая на число
-    попыток, ожидание человека — медиана объединённых гистограмм, стоимость — медиана
-    стоимостей «задача за сутки», отказы — число случаев по кодам.
-    """
+    """Базовые значения 28-дневного окна проекта по рядам метрик."""
 
     cycle_p90: dict[str, float] = {}
     cycle_samples: dict[str, int] = {}
@@ -247,16 +221,24 @@ def evaluate_cycle_time(
     window_series: Sequence[MetricSeries],
     baseline: AnomalyBaseline,
     min_samples: int,
+    cycle_time_factor: float = 1.5,
 ) -> list[DetectedFinding]:
-    """Цикл типа ноды выше p90 базового окна (D6)."""
+    """Цикл узла выше `baseline_p90 * cycle_time_factor` при `min_samples` в обоих окнах (D12)."""
 
     findings: list[DetectedFinding] = []
     for item in window_series:
         baseline_p90 = baseline.cycle_time_p90.get(item.dimension)
         baseline_samples = baseline.cycle_time_samples.get(item.dimension, 0)
-        if baseline_p90 is None or baseline_samples < min_samples or item.p90 is None:
+        if (
+            baseline_p90 is None
+            or baseline_p90 <= 0
+            or baseline_samples < min_samples
+            or item.count < min_samples
+            or item.p90 is None
+        ):
             continue
-        if item.p90 <= baseline_p90:
+        threshold = threshold_from_factor(baseline_value=baseline_p90, factor=cycle_time_factor)
+        if item.p90 <= threshold:
             continue
         findings.append(
             DetectedFinding(
@@ -265,9 +247,10 @@ def evaluate_cycle_time(
                 subject_type=SUBJECT_NODE_TYPE,
                 subject_id=item.dimension,
                 metric_key=METRIC_CYCLE_TIME,
+                dimension=item.dimension,
                 observed_value=item.p90,
                 baseline_value=baseline_p90,
-                threshold=baseline_p90,
+                threshold=threshold,
                 evidence={
                     "dimension": item.dimension,
                     "samples": item.count,
@@ -285,37 +268,74 @@ def evaluate_rework(
     min_samples: int,
     rework_delta: float,
     project_id: uuid.UUID,
+    abs_min_samples: int | None = None,
+    abs_rework_share: float | None = None,
 ) -> list[DetectedFinding]:
-    """Доля rework выше базовой доли плюс настроенная дельта (D6)."""
+    """Двухуровневая проверка rework: 7д vs 28д (min_samples в обоих) + порог 1-го дня."""
 
     current = next((item for item in window_series if item.dimension == ""), None)
     if current is None or current.count <= 0:
         return []
-    if baseline.rework_share is None or baseline.rework_samples < min_samples:
-        return []
     observed = share(sum_value=current.sum_value, count=current.count)
     if observed is None:
         return []
-    threshold = threshold_from_delta(baseline_value=baseline.rework_share, delta=rework_delta)
-    if observed <= threshold:
+
+    # Уровень 2: сравнение с базовым окном (требуется min_samples в ОБОИХ окнах).
+    if (
+        baseline.rework_share is not None
+        and baseline.rework_samples >= min_samples
+        and current.count >= min_samples
+    ):
+        threshold = threshold_from_delta(baseline_value=baseline.rework_share, delta=rework_delta)
+        if observed > threshold:
+            return [
+                DetectedFinding(
+                    kind=FINDING_KIND_REWORK_SPIKE,
+                    severity=SEVERITY_ANOMALY,
+                    subject_type=SUBJECT_PROJECT,
+                    subject_id=str(project_id),
+                    metric_key=METRIC_REWORK_RATE,
+                    dimension="project",
+                    observed_value=observed,
+                    baseline_value=baseline.rework_share,
+                    threshold=threshold,
+                    evidence={
+                        "samples": current.count,
+                        "baseline_samples": baseline.rework_samples,
+                        "share": observed,
+                        "rule": "baseline_delta",
+                    },
+                )
+            ]
         return []
-    return [
-        DetectedFinding(
-            kind=FINDING_KIND_REWORK_SPIKE,
-            severity=SEVERITY_ANOMALY,
-            subject_type=SUBJECT_PROJECT,
-            subject_id=str(project_id),
-            metric_key=METRIC_REWORK_RATE,
-            observed_value=observed,
-            baseline_value=baseline.rework_share,
-            threshold=threshold,
-            evidence={
-                "samples": current.count,
-                "baseline_samples": baseline.rework_samples,
-                "share": observed,
-            },
-        )
-    ]
+
+    # Уровень 1 (с 1-го дня): абсолютный порог высокого rework при отсутствии базы.
+    if (
+        abs_min_samples is not None
+        and abs_rework_share is not None
+        and current.count >= abs_min_samples
+        and observed >= abs_rework_share
+    ):
+        return [
+            DetectedFinding(
+                kind=FINDING_KIND_REWORK_SPIKE,
+                severity=SEVERITY_ANOMALY,
+                subject_type=SUBJECT_PROJECT,
+                subject_id=str(project_id),
+                metric_key=METRIC_REWORK_RATE,
+                dimension="project",
+                observed_value=observed,
+                baseline_value=baseline.rework_share,
+                threshold=abs_rework_share,
+                evidence={
+                    "samples": current.count,
+                    "baseline_samples": baseline.rework_samples,
+                    "share": observed,
+                    "rule": "absolute_day1",
+                },
+            )
+        ]
+    return []
 
 
 def evaluate_human_wait(
@@ -325,36 +345,73 @@ def evaluate_human_wait(
     min_samples: int,
     human_wait_factor: float,
     project_id: uuid.UUID,
+    abs_min_samples: int | None = None,
+    abs_human_wait_seconds: int | None = None,
 ) -> list[DetectedFinding]:
-    """Медианное ожидание человека выше базовой медианы в заданное число раз (D6)."""
+    """Двухуровневая проверка ожидания человека: 7д vs 28д + абсолютный SLA с 1-го дня."""
 
-    if baseline.human_wait_median is None or baseline.human_wait_samples < min_samples:
-        return []
+    window_samples = sum(item.count for item in window_series)
     observed = merged_median(window_series)
-    if observed is None:
+    if observed is None or window_samples <= 0:
         return []
-    threshold = threshold_from_factor(
-        baseline_value=baseline.human_wait_median, factor=human_wait_factor
-    )
-    if observed <= threshold:
-        return []
-    return [
-        DetectedFinding(
-            kind=FINDING_KIND_HUMAN_WAIT_OVERRUN,
-            severity=SEVERITY_ANOMALY,
-            subject_type=SUBJECT_PROJECT,
-            subject_id=str(project_id),
-            metric_key=METRIC_HUMAN_WAIT,
-            observed_value=observed,
-            baseline_value=baseline.human_wait_median,
-            threshold=threshold,
-            evidence={
-                "samples": sum(item.count for item in window_series),
-                "baseline_samples": baseline.human_wait_samples,
-                "median": observed,
-            },
+
+    if (
+        baseline.human_wait_median is not None
+        and baseline.human_wait_median > 0
+        and baseline.human_wait_samples >= min_samples
+        and window_samples >= min_samples
+    ):
+        threshold = threshold_from_factor(
+            baseline_value=baseline.human_wait_median, factor=human_wait_factor
         )
-    ]
+        if observed > threshold:
+            return [
+                DetectedFinding(
+                    kind=FINDING_KIND_HUMAN_WAIT_OVERRUN,
+                    severity=SEVERITY_ANOMALY,
+                    subject_type=SUBJECT_PROJECT,
+                    subject_id=str(project_id),
+                    metric_key=METRIC_HUMAN_WAIT,
+                    dimension="human_wait",
+                    observed_value=observed,
+                    baseline_value=baseline.human_wait_median,
+                    threshold=threshold,
+                    evidence={
+                        "samples": window_samples,
+                        "baseline_samples": baseline.human_wait_samples,
+                        "median": observed,
+                        "rule": "baseline_factor",
+                    },
+                )
+            ]
+        return []
+
+    if (
+        abs_min_samples is not None
+        and abs_human_wait_seconds is not None
+        and window_samples >= abs_min_samples
+        and observed > float(abs_human_wait_seconds)
+    ):
+        return [
+            DetectedFinding(
+                kind=FINDING_KIND_HUMAN_WAIT_OVERRUN,
+                severity=SEVERITY_ANOMALY,
+                subject_type=SUBJECT_PROJECT,
+                subject_id=str(project_id),
+                metric_key=METRIC_HUMAN_WAIT,
+                dimension="human_wait",
+                observed_value=observed,
+                baseline_value=baseline.human_wait_median,
+                threshold=float(abs_human_wait_seconds),
+                evidence={
+                    "samples": window_samples,
+                    "baseline_samples": baseline.human_wait_samples,
+                    "median": observed,
+                    "rule": "absolute_day1",
+                },
+            )
+        ]
+    return []
 
 
 def evaluate_cost(
@@ -363,19 +420,31 @@ def evaluate_cost(
     baseline: AnomalyBaseline,
     min_samples: int,
     cost_factor: float,
+    min_cost_floor_usd: float = 0.5,
+    abs_task_cost_usd: float | None = None,
 ) -> list[DetectedFinding]:
-    """Стоимость задачи выше базовой медианы в заданное число раз (D6).
+    """Двухуровневая проверка стоимости задачи с минимальным долларовым полом (D12)."""
 
-    Наблюдаемое значение — стоимость задачи за сутки окна, базовое — медиана стоимости
-    «задача за сутки» базового окна: так сравниваются окна разной длины.
-    """
-
-    if baseline.task_cost_median is None or baseline.task_cost_samples < min_samples:
+    use_baseline = (
+        baseline.task_cost_median is not None
+        and baseline.task_cost_median > 0
+        and baseline.task_cost_samples >= min_samples
+    )
+    if use_baseline and baseline.task_cost_median is not None:
+        threshold = max(
+            threshold_from_factor(baseline_value=baseline.task_cost_median, factor=cost_factor),
+            min_cost_floor_usd,
+        )
+        rule = "baseline_factor"
+    elif abs_task_cost_usd is not None:
+        threshold = max(abs_task_cost_usd, min_cost_floor_usd)
+        rule = "absolute_day1"
+    else:
         return []
-    threshold = threshold_from_factor(baseline_value=baseline.task_cost_median, factor=cost_factor)
+
     findings: list[DetectedFinding] = []
     for task_id, cost in sorted(window_task_costs.items()):
-        if cost <= threshold:
+        if cost < min_cost_floor_usd or cost <= threshold:
             continue
         findings.append(
             DetectedFinding(
@@ -385,13 +454,15 @@ def evaluate_cost(
                 subject_id=task_id,
                 task_id=uuid.UUID(task_id),
                 metric_key=METRIC_TASK_COST,
+                dimension=task_id,
                 observed_value=cost,
-                baseline_value=baseline.task_cost_median,
+                baseline_value=baseline.task_cost_median if use_baseline else None,
                 threshold=threshold,
                 evidence={
                     "task_id": task_id,
-                    "samples": baseline.task_cost_samples,
+                    "samples": len(window_task_costs),
                     "baseline_samples": baseline.task_cost_samples,
+                    "rule": rule,
                 },
             )
         )
@@ -405,415 +476,52 @@ def evaluate_failures(
     min_samples: int,
     failure_share_threshold: float,
     project_id: uuid.UUID,
+    abs_failure_min_count: int | None = None,
 ) -> list[DetectedFinding]:
-    """Один код отказа даёт не меньше доли всех отказов окна (D6).
-
-    Находка одна на проект: уникальный индекс находок различает правило, объект и метрику,
-    а не разрез метрики. Поэтому побеждает код с наибольшей долей.
-    """
+    """Кластеры ошибок: отдельная находка на каждый `error_code` (измерение в ключе, D12)."""
 
     total = sum(item.count for item in window_series)
     if total <= 0:
         return []
-    best_code: str | None = None
-    best_share = 0.0
-    best_count = 0
-    for item in window_series:
-        if item.count < min_samples:
+    required_count = abs_failure_min_count if abs_failure_min_count is not None else min_samples
+    findings: list[DetectedFinding] = []
+    for item in sorted(window_series, key=lambda s: (-s.count, s.dimension)):
+        if item.count < required_count:
             continue
         current_share = item.count / total
         if current_share < failure_share_threshold:
             continue
-        if best_code is None or (current_share, item.count, item.dimension) > (
-            best_share,
-            best_count,
-            best_code,
-        ):
-            best_code = item.dimension
-            best_share = current_share
-            best_count = item.count
-    if best_code is None:
-        return []
-    baseline_count = baseline.failure_counts.get(best_code, 0)
-    baseline_value = baseline_count / baseline.failure_total if baseline.failure_total > 0 else None
-    return [
-        DetectedFinding(
-            kind=FINDING_KIND_FAILURE_CLUSTER,
-            severity=SEVERITY_CLUSTER,
-            subject_type=SUBJECT_PROJECT,
-            subject_id=str(project_id),
-            metric_key=METRIC_FAILURE_REASON,
-            observed_value=best_share,
-            baseline_value=baseline_value,
-            threshold=failure_share_threshold,
-            evidence={
-                "error_code": best_code,
-                "failures": best_count,
-                "total_failures": total,
-                "share": best_share,
-            },
+        baseline_count = baseline.failure_counts.get(item.dimension, 0)
+        baseline_value = (
+            baseline_count / baseline.failure_total if baseline.failure_total > 0 else None
         )
-    ]
+        findings.append(
+            DetectedFinding(
+                kind=FINDING_KIND_FAILURE_CLUSTER,
+                severity=SEVERITY_CLUSTER,
+                subject_type=SUBJECT_PROJECT,
+                subject_id=str(project_id),
+                metric_key=METRIC_FAILURE_REASON,
+                dimension=item.dimension,
+                observed_value=current_share,
+                baseline_value=baseline_value,
+                threshold=failure_share_threshold,
+                evidence={
+                    "error_code": item.dimension,
+                    "dimension": item.dimension,
+                    "failures": item.count,
+                    "total_failures": total,
+                    "share": current_share,
+                },
+            )
+        )
+    return findings
 
 
 def baseline_window(*, window_start: datetime, baseline_days: int) -> tuple[datetime, datetime]:
-    """Базовое окно проекта: закрытые сутки перед окном анализа (D6)."""
+    """Базовое окно проекта: `baseline_days` суток непосредственно перед окном анализа."""
 
     return window_start - timedelta(days=baseline_days), window_start
-
-
-async def _last_task_progress(
-    session: AsyncSession, *, workspace_id: uuid.UUID, task_ids: Sequence[uuid.UUID]
-) -> dict[uuid.UUID, datetime]:
-    """Время последнего события журнала по задачам: прогресс измеряется журналом (D5)."""
-
-    if not task_ids:
-        return {}
-    identifiers = [str(task_id) for task_id in task_ids]
-    # Событие относится к задаче, если в payload есть task_id, а у событий самой задачи
-    # (создание, смена статуса) — entity_id.
-    key = func.coalesce(Event.payload["task_id"].astext, Event.payload["entity_id"].astext)
-    stmt = (
-        select(key, func.max(Event.occurred_at))
-        .where(
-            Event.workspace_id == workspace_id,
-            Event.type.notin_(COO_PROGRESS_EXCLUDED_TYPES),
-            key.in_(identifiers),
-        )
-        .group_by(key)
-    )
-    result: dict[uuid.UUID, datetime] = {}
-    for identifier, moment in (await session.execute(stmt)).all():
-        if identifier is None or moment is None:
-            continue
-        try:
-            parsed = uuid.UUID(str(identifier))
-        except ValueError:
-            continue
-        result[parsed] = moment
-    return result
-
-
-async def _last_run_progress(
-    session: AsyncSession, *, workspace_id: uuid.UUID, run_ids: Sequence[uuid.UUID]
-) -> dict[uuid.UUID, datetime]:
-    """Время последнего события журнала по прогонам (D5)."""
-
-    if not run_ids:
-        return {}
-    identifiers = [str(run_id) for run_id in run_ids]
-    key = Event.payload["run_id"].astext
-    stmt = (
-        select(key, func.max(Event.occurred_at))
-        .where(
-            Event.workspace_id == workspace_id,
-            Event.type.notin_(COO_PROGRESS_EXCLUDED_TYPES),
-            key.in_(identifiers),
-        )
-        .group_by(key)
-    )
-    result: dict[uuid.UUID, datetime] = {}
-    for identifier, moment in (await session.execute(stmt)).all():
-        if identifier is None or moment is None:
-            continue
-        try:
-            parsed = uuid.UUID(str(identifier))
-        except ValueError:
-            continue
-        result[parsed] = moment
-    return result
-
-
-async def detect_stuck_tasks(
-    session: AsyncSession,
-    *,
-    workspace_id: uuid.UUID,
-    project_id: uuid.UUID,
-    now: datetime | None = None,
-    thresholds: DetectionThresholds | None = None,
-) -> list[DetectedFinding]:
-    """Задачи без прогресса дольше порога (D5)."""
-
-    moment = now or datetime.now(UTC)
-    limits = thresholds or DetectionThresholds.from_settings()
-    tasks = list(
-        (
-            await session.execute(
-                select(Task).where(
-                    Task.workspace_id == workspace_id,
-                    Task.project_id == project_id,
-                    Task.status.in_(STUCK_TASK_STATUSES),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    if not tasks:
-        return []
-    progress = await _last_task_progress(
-        session, workspace_id=workspace_id, task_ids=[task.id for task in tasks]
-    )
-    findings: list[DetectedFinding] = []
-    for task in tasks:
-        last_event = progress.get(task.id)
-        # Если событий не было, точкой отсчёта служит последнее изменение состояния задачи.
-        reference = last_event or task.updated_at
-        idle_seconds = (moment - reference).total_seconds()
-        if idle_seconds <= limits.stuck_task_seconds:
-            continue
-        findings.append(
-            DetectedFinding(
-                kind=FINDING_KIND_STUCK,
-                severity=SEVERITY_STUCK,
-                subject_type=SUBJECT_TASK,
-                subject_id=str(task.id),
-                task_id=task.id,
-                observed_value=idle_seconds,
-                threshold=float(limits.stuck_task_seconds),
-                evidence={
-                    "status": task.status,
-                    "idle_seconds": idle_seconds,
-                    "limit_seconds": float(limits.stuck_task_seconds),
-                    "last_event_at": last_event.isoformat() if last_event else None,
-                },
-            )
-        )
-    return findings
-
-
-async def detect_stuck_runs(
-    session: AsyncSession,
-    *,
-    workspace_id: uuid.UUID,
-    project_id: uuid.UUID,
-    now: datetime | None = None,
-    thresholds: DetectionThresholds | None = None,
-) -> list[DetectedFinding]:
-    """Прогоны без событий дольше порога (D5)."""
-
-    moment = now or datetime.now(UTC)
-    limits = thresholds or DetectionThresholds.from_settings()
-    runs = list(
-        (
-            await session.execute(
-                select(WorkflowRun).where(
-                    WorkflowRun.workspace_id == workspace_id,
-                    WorkflowRun.project_id == project_id,
-                    WorkflowRun.status.in_(STUCK_RUN_STATUSES),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    if not runs:
-        return []
-    progress = await _last_run_progress(
-        session, workspace_id=workspace_id, run_ids=[run.id for run in runs]
-    )
-    findings: list[DetectedFinding] = []
-    for run in runs:
-        last_event = progress.get(run.id)
-        reference = last_event or run.updated_at
-        idle_seconds = (moment - reference).total_seconds()
-        if idle_seconds <= limits.stuck_run_seconds:
-            continue
-        findings.append(
-            DetectedFinding(
-                kind=FINDING_KIND_STUCK,
-                severity=SEVERITY_STUCK,
-                subject_type=SUBJECT_RUN,
-                subject_id=str(run.id),
-                task_id=run.task_id,
-                run_id=run.id,
-                observed_value=idle_seconds,
-                threshold=float(limits.stuck_run_seconds),
-                evidence={
-                    "status": run.status,
-                    "idle_seconds": idle_seconds,
-                    "limit_seconds": float(limits.stuck_run_seconds),
-                    "last_event_at": last_event.isoformat() if last_event else None,
-                },
-            )
-        )
-    return findings
-
-
-async def detect_expired_questions(
-    session: AsyncSession,
-    *,
-    workspace_id: uuid.UUID,
-    project_id: uuid.UUID,
-    now: datetime | None = None,
-) -> list[DetectedFinding]:
-    """Ожидающие вопросы с истёкшим сроком: запись не переведена в итоговый статус (D5)."""
-
-    moment = now or datetime.now(UTC)
-    questions = list(
-        (
-            await session.execute(
-                select(Question).where(
-                    Question.workspace_id == workspace_id,
-                    Question.project_id == project_id,
-                    Question.status == QUESTION_PENDING,
-                    Question.expires_at <= moment,
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    findings: list[DetectedFinding] = []
-    for question in questions:
-        overdue = (moment - question.expires_at).total_seconds()
-        findings.append(
-            DetectedFinding(
-                kind=FINDING_KIND_STUCK,
-                severity=SEVERITY_BLOCKED,
-                subject_type=SUBJECT_QUESTION,
-                subject_id=str(question.id),
-                task_id=question.task_id,
-                metric_key=METRIC_HUMAN_WAIT,
-                observed_value=overdue,
-                threshold=0.0,
-                evidence={
-                    "status": question.status,
-                    "overdue_seconds": overdue,
-                    "expires_at": question.expires_at.isoformat(),
-                },
-            )
-        )
-    return findings
-
-
-async def detect_expired_approvals(
-    session: AsyncSession,
-    *,
-    workspace_id: uuid.UUID,
-    project_id: uuid.UUID,
-    now: datetime | None = None,
-) -> list[DetectedFinding]:
-    """Ожидающие подтверждения с истёкшим сроком: запись не переведена в итоговый статус (D5)."""
-
-    moment = now or datetime.now(UTC)
-    task_ids = list(
-        (
-            await session.execute(
-                select(Task.id).where(
-                    Task.workspace_id == workspace_id, Task.project_id == project_id
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    session_ids = list(
-        (
-            await session.execute(
-                select(AgentSession.id).where(
-                    AgentSession.workspace_id == workspace_id,
-                    AgentSession.project_id == project_id,
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    scope = []
-    if task_ids:
-        scope.append(Approval.task_id.in_(task_ids))
-    if session_ids:
-        scope.append(Approval.session_id.in_(session_ids))
-    if not scope:
-        return []
-    approvals = list(
-        (
-            await session.execute(
-                select(Approval).where(
-                    Approval.status == APPROVAL_PENDING,
-                    Approval.expires_at <= moment,
-                    or_(*scope),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    findings: list[DetectedFinding] = []
-    for approval in approvals:
-        overdue = (moment - approval.expires_at).total_seconds()
-        findings.append(
-            DetectedFinding(
-                kind=FINDING_KIND_STUCK,
-                severity=SEVERITY_BLOCKED,
-                subject_type=SUBJECT_APPROVAL,
-                subject_id=str(approval.id),
-                task_id=approval.task_id,
-                run_id=approval.run_id,
-                metric_key=METRIC_HUMAN_WAIT,
-                observed_value=overdue,
-                threshold=0.0,
-                evidence={
-                    "status": approval.status,
-                    "overdue_seconds": overdue,
-                    "expires_at": approval.expires_at.isoformat(),
-                },
-            )
-        )
-    return findings
-
-
-async def detect_expired_leases(
-    session: AsyncSession,
-    *,
-    workspace_id: uuid.UUID,
-    project_id: uuid.UUID,
-    now: datetime | None = None,
-) -> list[DetectedFinding]:
-    """Попытки с истёкшим сроком исполнения: исполнитель потерян (D5)."""
-
-    moment = now or datetime.now(UTC)
-    attempts = list(
-        (
-            await session.execute(
-                select(NodeAttempt)
-                .join(WorkflowRun, WorkflowRun.id == NodeAttempt.run_id)
-                .where(
-                    WorkflowRun.workspace_id == workspace_id,
-                    WorkflowRun.project_id == project_id,
-                    NodeAttempt.status == ATTEMPT_RUNNING,
-                    NodeAttempt.lease_expires_at.is_not(None),
-                    NodeAttempt.lease_expires_at <= moment,
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    findings: list[DetectedFinding] = []
-    for attempt in attempts:
-        if attempt.lease_expires_at is None:
-            continue
-        overdue = (moment - attempt.lease_expires_at).total_seconds()
-        findings.append(
-            DetectedFinding(
-                kind=FINDING_KIND_STUCK,
-                severity=SEVERITY_BLOCKED,
-                subject_type=SUBJECT_ATTEMPT,
-                subject_id=str(attempt.id),
-                task_id=attempt.task_id,
-                run_id=attempt.run_id,
-                observed_value=overdue,
-                threshold=0.0,
-                evidence={
-                    "status": attempt.status,
-                    "overdue_seconds": overdue,
-                    "lease_expires_at": attempt.lease_expires_at.isoformat(),
-                },
-            )
-        )
-    return findings
 
 
 async def detect_stuck(
@@ -824,116 +532,156 @@ async def detect_stuck(
     now: datetime | None = None,
     thresholds: DetectionThresholds | None = None,
 ) -> list[DetectedFinding]:
-    """Все правила вида `stuck` проекта (D5)."""
+    """Снимок текущих проблем здоровья (исключая `waiting_human` и комментарии) как кандидаты."""
 
-    moment = now or datetime.now(UTC)
-    limits = thresholds or DetectionThresholds.from_settings()
+    settings = get_settings()
+    if thresholds is not None:
+        settings = settings.model_copy(
+            update={
+                "coo_stuck_task_seconds": thresholds.stuck_task_seconds,
+                "coo_stuck_run_seconds": thresholds.stuck_run_seconds,
+            }
+        )
+    report = await check_board_health(
+        session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        now=now,
+        settings=settings,
+    )
     findings: list[DetectedFinding] = []
-    findings.extend(
-        await detect_stuck_tasks(
-            session,
-            workspace_id=workspace_id,
-            project_id=project_id,
-            now=moment,
-            thresholds=limits,
+    for alert in (
+        *report.stalled_tasks,
+        *report.stalled_runs,
+        *report.stalled_imp_triage,
+        *report.expired_human_waits,
+        *report.expired_leases,
+    ):
+        findings.append(
+            DetectedFinding(
+                kind=alert.kind,
+                severity=alert.severity,
+                subject_type=alert.subject_type,
+                subject_id=alert.subject_id,
+                task_id=alert.task_id,
+                run_id=alert.run_id,
+                metric_key=METRIC_HUMAN_WAIT
+                if alert.subject_type in ("question", "approval")
+                else None,
+                dimension=alert.subject_type,
+                observed_value=alert.idle_seconds,
+                threshold=alert.threshold_seconds,
+                evidence={
+                    "status": alert.status,
+                    "idle_seconds": alert.idle_seconds,
+                    "limit_seconds": alert.threshold_seconds,
+                    "last_event_at": alert.last_event_at.isoformat()
+                    if alert.last_event_at
+                    else None,
+                },
+            )
         )
-    )
-    findings.extend(
-        await detect_stuck_runs(
-            session,
-            workspace_id=workspace_id,
-            project_id=project_id,
-            now=moment,
-            thresholds=limits,
-        )
-    )
-    findings.extend(
-        await detect_expired_questions(
-            session, workspace_id=workspace_id, project_id=project_id, now=moment
-        )
-    )
-    findings.extend(
-        await detect_expired_approvals(
-            session, workspace_id=workspace_id, project_id=project_id, now=moment
-        )
-    )
-    findings.extend(
-        await detect_expired_leases(
-            session, workspace_id=workspace_id, project_id=project_id, now=moment
-        )
-    )
     return findings
 
 
-async def _task_costs_by_day(
+async def detect_stuck_tasks(
     session: AsyncSession,
     *,
     workspace_id: uuid.UUID,
     project_id: uuid.UUID,
-    window_start: datetime,
-    window_end: datetime,
-) -> dict[str, float]:
-    """Стоимость «задача за сутки» окна: прогоны журнала, иначе расход сессий ролей (D2).
+    now: datetime | None = None,
+    thresholds: DetectionThresholds | None = None,
+) -> list[DetectedFinding]:
+    """Застрявшие задачи (через детерминированный монитор здоровья доски)."""
 
-    Значение — среднее за сутки окна: так стоимость сравнима между окнами разной длины.
-    """
+    return [
+        item
+        for item in await detect_stuck(
+            session,
+            workspace_id=workspace_id,
+            project_id=project_id,
+            now=now,
+            thresholds=thresholds,
+        )
+        if item.subject_type == "task"
+    ]
 
-    rows = (
-        await session.execute(
-            select(
-                Event.payload["task_id"].astext,
-                Event.payload["spent_cost_usd"].astext,
-                Event.occurred_at,
-            ).where(
-                Event.workspace_id == workspace_id,
-                Event.type == EVENT_WORKFLOW_RUN_FINISHED,
-                Event.payload["project_id"].astext == str(project_id),
-                Event.occurred_at >= window_start,
-                Event.occurred_at < window_end,
-            )
+
+async def detect_stuck_runs(
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    now: datetime | None = None,
+    thresholds: DetectionThresholds | None = None,
+) -> list[DetectedFinding]:
+    """Застрявшие активные прогоны (исключая `waiting_human`)."""
+
+    return [
+        item
+        for item in await detect_stuck(
+            session,
+            workspace_id=workspace_id,
+            project_id=project_id,
+            now=now,
+            thresholds=thresholds,
         )
-    ).all()
-    run_costs: dict[str, float] = {}
-    run_days: dict[str, set[str]] = {}
-    for task_key, cost_key, occurred_at in rows:
-        if task_key is None:
-            continue
-        try:
-            spent = float(cost_key) if cost_key is not None else 0.0
-        except ValueError:
-            spent = 0.0
-        run_costs[task_key] = run_costs.get(task_key, 0.0) + spent
-        run_days.setdefault(task_key, set()).add(occurred_at.date().isoformat())
-    usage_rows = (
-        await session.execute(
-            select(AgentSession.task_id, AgentUsage.cost, AgentUsage.created_at)
-            .join(AgentUsage, AgentUsage.session_id == AgentSession.id)
-            .where(
-                AgentSession.workspace_id == workspace_id,
-                AgentSession.project_id == project_id,
-                AgentSession.kind == SESSION_KIND_ROLE,
-                AgentSession.task_id.is_not(None),
-                AgentUsage.created_at >= window_start,
-                AgentUsage.created_at < window_end,
-            )
+        if item.subject_type == "run"
+    ]
+
+
+async def detect_expired_questions(
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    now: datetime | None = None,
+) -> list[DetectedFinding]:
+    """Ожидающие вопросы с истёкшим сроком."""
+
+    return [
+        item
+        for item in await detect_stuck(
+            session, workspace_id=workspace_id, project_id=project_id, now=now
         )
-    ).all()
-    usage_costs: dict[str, float] = {}
-    usage_days: dict[str, set[str]] = {}
-    for task_id, usage_cost, created_at in usage_rows:
-        if task_id is None:
-            continue
-        key = str(task_id)
-        usage_costs[key] = usage_costs.get(key, 0.0) + float(usage_cost or 0)
-        usage_days.setdefault(key, set()).add(created_at.date().isoformat())
-    costs: dict[str, float] = {}
-    for key, total in run_costs.items():
-        costs[key] = total / max(1, len(run_days.get(key, ())))
-    for key, total in usage_costs.items():
-        if key in run_costs:
-            continue
-        costs[key] = total / max(1, len(usage_days.get(key, ())))
-    return costs
+        if item.subject_type == "question"
+    ]
+
+
+async def detect_expired_approvals(
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    now: datetime | None = None,
+) -> list[DetectedFinding]:
+    """Ожидающие подтверждения с истёкшим сроком."""
+
+    return [
+        item
+        for item in await detect_stuck(
+            session, workspace_id=workspace_id, project_id=project_id, now=now
+        )
+        if item.subject_type == "approval"
+    ]
+
+
+async def detect_expired_leases(
+    session: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    now: datetime | None = None,
+) -> list[DetectedFinding]:
+    """Узлы исполнения с истёкшим lease."""
+
+    return [
+        item
+        for item in await detect_stuck(
+            session, workspace_id=workspace_id, project_id=project_id, now=now
+        )
+        if item.subject_type == "attempt"
+    ]
 
 
 async def detect_anomalies(
@@ -946,98 +694,95 @@ async def detect_anomalies(
     now: datetime | None = None,
     thresholds: DetectionThresholds | None = None,
 ) -> list[DetectedFinding]:
-    """Правила аномалий по базовому окну проекта (D6)."""
+    """Двухуровневая детекция аномалий: абсолютные пороги с 1-го дня + 7д против 28д (D12)."""
 
+    moment = now or datetime.now(UTC)
     limits = thresholds or DetectionThresholds.from_settings()
     base_start, base_end = baseline_window(
         window_start=window_start, baseline_days=limits.baseline_days
     )
-    moment = now or datetime.now(UTC)
 
-    async def series(metric_key: str, start: datetime, end: datetime) -> list[MetricSeries]:
-        return await read_series(
-            session,
-            workspace_id=workspace_id,
-            project_id=project_id,
-            window_start=start,
-            window_end=end,
-            metric_key=metric_key,
-            now=moment,
-        )
-
-    cycle_window = await series(METRIC_CYCLE_TIME, window_start, window_end)
-    cycle_base = await series(METRIC_CYCLE_TIME, base_start, base_end)
-    rework_window = await series(METRIC_REWORK_RATE, window_start, window_end)
-    rework_base = await series(METRIC_REWORK_RATE, base_start, base_end)
-    wait_window = await series(METRIC_HUMAN_WAIT, window_start, window_end)
-    wait_base = await series(METRIC_HUMAN_WAIT, base_start, base_end)
-    failure_window = await series(METRIC_FAILURE_REASON, window_start, window_end)
-    failure_base = await series(METRIC_FAILURE_REASON, base_start, base_end)
-    window_costs = await _task_costs_by_day(
+    window_series = await read_series(
+        session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        window_start=window_start,
+        window_end=window_end,
+        now=moment,
+    )
+    base_series = await read_series(
+        session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        window_start=base_start,
+        window_end=base_end,
+        now=moment,
+    )
+    window_costs = await read_task_costs_in_window(
         session,
         workspace_id=workspace_id,
         project_id=project_id,
         window_start=window_start,
         window_end=window_end,
     )
-    base_costs = list(
-        (
-            await _task_costs_by_day(
-                session,
-                workspace_id=workspace_id,
-                project_id=project_id,
-                window_start=base_start,
-                window_end=base_end,
-            )
-        ).values()
+    base_costs = await read_task_costs_in_window(
+        session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        window_start=base_start,
+        window_end=base_end,
     )
 
+    def _by_key(items: Sequence[MetricSeries], key: str) -> list[MetricSeries]:
+        return [item for item in items if item.metric_key == key]
+
     baseline = compute_baseline(
-        cycle_time_series=cycle_base,
-        rework_series=rework_base,
-        human_wait_series=wait_base,
-        failure_series=failure_base,
-        task_day_costs=base_costs,
+        cycle_time_series=_by_key(base_series, METRIC_CYCLE_TIME),
+        rework_series=_by_key(base_series, METRIC_REWORK_RATE),
+        human_wait_series=_by_key(base_series, METRIC_HUMAN_WAIT),
+        failure_series=_by_key(base_series, METRIC_FAILURE_REASON),
+        task_day_costs=list(base_costs.values()),
     )
-    findings: list[DetectedFinding] = []
-    findings.extend(
-        evaluate_cycle_time(
-            window_series=cycle_window, baseline=baseline, min_samples=limits.min_samples
-        )
-    )
-    findings.extend(
-        evaluate_rework(
-            window_series=rework_window,
+
+    return [
+        *evaluate_cycle_time(
+            window_series=_by_key(window_series, METRIC_CYCLE_TIME),
+            baseline=baseline,
+            min_samples=limits.min_samples,
+            cycle_time_factor=limits.cycle_time_factor,
+        ),
+        *evaluate_rework(
+            window_series=_by_key(window_series, METRIC_REWORK_RATE),
             baseline=baseline,
             min_samples=limits.min_samples,
             rework_delta=limits.rework_delta,
             project_id=project_id,
-        )
-    )
-    findings.extend(
-        evaluate_human_wait(
-            window_series=wait_window,
+            abs_min_samples=limits.abs_min_samples,
+            abs_rework_share=limits.abs_rework_share,
+        ),
+        *evaluate_human_wait(
+            window_series=_by_key(window_series, METRIC_HUMAN_WAIT),
             baseline=baseline,
             min_samples=limits.min_samples,
             human_wait_factor=limits.human_wait_factor,
             project_id=project_id,
-        )
-    )
-    findings.extend(
-        evaluate_cost(
+            abs_min_samples=limits.abs_min_samples,
+            abs_human_wait_seconds=limits.abs_human_wait_seconds,
+        ),
+        *evaluate_cost(
             window_task_costs=window_costs,
             baseline=baseline,
             min_samples=limits.min_samples,
             cost_factor=limits.cost_factor,
-        )
-    )
-    findings.extend(
-        evaluate_failures(
-            window_series=failure_window,
+            min_cost_floor_usd=limits.min_cost_floor_usd,
+            abs_task_cost_usd=limits.abs_task_cost_usd,
+        ),
+        *evaluate_failures(
+            window_series=_by_key(window_series, METRIC_FAILURE_REASON),
             baseline=baseline,
             min_samples=limits.min_samples,
             failure_share_threshold=limits.failure_share,
             project_id=project_id,
-        )
-    )
-    return findings
+            abs_failure_min_count=limits.abs_failure_min_count,
+        ),
+    ]

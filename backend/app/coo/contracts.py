@@ -1,4 +1,4 @@
-"""Контракты слоя COO: статусы IMP и находок, виды метрик и правил, серьёзность, коды ошибок.
+"""Контракты слоя COO / Engineering Ops: статусы, наблюдения, виды метрик и коды ошибок (v2, D12).
 
 Модуль нейтрален: в нём нет импортов `app.agent`, `app.tools`, `app.identity`, `app.office`
 и `app.workflow`, поэтому его можно импортировать из любого слоя (D1).
@@ -20,6 +20,50 @@ IMP_STATUSES = (IMP_PROPOSED, IMP_ACCEPTED, IMP_REJECTED, IMP_CONVERTED)
 IMP_OPEN_STATUSES = (IMP_PROPOSED, IMP_ACCEPTED)
 # Решения человека по IMP (D8).
 DECISIONS = (IMP_ACCEPTED, IMP_REJECTED)
+
+# Категории предложений улучшения (v2, D12).
+IMP_CATEGORY_PROMPT = "prompt"
+IMP_CATEGORY_PLAYBOOK = "playbook"
+IMP_CATEGORY_MODEL = "model"
+IMP_CATEGORY_ENVIRONMENT = "environment"
+IMP_CATEGORY_POLICY = "policy"
+IMP_CATEGORY_PROCESS = "process"
+IMP_CATEGORIES = (
+    IMP_CATEGORY_PROMPT,
+    IMP_CATEGORY_PLAYBOOK,
+    IMP_CATEGORY_MODEL,
+    IMP_CATEGORY_ENVIRONMENT,
+    IMP_CATEGORY_POLICY,
+    IMP_CATEGORY_PROCESS,
+)
+
+# Статусы замкнутой проверки эффекта внедрённого улучшения (v2, D12).
+IMPACT_PENDING = "pending"
+IMPACT_IMPROVED = "improved"
+IMPACT_NO_CHANGE = "no_change"
+IMPACT_REGRESSED = "regressed"
+IMPACT_INSUFFICIENT_DATA = "insufficient_data"
+IMPACT_STATUSES = (
+    IMPACT_PENDING,
+    IMPACT_IMPROVED,
+    IMPACT_NO_CHANGE,
+    IMPACT_REGRESSED,
+    IMPACT_INSUFFICIENT_DATA,
+)
+
+# Виды наблюдений таблицы фактов `coo_observations` (v2, D12).
+OBS_KIND_NODE = "node"
+OBS_KIND_RUN = "run"
+OBS_KIND_RUN_CANCELLED = "run_cancelled"
+OBS_KIND_HUMAN_WAIT = "human_wait"
+OBS_KIND_USAGE = "usage"
+OBSERVATION_KINDS = (
+    OBS_KIND_NODE,
+    OBS_KIND_RUN,
+    OBS_KIND_RUN_CANCELLED,
+    OBS_KIND_HUMAN_WAIT,
+    OBS_KIND_USAGE,
+)
 
 # Статусы находки.
 FINDING_OPEN = "open"
@@ -45,7 +89,7 @@ FINDING_KINDS = (
     FINDING_KIND_IMP_TRIAGE_STALLED,
 )
 
-# Виды метрик (D2).
+# Виды метрик (D2, D12).
 METRIC_CYCLE_TIME = "cycle_time"
 METRIC_STEP_CYCLE_TIME = "step_cycle_time"
 METRIC_REWORK_RATE = "rework_rate"
@@ -80,6 +124,9 @@ SUBJECT_ATTEMPT = "attempt"
 SUBJECT_QUESTION = "question"
 SUBJECT_APPROVAL = "approval"
 SUBJECT_NODE_TYPE = "node_type"
+SUBJECT_ROLE = "role"
+SUBJECT_NODE = "node"
+SUBJECT_MODEL = "model"
 SUBJECT_PROJECT = "project"
 SUBJECT_IMP = "imp"
 SUBJECT_TYPES = (
@@ -89,6 +136,9 @@ SUBJECT_TYPES = (
     SUBJECT_QUESTION,
     SUBJECT_APPROVAL,
     SUBJECT_NODE_TYPE,
+    SUBJECT_ROLE,
+    SUBJECT_NODE,
+    SUBJECT_MODEL,
     SUBJECT_PROJECT,
     SUBJECT_IMP,
 )
@@ -113,6 +163,10 @@ ERROR_INVALID_FINDINGS = "invalid_findings"
 ERROR_TOO_MANY_FINDINGS = "too_many_findings"
 # Дубль открытого предложения по теме: частичный уникальный индекс (D7).
 ERROR_IMP_ALREADY_OPEN = "imp_already_open"
+# Повтор отклонённого предложения в период cooldown (v2, D12).
+ERROR_IMP_COOLDOWN_ACTIVE = "imp_cooldown_active"
+# Проекция метрик отстаёт сильнее порога: генерация IMP заблокирована (v2, D12).
+ERROR_PROJECTION_LAGGED = "projection_lagged"
 # Доказательства с текстовыми полями: в доказательствах только числа и ссылки (D7).
 ERROR_INVALID_EVIDENCE = "invalid_evidence"
 ERROR_IMP_NOT_ACCEPTED = "imp_not_accepted"
@@ -122,6 +176,8 @@ COO_ERROR_CODES = (
     ERROR_INVALID_FINDINGS,
     ERROR_TOO_MANY_FINDINGS,
     ERROR_IMP_ALREADY_OPEN,
+    ERROR_IMP_COOLDOWN_ACTIVE,
+    ERROR_PROJECTION_LAGGED,
     ERROR_INVALID_EVIDENCE,
     ERROR_IMP_NOT_ACCEPTED,
     ERROR_IMP_ALREADY_CONVERTED,

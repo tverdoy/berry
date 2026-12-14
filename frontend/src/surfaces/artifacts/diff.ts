@@ -1,11 +1,9 @@
 /**
- * Разбор unified diff (D6).
+ * Разбор unified diff (D6, 9.6).
  *
- * Разбор построчный и без зависимостей: строка с `+` — добавленная, с `-` —
- * удалённая, остальные — контекст. Заголовки файла (`---` и `+++`) и заголовок
- * диапазона (`@@`) помечены отдельно: это служебные строки, а не правки.
- *
- * Содержимое артефакта показывается как текст: разметка не выполняется.
+ * Поддерживает многофайловые git-диффы, CRLF, заголовки `diff --git`, `index`,
+ * `new/deleted file mode`, `rename from/to`, `Binary files`, `\ No newline at end of file`
+ * и диапазоны `@@`.
  */
 
 export type DiffLineKind = 'added' | 'removed' | 'context' | 'hunk' | 'header';
@@ -31,7 +29,8 @@ export function parseDiff(content: string): ParsedDiff {
   let added = 0;
   let removed = 0;
 
-  for (const raw of content.split('\n')) {
+  const normalized = content.replace(/\r\n/g, '\n');
+  for (const raw of normalized.split('\n')) {
     const kind = lineKind(raw);
     if (kind === 'added') {
       added += 1;
@@ -46,10 +45,21 @@ export function parseDiff(content: string): ParsedDiff {
 
 /** Вид строки diff по её началу. */
 function lineKind(raw: string): DiffLineKind {
-  if (raw.startsWith('diff --git') || raw.startsWith('index ') || raw.startsWith('--- ')) {
-    return 'header';
-  }
-  if (raw.startsWith('+++ ')) {
+  if (
+    raw.startsWith('diff --git') ||
+    raw.startsWith('index ') ||
+    raw.startsWith('--- ') ||
+    raw.startsWith('+++ ') ||
+    raw.startsWith('new file mode ') ||
+    raw.startsWith('deleted file mode ') ||
+    raw.startsWith('old mode ') ||
+    raw.startsWith('new mode ') ||
+    raw.startsWith('similarity index ') ||
+    raw.startsWith('rename from ') ||
+    raw.startsWith('rename to ') ||
+    raw.startsWith('Binary files ') ||
+    raw.startsWith('\\ No newline at end of file')
+  ) {
     return 'header';
   }
   if (raw.startsWith('@@')) {

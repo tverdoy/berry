@@ -6,7 +6,6 @@ from typing import Any
 
 from app.core.config import Settings
 from app.workflow.validation import (
-    PROBLEM_ACCEPTANCE_UNREACHABLE,
     PROBLEM_AMBIGUOUS_EDGES,
     PROBLEM_CODES,
     PROBLEM_DUPLICATE_NODE_KEY,
@@ -15,11 +14,11 @@ from app.workflow.validation import (
     PROBLEM_LIMIT_ABOVE_DEFAULT,
     PROBLEM_PLAN_TOO_LARGE,
     PROBLEM_UNBOUNDED_CYCLE,
-    PROBLEM_UNREACHABLE_NODE,
     PROBLEM_UNKNOWN_EDGE_SOURCE,
     PROBLEM_UNKNOWN_EDGE_TARGET,
     PROBLEM_UNKNOWN_NODE_TYPE,
     PROBLEM_UNKNOWN_ROLE,
+    PROBLEM_UNREACHABLE_NODE,
     validate_plan,
 )
 
@@ -126,7 +125,7 @@ def test_start_node_must_exist() -> None:
 
 
 def test_acceptance_is_optional_and_must_be_reachable_when_present() -> None:
-    """В v2 `human_approval` опционален (например, для `code_review`), но если присутствует — достижим."""
+    """В v2 `human_approval` опционален (например, для `code_review`), но при наличии достижим."""
 
     plan = _plan()
     plan["nodes"] = [

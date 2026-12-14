@@ -6,6 +6,7 @@ import type {
   AgentSessionTotals,
   AgentTurn,
   AgentUsage,
+  AssistantMode,
   SandboxRun,
   SendMessageResponse,
   ToolCallList,
@@ -20,13 +21,14 @@ export function sessionsPath(workspaceId: string, projectId: string): string {
 export function fetchSessions(
   workspaceId: string,
   projectId: string,
-  options: { includeArchived?: boolean; limit?: number } = {},
+  options: { includeArchived?: boolean; limit?: number; signal?: AbortSignal } = {},
 ): Promise<AgentSession[]> {
   return apiRequest<AgentSession[]>(sessionsPath(workspaceId, projectId), {
     query: {
       include_archived: options.includeArchived ?? false,
       limit: options.limit ?? 50,
     },
+    signal: options.signal,
   });
 }
 
@@ -35,10 +37,24 @@ export function createSession(
   workspaceId: string,
   projectId: string,
   title?: string,
+  assistantMode: AssistantMode = 'coordinator',
 ): Promise<AgentSession> {
   return apiRequest<AgentSession>(sessionsPath(workspaceId, projectId), {
     method: 'POST',
-    body: { title: title ?? null },
+    body: { title: title ?? null, assistant_mode: assistantMode },
+  });
+}
+
+/** Переключение режима основной сессии (`coordinator` / `pair`). */
+export function updateSessionMode(
+  workspaceId: string,
+  projectId: string,
+  sessionId: string,
+  assistantMode: AssistantMode,
+): Promise<AgentSession> {
+  return apiRequest<AgentSession>(`${sessionsPath(workspaceId, projectId)}/${sessionId}`, {
+    method: 'PATCH',
+    body: { assistant_mode: assistantMode },
   });
 }
 
@@ -47,8 +63,11 @@ export function fetchSession(
   workspaceId: string,
   projectId: string,
   sessionId: string,
+  signal?: AbortSignal,
 ): Promise<AgentSessionDetail> {
-  return apiRequest<AgentSessionDetail>(`${sessionsPath(workspaceId, projectId)}/${sessionId}`);
+  return apiRequest<AgentSessionDetail>(`${sessionsPath(workspaceId, projectId)}/${sessionId}`, {
+    signal,
+  });
 }
 
 /** Страница истории сессии: сообщения по возрастанию seq и курсор более старых. */
@@ -56,7 +75,7 @@ export function fetchMessages(
   workspaceId: string,
   projectId: string,
   sessionId: string,
-  options: { limit?: number; beforeSeq?: number | null } = {},
+  options: { limit?: number; beforeSeq?: number | null; signal?: AbortSignal } = {},
 ): Promise<AgentMessagePage> {
   return apiRequest<AgentMessagePage>(
     `${sessionsPath(workspaceId, projectId)}/${sessionId}/messages`,
@@ -65,6 +84,7 @@ export function fetchMessages(
         limit: options.limit ?? 50,
         before_seq: options.beforeSeq ?? undefined,
       },
+      signal: options.signal,
     },
   );
 }
@@ -94,8 +114,11 @@ export function fetchUsage(
   workspaceId: string,
   projectId: string,
   sessionId: string,
+  signal?: AbortSignal,
 ): Promise<AgentUsage[]> {
-  return apiRequest<AgentUsage[]>(`${sessionsPath(workspaceId, projectId)}/${sessionId}/usage`);
+  return apiRequest<AgentUsage[]>(`${sessionsPath(workspaceId, projectId)}/${sessionId}/usage`, {
+    signal,
+  });
 }
 
 /** Итоги сессии: суммарные токены и стоимость по валютам. */
@@ -103,9 +126,11 @@ export function fetchTotals(
   workspaceId: string,
   projectId: string,
   sessionId: string,
+  signal?: AbortSignal,
 ): Promise<AgentSessionTotals> {
   return apiRequest<AgentSessionTotals>(
     `${sessionsPath(workspaceId, projectId)}/${sessionId}/totals`,
+    { signal },
   );
 }
 
@@ -127,11 +152,11 @@ export function fetchToolCalls(
   workspaceId: string,
   projectId: string,
   sessionId: string,
-  options: { limit?: number } = {},
+  options: { limit?: number; signal?: AbortSignal } = {},
 ): Promise<ToolCallList> {
   return apiRequest<ToolCallList>(
     `${sessionsPath(workspaceId, projectId)}/${sessionId}/tool-calls`,
-    { query: { limit: options.limit ?? 200 } },
+    { query: { limit: options.limit ?? 200 }, signal: options.signal },
   );
 }
 
@@ -140,8 +165,10 @@ export function fetchSandbox(
   workspaceId: string,
   projectId: string,
   sessionId: string,
+  signal?: AbortSignal,
 ): Promise<SandboxRun | null> {
   return apiRequest<SandboxRun | null>(
     `${sessionsPath(workspaceId, projectId)}/${sessionId}/sandbox`,
+    { signal },
   );
 }

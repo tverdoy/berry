@@ -1,4 +1,4 @@
-"""Повторяемые и неповторяемые коды отказа `NodeExecution` и разделение `visit_seq`/`retry_seq` (v2, D13)."""
+"""Коды отказа `NodeExecution` и разделение `visit_seq`/`retry_seq` (v2, D13)."""
 
 from __future__ import annotations
 
@@ -99,7 +99,7 @@ def test_provider_codes_match_agent_layer() -> None:
 
 
 def test_retryable_error_uses_retry_seq_independently_of_visit_seq() -> None:
-    """Ретрай зависит от `retry_seq < max_retries`, а rework-визит (`visit_seq`) сбрасывает счётчик."""
+    """Ретрай зависит от `retry_seq < max_retries`, а rework-визит сбрасывает счётчик."""
 
     node = _node(max_retries=1)
     # 5-й rework-визит, но ещё 0 ретраев -> ретрай разрешён!

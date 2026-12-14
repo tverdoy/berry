@@ -188,7 +188,7 @@ def test_merged_median_joins_dimensions_of_same_metric() -> None:
 
 def test_cycle_time_outlier_fires_above_baseline_p90() -> None:
     baseline_values = [50.0] * 12
-    window_values = [100.0] * 5
+    window_values = [100.0] * 12
     baseline = compute_baseline(
         cycle_time_series=[
             _series(
@@ -210,13 +210,14 @@ def test_cycle_time_outlier_fires_above_baseline_p90() -> None:
             _series(
                 metric_key=METRIC_CYCLE_TIME,
                 dimension="agent",
-                count=5,
-                sum_value=500.0,
+                count=12,
+                sum_value=1200.0,
                 values=window_values,
             )
         ],
         baseline=baseline,
         min_samples=10,
+        cycle_time_factor=1.5,
     )
 
     assert len(findings) == 1
@@ -225,9 +226,12 @@ def test_cycle_time_outlier_fires_above_baseline_p90() -> None:
     assert finding.metric_key == METRIC_CYCLE_TIME
     assert finding.subject_type == "node_type"
     assert finding.subject_id == "agent"
+    assert finding.dimension == "agent"
     assert finding.observed_value == pytest.approx(percentile(_histogram(window_values), P90))
-    assert finding.baseline_value == pytest.approx(percentile(_histogram(baseline_values), P90))
-    assert finding.threshold == finding.baseline_value
+    baseline_p90 = percentile(_histogram(baseline_values), P90)
+    assert baseline_p90 is not None
+    assert finding.baseline_value == pytest.approx(baseline_p90)
+    assert finding.threshold == pytest.approx(baseline_p90 * 1.5)
 
 
 def test_cycle_time_outlier_needs_enough_baseline_samples() -> None:
@@ -621,4 +625,4 @@ def test_thresholds_come_from_settings() -> None:
     assert thresholds.rework_delta == pytest.approx(0.15)
     assert thresholds.cost_factor == pytest.approx(3.0)
     assert thresholds.failure_share == pytest.approx(0.4)
-    assert thresholds.baseline_days == 14
+    assert thresholds.baseline_days == 28

@@ -1,0 +1,81 @@
+/*
+ * Слоистая материальная система «Жидкое стекло» (Liquid Glass + Dither DNA).
+ *
+ * Три управляемых уровня глубины на токенах из tokens.css:
+ *  - `.bd-glass-subtle` — навигация, липкие шапки, тулбары и фильтры;
+ *  - `.bd-glass`        — парящие оверлеи (диалоги, ⌘K, поповеры, уведомления, тосты, композер);
+ *  - `.bd-glass-accent` — фокус человека / HITL (вопросы, подтверждения, приёмка, триаж, PR).
+ *
+ * Повышенная специфичность (0,2,0) защищает стеклянный материал от перекрытия базовыми
+ * классами карточек и lazy-чанков поверхностей независимо от порядка загрузки CSS.
+ *
+ * Плотные зоны чтения (таблицы, diff, код, текст сообщений, инпуты) стекло не используют.
+ * Деградация: при отсутствии `backdrop-filter` или при `prefers-reduced-transparency: reduce`
+ * переопределяются сами `--glass-*` токены, поэтому все стеклянные слои и их границы
+ * автоматически переходят на непрозрачные матовые слои с полным контрастом.
+ */
+
+.bd-glass-subtle.bd-glass-subtle {
+  background-color: var(--glass-bg-subtle);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: var(--glass-blur-sm);
+  backdrop-filter: var(--glass-blur-sm);
+  border-color: var(--glass-border);
+  box-shadow: var(--shadow-glass-sm);
+}
+
+.bd-glass.bd-glass {
+  background-color: var(--glass-bg);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: var(--glass-blur-md);
+  backdrop-filter: var(--glass-blur-md);
+  border-color: var(--glass-border-strong);
+  box-shadow: var(--shadow-glass-md);
+}
+
+.bd-glass-accent.bd-glass-accent {
+  background-color: var(--glass-bg-accent);
+  background-image: var(--glass-sheen-accent);
+  -webkit-backdrop-filter: var(--glass-blur-md);
+  backdrop-filter: var(--glass-blur-md);
+  border-color: var(--glass-border-accent);
+  box-shadow: var(--shadow-glass-accent);
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root,
+  :root[data-theme='dark'],
+  :root[data-theme='light'],
+  :root:not([data-theme='light']) {
+    --glass-bg-subtle: var(--color-surface);
+    --glass-bg: var(--color-surface-raised);
+    --glass-bg-accent: var(--color-accent-soft);
+    --glass-border: var(--color-border);
+    --glass-border-strong: var(--color-border-strong);
+    --glass-border-accent: var(--color-accent);
+    --glass-sheen: none;
+    --glass-sheen-accent: none;
+    --glass-blur-sm: none;
+    --glass-blur-md: none;
+    --glass-blur-scrim: none;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root,
+  :root[data-theme='dark'],
+  :root[data-theme='light'],
+  :root:not([data-theme='light']) {
+    --glass-bg-subtle: var(--color-surface);
+    --glass-bg: var(--color-surface-raised);
+    --glass-bg-accent: var(--color-accent-soft);
+    --glass-border: var(--color-border);
+    --glass-border-strong: var(--color-border-strong);
+    --glass-border-accent: var(--color-accent);
+    --glass-sheen: none;
+    --glass-sheen-accent: none;
+    --glass-blur-sm: none;
+    --glass-blur-md: none;
+    --glass-blur-scrim: none;
+  }
+}

@@ -45,14 +45,18 @@ export function listProjectTasks(projectId: string): Promise<TaskSummary[]> {
   return apiRequest<TaskSummary[]>(`/projects/${projectId}/tasks`);
 }
 
-/** Новая задача проекта со статусом `new`. */
+/** Новая задача проекта со статусом `new`, опционально с шаблоном плейбука. */
 export function createProjectTask(
   projectId: string,
-  input: { title: string; description?: string },
+  input: { title: string; description?: string; playbook_id?: string | null },
 ): Promise<Task> {
   return apiRequest<Task>(`/projects/${projectId}/tasks`, {
     method: 'POST',
-    body: { title: input.title, description: input.description ?? '' },
+    body: {
+      title: input.title,
+      description: input.description ?? '',
+      ...(input.playbook_id ? { playbook_id: input.playbook_id } : {}),
+    },
   });
 }
 
@@ -245,12 +249,107 @@ export function updateTaskWorkflowBudget(
 
 /* Phase 6: реестр поверхностей (D11). */
 
-/**
- * Реестр поверхностей проекта: ключ, область, маршрут, право на чтение и параметры.
- *
- * Клиентский реестр поверхностей повторяет этот список: ключи и маршруты должны
- * совпадать, иначе deep-link из ответа ассистента откроет не ту поверхность.
- */
+/** Реестр поверхностей проекта: ключ, область, маршрут, право на чтение и параметры. */
 export function listProjectSurfaces(projectId: string): Promise<SurfaceDescriptor[]> {
   return apiRequest<SurfaceDescriptor[]>(`/projects/${projectId}/surfaces`);
+}
+
+/** Короткие данные предложения для перехода из уведомления без импорта поверхности. */
+export function fetchImprovementSubject(
+  impId: string,
+): Promise<{ id: string; workspace_id: string; project_id: string }> {
+  return apiRequest<{ id: string; workspace_id: string; project_id: string }>(
+    `/improvements/${impId}`,
+  );
+}
+
+/** Число ожидающих вопросов и подтверждений проекта для счётчика в навигации. */
+export async function fetchProjectQueueCount(
+  workspaceId: string,
+  projectId: string,
+): Promise<number> {
+  const data = await apiRequest<{ counts?: { questions?: number; approvals?: number } }>(
+    `/workspaces/${workspaceId}/queues`,
+    { query: { project_id: projectId, limit: 1 } },
+  );
+  const questions = typeof data.counts?.questions === 'number' ? data.counts.questions : 0;
+  const approvals = typeof data.counts?.approvals === 'number' ? data.counts.approvals : 0;
+  return questions + approvals;
+}
+
+/** Редактирование `spec`-артефакта с сохранением ревизии (v2). */
+export function updateArtifact(
+  artifactId: string,
+  input: { content_text: string; title?: string; summary?: string },
+): Promise<Artifact> {
+  return apiRequest<Artifact>(`/artifacts/${artifactId}`, {
+    method: 'PATCH',
+    body: input,
+  });
+}
+
+/** Отправка steering-заметки в активный узел воркфлоу задачи (v2). */
+export function sendTaskSteering(
+  taskId: string,
+  note: string,
+): Promise<{ status?: string; delivered?: boolean; id?: string }> {
+  return apiRequest<{ status?: string; delivered?: boolean; id?: string }>(
+    `/tasks/${taskId}/steering`,
+    {
+      method: 'POST',
+      body: { content: note, note },
+    },
+  );
+}
+
+/** Шаблон плейбука проекта (v2). */
+export interface PlaybookSummary {
+  id: string;
+  key: string;
+  name: string;
+  description?: string | null;
+  is_default?: boolean;
+  definition?: WorkflowPlanDefinition;
+}
+
+/** Список плейбуков проекта для выбора при создании задачи или в настройках. */
+export function listProjectPlaybooks(projectId: string): Promise<PlaybookSummary[]> {
+  return apiRequest<PlaybookSummary[] | { playbooks?: PlaybookSummary[] }>(
+    `/projects/${projectId}/playbooks`,
+  ).then((raw) => (Array.isArray(raw) ? raw : (raw.playbooks ?? [])));
+}
+
+/** Профиль агента проекта (v2). */
+export interface AgentProfileItem {
+  id: string;
+  role_key: string;
+  name: string;
+  description?: string | null;
+  instructions?: string;
+  tool_groups?: string[];
+  is_system?: boolean;
+}
+
+/** Список профилей агентов проекта. */
+export function listProjectAgentProfiles(projectId: string): Promise<AgentProfileItem[]> {
+  return apiRequest<AgentProfileItem[] | { profiles?: AgentProfileItem[] }>(
+    `/projects/${projectId}/agent-profiles`,
+  ).then((raw) => (Array.isArray(raw) ? raw : (raw.profiles ?? [])));
+}
+
+/** Среда выполнения (контейнер + sidecars) проекта (v2). */
+export interface ProjectEnvironmentItem {
+  id: string;
+  name: string;
+  base_image: string;
+  status?: string;
+  sidecars?: unknown[];
+  updated_at?: string;
+}
+
+/** Список сред выполнения проекта. */
+export function listProjectEnvironments(projectId: string): Promise<ProjectEnvironmentItem[]> {
+  return apiRequest<ProjectEnvironmentItem[] | { environments?: ProjectEnvironmentItem[] }>(
+    `/projects/${projectId}/environments`,
+  ).then((raw) => (Array.isArray(raw) ? raw : (raw.environments ?? [])));
 }

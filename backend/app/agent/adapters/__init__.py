@@ -43,13 +43,14 @@ def create_adapter(
     base_url: str,
     api_key: str,
     timeout_seconds: float,
+    proxy_url: str | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     extra_headers: Mapping[str, str] | None = None,
     connect_timeout_seconds: float | None = None,
     write_timeout_seconds: float | None = None,
     max_retries: int | None = None,
 ) -> BaseAdapter:
-    """Адаптер по типу провайдера: ключ передаётся на время одного вызова (D8)."""
+    """Адаптер по типу провайдера: ключ и прокси передаются на время одного вызова (D8)."""
 
     adapter = ADAPTERS.get(provider_type)
     if adapter is None:
@@ -59,6 +60,7 @@ def create_adapter(
             base_url=base_url,
             api_key=api_key,
             timeout_seconds=timeout_seconds,
+            proxy_url=proxy_url,
             transport=transport,
             extra_headers=dict(extra_headers or {}),
             connect_timeout_seconds=connect_timeout_seconds,
