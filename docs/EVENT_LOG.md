@@ -37,42 +37,45 @@ Append-only журнал доменных событий — источник и
 
 ## Правила публикации (lock-free MVCC)
 
-1. **Реестр типов.** Тип и версия схемы регистрируются в `app/events/registry.py`
-   (`EventDefinition`: модель payload, версия, правило workspace, класс хранения).
+1. **Реестр типов.** Тип и версия схемы регистрируются в `backend/crates/berry-events/src/registry.rs`
+   (`EventDefinition`: правила валидации payload, версия, правило workspace, класс хранения).
    Незарегистрированный тип или неизвестная версия отклоняются.
-2. **Валидация payload.** Payload проверяется pydantic-моделью типа. Невалидный payload
+2. **Валидация payload.** Payload проверяется схемой `EventDefinition` (включая запрет текстов и секретов в служебных полях). Невалидный payload
    отклоняет публикацию целиком — частичное событие в журнал не попадает.
-3. **Одна транзакция.** `publish(session, ...)` вставляет событие в транзакции вызывающего:
+3. **Одна транзакция.** `publish_event(&mut *tx, &input)` вставляет событие в транзакции вызывающего:
    откат доменной операции откатывает и событие.
-4. **Lock-free идемпотентность (`event_idempotency`).** `publish()` выполняет
+4. **Lock-free идемпотентность (`event_idempotency`).** `publish_event()` выполняет
    `INSERT INTO event_idempotency ... ON CONFLICT DO NOTHING RETURNING event_id`, блокируя
    ровно один ключ `(workspace_key, idempotency_key)` без глобального `pg_advisory_xact_lock`.
    Повторная публикация возвращает исходную запись; при расхождении payload выставляется
-   `payload_mismatch=True`.
+   `payload_mismatch = true`.
 5. **Субъект и корреляция.** `actor` и `correlation_id` (не длиннее 64 символов) берутся из
-   контекста выполнения (`app/core/context.py`). Публикация вне контекста отклоняется.
-6. **Секреты.** Payload проходит через `app/core/redaction.py` до вставки: пароли, токены,
+   контекста выполнения (`backend/crates/berry-core/src/context.rs`) либо явного `PublishInput`. Публикация без контекста отклоняется.
+6. **Секреты.** Payload проходит через `backend/crates/berry-core/src/redaction.rs` (`redact_value`) до вставки: пароли, токены,
    ключи провайдеров и приватные ключи маскируются.
 7. **Композитный курсор `(txid, seq)` и MVCC-порядок.** Чтение, проекции и SSE упорядочивают
    события строго по `(txid, seq)`. Проекции используют барьер `txid < pg_snapshot_xmin(pg_current_snapshot())`,
    исключая пропуски при обратном порядке `seq` относительно `txid` и AB-BA deadlock.
-8. **Компактный `pg_notify`.** После вставки `publish()` отправляет компактное уведомление
-   `pg_notify('berry_events', str(workspace_id))` (или `'global'`) для пробуждения `EventFanout`.
+8. **Компактный `pg_notify`.** После вставки `publish_event()` отправляет компактное уведомление
+   `pg_notify('berry_events', workspace_id)` (или `'global'`) для пробуждения `EventFanout`.
 
-Пример:
+Пример (`berry-events`):
 
-```python
-async with session_scope() as session:
-    project = Project(id=uuid.uuid4(), workspace_id=workspace_id, name=name)
-    session.add(project)
-    await session.flush()
-    await publish(
-        session,
-        event_type="office.project_created",
-        payload={"entity_type": "project", "entity_id": str(project.id), "name": name},
-        idempotency_key=f"project:{project.id}:created",
-        workspace_id=workspace_id,
-    )
+```rust
+let mut tx = db.pool().begin().await?;
+// ... доменная вставка проекта в той же транзакции ...
+let input = PublishInput::new(
+    "project.created",
+    serde_json::json!({
+        "entity_type": "project",
+        "entity_id": project_id,
+        "name": name,
+    }),
+    format!("project:{project_id}:created"),
+)
+.with_workspace(workspace_id);
+publish_event(&mut tx, &input).await?;
+tx.commit().await?;
 ```
 
 ## Типы событий
@@ -117,8 +120,9 @@ async with session_scope() as session:
 | `project.updated` | `default` | required | Изменение проекта |
 | `project.deleted` | `default` | required | Удаление проекта |
 
-Таблица соответствует реестру `app/identity/events.py`; расхождение ловит тест
-`tests/unit/test_event_log_doc.py`.
+Таблица соответствует реестру `backend/crates/berry-events/src/registry.rs` и
+`backend/crates/berry-identity/src/events.rs`; расхождение ловит проверка
+`python3 scripts/ai/check_docs.py --only event_log`.
 
 ### Актуальные типы Phase 2
 
@@ -142,8 +146,8 @@ async with session_scope() as session:
 | `agent.context_compacted` | `default` | required | Сжатие истории сессии в summary |
 | `agent.usage_recorded` | `metrics` | required | Учёт токенов и стоимости вызова модели |
 
-Таблица соответствует реестру `app/agent/events.py`; вместе с типами Phase 1 её проверяет
-тот же тест `tests/unit/test_event_log_doc.py`.
+Таблица соответствует реестру `backend/crates/berry-events/src/registry.rs`; вместе с типами
+Phase 1 её проверяет `python3 scripts/ai/check_docs.py --only event_log`.
 
 События провайдеров и назначений не содержат значение ключа: в журнал попадают только
 идентификаторы, названия, адрес, флаги и перечень изменённых полей. Событие назначения с
@@ -176,8 +180,8 @@ async with session_scope() as session:
 | `subagent.started` | `default` | required | Запуск саб-агента |
 | `subagent.completed` | `default` | required | Завершение саб-агента |
 
-Таблица соответствует реестру `app/tools/events.py`; её проверяет тест
-`tests/unit/test_event_log_doc.py`.
+Таблица соответствует реестру `backend/crates/berry-events/src/registry.rs`; её проверяет
+`python3 scripts/ai/check_docs.py --only event_log`.
 
 #### Payload типов Phase 3
 
@@ -266,8 +270,8 @@ payload. В событие попадает только имя режима (`l
 | `artifact.updated` | `default` | required | Обновление версии артефакта задачи |
 | `notification.created` | `default` | required | Уведомление участнику |
 
-Таблица соответствует реестру `app/office/events.py`; вместе с типами Phase 1–3 её проверяет
-тест `tests/unit/test_event_log_doc.py`.
+Таблица соответствует реестру `backend/crates/berry-events/src/registry.rs`; вместе с типами
+Phase 1–3 её проверяет `python3 scripts/ai/check_docs.py --only event_log`.
 
 Подтверждения вызовов тулзов, приёмка задач и смена версии плана — одна семья
 `approval.*`: вид подтверждения (`kind`: `tool_call`, `task_acceptance` или `plan_change`)
@@ -337,8 +341,8 @@ payload. В событие попадает только имя режима (`l
 | `workflow.budget_exhausted` | `default` | required | Исчерпание бюджета прогона |
 | `workflow.limits_reached` | `default` | required | Достижение лимита итераций или rework |
 
-Таблица соответствует реестру `app/workflow/events.py`; вместе с типами Phase 1–4 её проверяет
-тест `tests/unit/test_event_log_doc.py`.
+Таблица соответствует реестру `backend/crates/berry-events/src/registry.rs`; вместе с типами
+Phase 1–4 её проверяет `python3 scripts/ai/check_docs.py --only event_log`.
 
 #### Payload типов Phase 5
 
@@ -376,8 +380,8 @@ payload. В событие попадает только имя режима (`l
 | `imp.decided` | `audit` | required | Решение человека по предложению улучшения |
 | `imp.converted` | `audit` | required | Предложение улучшения превращено в задачу |
 
-Таблица соответствует реестру `app/coo/events.py`; вместе с типами Phase 1–5 её проверяет
-тест `tests/unit/test_event_log_doc.py`.
+Таблица соответствует реестру `backend/crates/berry-events/src/registry.rs`; вместе с типами
+Phase 1–5 её проверяет `python3 scripts/ai/check_docs.py --only event_log`.
 
 #### Payload типов Phase 7
 
@@ -446,8 +450,8 @@ payload. В событие попадает только имя режима (`l
   заголовок `X-Berry-Head-Cursor: <txid>:<seq>`.
 - `GET /api/events/head` и REST-снимки (`queues`, `notifications`, `activity`, `tasks/{id}`,
   `approvals`) возвращают `head_cursor` для бесшовной подписки SSE без потери событий.
-- `GET /api/events/stream` работает поверх единого per-process `EventFanout` (`app/events/fanout.py`):
-  - одно выделенное непулированное `asyncpg` соединение `LISTEN berry_events` на реплику API;
+- `GET /api/events/stream` работает поверх единого per-process `EventFanout` (`backend/crates/berry-events/src/fanout.rs`):
+  - одно выделенное непулированное `sqlx::postgres::PgListener` соединение `LISTEN berry_events` на реплику API;
   - in-memory раздача на сотни вкладок без per-tab поллинга БД;
   - zero-stall доставка закоммиченных событий с `txid >= xmin` через `delivered_above_xmin` и
     ограниченный re-check (`50ms -> 200ms -> 1s`) пока `xmin < xmax` + 15с страховочный полл;
@@ -459,7 +463,7 @@ payload. В событие попадает только имя режима (`l
 
 ## Проекции
 
-Проекция — read-модель, построенная из журнала (`app/events/projections.py`).
+Проекция — read-модель, построенная из журнала (`backend/crates/berry-events/src/projections.rs`).
 
 - Чекпоинт `projection_checkpoints` хранит композитный курсор `(last_txid, last_seq)` и
   блокируется через `SELECT ... FOR UPDATE SKIP LOCKED`, исключая двойной счёт при нескольких
@@ -487,34 +491,16 @@ payload. В событие попадает только имя режима (`l
 
 ## Соответствие тестам
 
-| Правило | Тест |
+| Правило | Реализация и тесты |
 |---|---|
-| Валидное событие сохраняется со всеми полями | `tests/integration/test_event_log_publish.py::test_publish_persists_all_required_fields` |
-| Невалидный payload, неизвестный тип и версия отклоняются | `tests/unit/test_events_registry.py` |
-| Доменное событие без workspace отклоняется | `tests/unit/test_events_registry.py::test_domain_event_requires_workspace` |
-| Глобальное событие доступа публикуется без workspace | `tests/integration/test_event_log_publish.py::test_global_access_event_is_published_without_workspace` |
-| Откат транзакции откатывает событие | `tests/integration/test_event_log_publish.py::test_rollback_drops_event` |
-| Повторная публикация возвращает первую запись | `tests/integration/test_event_log_publish.py::test_repeated_publish_returns_first_event` |
-| Ключ идемпотентности ограничен workspace | `tests/integration/test_event_log_publish.py::test_same_key_in_another_workspace_creates_new_event` |
-| Секреты маскируются в payload | `tests/integration/test_event_log_publish.py::test_secrets_are_redacted_in_payload` |
-| `seq` монотонен | `tests/integration/test_event_log_publish.py::test_seq_is_monotonic_in_publication_order` |
-| UPDATE и DELETE отклоняются БД | `tests/integration/test_event_log_append_only.py` |
-| Чтение по диапазону и типу | `tests/integration/test_event_log_read.py::test_read_range_filters_by_type_and_time` |
-| Изоляция по workspace и глобальные события | `tests/integration/test_event_log_read.py::test_scope_isolates_workspaces`, `::test_global_events_are_visible_to_subject_and_owners` |
-| Подписка с resume без потерь и дублей | `tests/integration/test_event_log_read.py::test_subscription_resumes_without_loss_or_duplicates` |
-| История сущности упорядочена | `tests/integration/test_event_log_read.py::test_entity_history_is_ordered` |
-| Пересборка проекции идентична постепенному применению | `tests/integration/test_event_log_projections.py::test_incremental_application_matches_rebuild` |
-| Снапшот восстанавливает состояние | `tests/integration/test_event_log_projections.py::test_snapshot_round_trip_restores_state` |
-| Удержание: сроки и класс аудита | `tests/integration/test_event_log_retention.py::test_retention_deletes_expired_and_keeps_audit` |
-| Удержание не ломает проекции | `tests/integration/test_event_log_retention.py::test_retention_protects_events_required_by_projections` |
-| Отзыв сессии публикуется глобальным событием без workspace | `tests/integration/test_identity_session_events.py::test_viewer_cannot_read_session_revocation_events` |
-| История сущности через API упорядочена | `tests/integration/test_event_log_api_reads.py::test_entity_history_returns_ordered_events` |
-| Отставшая проекция помечается eventual | `tests/integration/test_event_log_api_reads.py::test_activity_marks_stale_projection_as_eventual` |
-| Журнал остаётся append-only после удержания | `tests/integration/test_event_log_retention.py::test_journal_stays_append_only_after_retention` |
-| Типы Phase 3 зарегистрированы и описаны в документе | `tests/unit/test_tools_events.py::test_every_phase3_type_is_registered`, `tests/unit/test_event_log_doc.py` |
-| Payload Phase 3 не содержит аргументов, результатов и секретов | `tests/unit/test_tools_events.py::test_arguments_results_and_secrets_do_not_reach_the_journal` |
-| Повторная публикация события Phase 3 не создаёт дубль | `tests/integration/test_tools_events.py::test_repeated_publish_creates_no_duplicate` |
-| Типы Phase 4 зарегистрированы и описаны в документе | `tests/unit/test_office_events.py::test_every_office_type_is_registered`, `tests/unit/test_event_log_doc.py` |
-| Payload офиса отклоняет тексты задачи, вопроса, ответа, описания результата и значения payload handoff | `tests/unit/test_office_events.py` |
+| Все зарегистрированные типы описаны в документе | `python3 scripts/ai/check_docs.py --only event_log` |
+| Реестр типов, валидация payload и требование workspace | `backend/crates/berry-events/src/registry.rs` (`cargo test -p berry-events --lib`) |
+| Композитный курсор `(txid, seq)` и защита границ | `backend/crates/berry-events/src/cursor.rs` |
+| Публикация, идемпотентность, редакция секретов, `seq` | `backend/crates/berry-events/src/publisher.rs`, `backend/crates/berry-api/tests/postgres_integration.rs` |
+| Append-only триггер `events_append_only` в схеме БД | `backend/sql_migrations/0001_initial_schema.sql`, `scripts/ai/check_migrations.py` (`MIG-004`) |
+| Чтение диапазона, история сущности, изоляция workspace и `restricted`-проектов | `backend/crates/berry-events/src/reader.rs`, `backend/crates/berry-api/src/routes/events.rs`, `backend/crates/berry-api/tests/postgres_integration.rs` |
+| Push-fanout `EventFanout` и SSE resume без потерь и дублей | `backend/crates/berry-events/src/fanout.rs`, `backend/crates/berry-api/src/routes/events.rs` |
+| Проекции, чекпоинты, снапшоты и пометка `eventual` | `backend/crates/berry-events/src/projections.rs`, `backend/crates/berry-api/src/routes/activity.rs` |
+| Месячные партиции и политика удержания (`default`/`audit`/`metrics`) | `backend/crates/berry-events/src/partitions.rs`, `backend/crates/berry-events/src/retention.rs` |
 
-Запуск: `cd backend && uv run pytest tests/unit tests/integration`.
+Запуск: `make test-unit && make test-integration` (или `cd backend && cargo test -p berry-events --lib`).

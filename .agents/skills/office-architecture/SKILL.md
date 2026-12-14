@@ -11,11 +11,11 @@ description: >-
 
 ## Inputs to collect
 - Какое наблюдаемое поведение добавляется или меняется (отдели от деталей реализации).
-- Какие пакеты `backend/app/`, `frontend/src/` и capabilities OpenSpec затрагиваются.
+- Какие крейты `backend/crates/`, пакеты `frontend/src/` и capabilities OpenSpec затрагиваются.
 
 ## Procedure
 1. Определи владеющий слой по матрице границ в [references/layer-boundaries.md](references/layer-boundaries.md) и `docs/ARCHITECTURE.md`.
-   Причина: нарушение направления зависимостей ломает `scripts/ai/check_arch.py` (`make check-ai`) и создаёт циклы.
+   Причина: нарушение направления зависимостей ломает сборку Cargo и `scripts/ai/check_arch.py` (`make check-ai`) и создаёт циклы.
 2. Сверься с действующими архитектурными решениями в `docs/adr/` (индекс — в `memory-bank/systemPatterns.md`).
    Причина: ADR фиксируют отвергнутые альтернативы (lock-free журнал, контейнерная песочница, policy-слой, единый SSE).
 3. Найди нормативное требование в `openspec/specs/` и проверь открытые потоки через `openspec list --json` и `memory-bank/activeContext.md`.
@@ -24,7 +24,7 @@ description: >-
 5. Новое или изменённое поведение всегда оформляй через OpenSpec change (`openspec/AGENTS.md`).
 
 ## Output contract
-- Назван владеющий слой (`backend/app/<pkg>` или `frontend/src/<pkg>`) и capability OpenSpec.
+- Назван владеющий слой (`backend/crates/<crate>` или `frontend/src/<pkg>`) и capability OpenSpec.
 - Указаны связанные требования `spec.md` и номера `ADR` в `docs/adr/`.
 - При отсутствии решения — явный список вариантов с последствиями вместо скрытого допущения.
 

@@ -1,14 +1,15 @@
 # Workflow Engine (v2)
 
-Единый durable DAG-движок задач `app/workflow/`: шаблоны плейбуков (`PlaybookTemplate`),
+Единый durable DAG-движок задач `backend/crates/berry-workflow/`: шаблоны плейбуков (`PlaybookTemplate`),
 версионируемые планы (`WorkflowPlan`, `WorkflowVersion`), прогоны (`ExecutionRun`),
 исполнения узлов (`NodeExecution`), граф-осознанный `handoff`, живые заметки `steering`,
 бюджет, лимиты и единый цикл восстановления `execution.recover`.
 
 Нормативные требования — в `openspec/specs/` и дельтах change `berry-v2-architecture`
 (D1, D3, D12). Движок не вызывает LLM напрямую: модельные узлы исполняются через
-`Agent Runtime v2` (`app.agent.runtime.execute_turn`), а безмодельные и детерминированные
-узлы обрабатываются напрямую движком и песочницей.
+`Agent Runtime v2` (`backend/crates/berry-agent/src/runtime.rs:execute_turn`), а безмодельные и
+детерминированные узлы обрабатываются напрямую движком (`backend/crates/berry-workflow/src/engine.rs`)
+и песочницей.
 
 ## Модели данных и границы
 
@@ -26,7 +27,7 @@
 
 ## Каталог типов узлов (8 типов)
 
-Каталог определён в `app/workflow/catalog.py`:
+Каталог определён в `backend/crates/berry-workflow/src/contracts.rs`:
 
 | Тип | Ключевые поля | Поведение |
 |---|---|---|
@@ -47,7 +48,7 @@
 
 ### Валидация плана и опциональность `human_approval`
 
-Чистая валидация `app/workflow/validation.py` проверяет граф до сохранения и возвращает
+Чистая валидация `backend/crates/berry-workflow/src/validation.rs` проверяет граф до сохранения и возвращает
 структурированные ошибки с точными путями `loc` (например, `["nodes", 1, "role"]`,
 `["edges", 0, "to_key"]`):
 
@@ -62,7 +63,7 @@
 
 ## Шаблоны плейбуков (`PlaybookTemplate`)
 
-Встроенный стартовый набор (`app/workflow/playbooks.py`):
+Встроенный стартовый набор (`backend/crates/berry-workflow/src/playbooks.rs`):
 
 - **`quick_fix`**: `engineer` → `reviewer` → `human_approval` (с петлями `rework` и `human_reject`).
 - **`feature_delivery`**: `planner` → `engineer` → `reviewer` → `qa_e2e` → `human_approval` (с петлями `rework` и `human_reject`).
@@ -116,7 +117,7 @@ DELETE /api/projects/{project_id}/playbooks/{slug} # право role.manage
   `retry_seq` внутри того же `visit_seq`. Повторный rework после `parallel_fanout` создаёт
   новый `fanout_group_id`, полностью изолируя новый цикл от старых веток.
 - **Атомарный учёт расхода**: при каждой записи `AgentUsage` зарегистрированный в
-  `app/bootstrap.py` хук атомарно инкрементирует `ExecutionRun.spent_cost_usd` и `spent_tokens`.
+  `backend/crates/berry-bin/src/wiring.rs` хук атомарно инкрементирует `ExecutionRun.spent_cost_usd` и `spent_tokens`.
 - **Точная проверка `rework_limit_reached`**: лимит `max_rework` срабатывает **только** при
   переходе по возвратному ребру (`rework`, `human_reject`, `conflict`); если `rework_count == max_rework`
   и узел завершился `success`, переход `success` разрешён.
@@ -129,7 +130,7 @@ DELETE /api/projects/{project_id}/playbooks/{slug} # право role.manage
 
 ## Граф-осознанный `handoff` и live `steering`
 
-### Handoff (`app/workflow/tools/handoff.py`)
+### Handoff (`backend/crates/berry-workflow/src/tools.rs`)
 
 - **Динамическая схема `ToolSpec`**: строится из активного `WorkflowVersion` текущего узла —
   `outcome.enum` содержит только допустимые исходы узла, а при наличии `node.output_schema`
@@ -139,10 +140,10 @@ DELETE /api/projects/{project_id}/playbooks/{slug} # право role.manage
   `human_approval`, `question`, `join`, `merge`) и терминальные узлы.
 - **Защита от повторного вызова**: строка `NodeExecution` блокируется `FOR UPDATE`; второй
   вызов `handoff` в том же узле возвращает `handoff_already_done`, не перезаписывая исход.
-- **Валидация `output_schema`**: через `Draft202012Validator` с возвратом `invalid_handoff_payload`
+- **Валидация `output_schema`**: через `jsonschema` Draft 2020-12 с возвратом `invalid_handoff_payload`
   и точными путями `loc` каждого проблемного поля.
 
-### Live `steering` (`app/workflow/steering.py`)
+### Live `steering` (`backend/crates/berry-workflow/src/steering.rs`)
 
 Участник может отправить направляющее сообщение в активный модельный узел без отмены прогона:
 
@@ -154,8 +155,9 @@ GET  /api/tasks/{task_id}/workflow/steering   # право workflow.read
 ```
 
 Заметка сохраняется в `node_steering_notes`, публикует событие `workflow.steering_sent`
-(только метаданные и `content_length`) и доставляется через хук `register_steering_loader`
-в `Agent Runtime v2` перед следующей итерацией LLM с отметкой `delivered_at`.
+(только метаданные и `content_length`) и доставляется через хук `pop_steering_notes`
+(`backend/crates/berry-agent/src/tool_contract.rs`) в `Agent Runtime v2` перед следующей итерацией
+LLM с отметкой `delivered_at`.
 
 ## Основные маршруты workflow
 

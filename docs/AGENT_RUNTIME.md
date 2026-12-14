@@ -19,9 +19,10 @@
 4. Потоковые фрагменты текста (`delta`) и рассуждений (`thinking_delta`) объединяются в батчи
    по `BERRY_AGENT_STREAM_BATCH_MS` (50–100 мс), а при появлении вызовов тулзов ассистентское
    сообщение со структурированными `blocks` сохраняется до исполнения батча.
-5. Смежные `read_only=True` вызовы в режиме `allowed` исполняются параллельно через
-   `asyncio.TaskGroup`; мутирующие вызовы — последовательно; `approval_required` переводит ход
-   в `waiting_human` через двухфазный атомарный suspend.
+5. Смежные `read_only = true` вызовы в режиме `allowed` исполняются параллельно через
+   `futures::future::join_all` (`backend/crates/berry-tools/src/executor.rs`); мутирующие вызовы —
+   последовательно; `approval_required` переводит ход в `waiting_human` через двухфазный атомарный
+   suspend.
 6. При завершении ход в одной транзакции сохраняет хвост ответа, агрегированный пошаговый
    `Decimal`-расход (`agent_usage`, включая саб-агентов), публикует доменное событие и событие
    потока и удаляет WIP-снимок.
@@ -38,7 +39,7 @@
 `text`, `thinking` (+ `signature`), `tool_use` (с оригинальным `provider_call_id` и `args`),
 `tool_result` (с `tool_call_id`, `execution_id`, `is_error`, `error_code`, `truncated`).
 
-Перед каждым запросом к провайдеру `app/agent/transcript.py:sanitize_transcript()` гарантирует:
+Перед каждым запросом к провайдеру `backend/crates/berry-agent/src/transcript.rs:sanitize_transcript()` гарантирует:
 
 - удаление пустых текстовых блоков;
 - строгую парность `tool_use` ↔ `tool_result` по оригинальному `provider_call_id`: для
@@ -65,12 +66,11 @@ HTTP-заголовки настраиваются per-provider в `model_provid
   `cached_price_per_million`, `cache_creation_price_per_million`,
   `reasoning_price_per_million`.
 
-Гарантии адаптеров (`openai_compatible.py`, `anthropic.py`, `base.py`, `sse.py`):
+Гарантии адаптеров (`backend/crates/berry-agent/src/adapters.rs`, `urls.rs`, `sse.rs`):
 
-- ограниченный LRU-пул `httpx.AsyncClient` (`MAX_SHARED_CLIENTS = 32`, ключ по SHA-256
-  отпечатку прокси без открытых учётных данных) поверх `PinnedSSRFTransport` (локальный
-  DNS-pinning целевого `base_url` и проверка хоста прокси против link-local/cloud metadata
-  с разделением TLS SNI прокси и целевого провайдера, `trust_env=False`) и раздельными
+- DNS-pinned HTTP-клиенты `reqwest::Client` (`backend/crates/berry-agent/src/urls.rs:build_pinned_http_client`)
+  с `resolve_to_addrs`, отключёнными редиректами (`Policy::none()`), проверкой хоста прокси против
+  link-local/cloud metadata с разделением TLS SNI прокси и целевого провайдера и раздельными
   таймаутами `connect`/`read`/`write` (`BERRY_AGENT_PROVIDER_CONNECT_TIMEOUT_SECONDS`,
   `BERRY_AGENT_PROVIDER_TIMEOUT_SECONDS`, `BERRY_AGENT_PROVIDER_WRITE_TIMEOUT_SECONDS`);
   отказы и ошибки авторизации прокси транслируются в `provider_unavailable` /
@@ -96,7 +96,8 @@ HTTP-заголовки настраиваются per-provider в `model_provid
 `input_tokens` предыдущего шага. Из БД загружаются только последний `summary` и записи
 `WHERE seq > summary.covers_through_seq`.
 
-При превышении `BERRY_AGENT_COMPACTION_THRESHOLD` (0.8) перед любой итерацией хода:
+При превышении `BERRY_AGENT_COMPACTION_THRESHOLD` (0.8) перед любой итерацией хода
+(`backend/crates/berry-agent/src/context.rs`):
 
 1. **Слой 1 ($0):** `collapse_old_tool_results()` сворачивает старые крупные `tool_result`
    за пределами последних атомарных групп без вызова LLM и без мутации БД.

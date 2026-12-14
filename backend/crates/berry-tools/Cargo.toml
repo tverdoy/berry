@@ -1,0 +1,37 @@
+[package]
+name = "berry-tools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+berry-core.workspace = true
+berry-events.workspace = true
+berry-observability.workspace = true
+berry-agent.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+futures.workspace = true
+sqlx.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+url.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+hex.workspace = true
+base64.workspace = true
+subtle.workspace = true
+libc.workspace = true
+regex.workspace = true
+jsonschema.workspace = true
+flate2.workspace = true
+tar.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

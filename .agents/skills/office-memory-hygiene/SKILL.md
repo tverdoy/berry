@@ -26,7 +26,7 @@ description: >-
 
 ## Output contract
 - Команда `python3 scripts/ai/memory_status.py --strict` показывает `0` превышений и `0` отсутствующих файлов.
-- Команды `python3 scripts/ai/check_harness.py` и `cd backend && uv run python scripts/check_docs.py` проходят с кодом `0`.
+- Команды `python3 scripts/ai/check_harness.py` и `python3 scripts/ai/check_docs.py` проходят с кодом `0`.
 
 ## Failure handling
-- Файл памяти превысил лимит строк или байтов: вынеси историческую хронику в `docs/history/`, справочные таблицы — в `docs/*.md` или `references/` профильного скила, не поднимай потолок лимита в `budgets.py` без архитектурного обоснования.
+- Файл памяти превысил лимит строк или байтов: вынеси историческую хронику в `docs/history/`, справочные таблицы — в `docs/*.md` или `references/` профильного скила, не поднимай потолок лимита в `scripts/ai/ai_budgets.py` без архитектурного обоснования.

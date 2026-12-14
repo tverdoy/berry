@@ -18,7 +18,7 @@ tools:
 
 ## Scope
 - **Владеешь:** проектированием изменений в `openspec/changes/`, ревизией нормативных спецификаций `openspec/specs/` и выпуском записей архитектурных решений в `docs/adr/`.
-- **Не владеешь:** правкой продуктового кода в `backend/app/` и `frontend/src/` (передавай реализацию `office-backend` и `office-frontend`) и финальным ревью реализации (`office-reviewer`).
+- **Не владеешь:** правкой продуктового кода в `backend/crates/` и `frontend/src/` (передавай реализацию `office-backend` и `office-frontend`) и финальным ревью реализации (`office-reviewer`).
 
 ## How you work
 - Прочитай `memory-bank/activeContext.md`, активные карточки в `memory-bank/streams/`, индекс решений в `memory-bank/systemPatterns.md` (`docs/adr/`) и релевантные спеки в `openspec/specs/`.

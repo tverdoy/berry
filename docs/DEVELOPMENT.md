@@ -6,16 +6,16 @@
 
 | Инструмент | Версия | Примечание |
 |---|---|---|
-| Python | 3.12 | uv скачает интерпретатор сам, если его нет в системе |
-| uv | 0.5.9+ | управление зависимостями backend |
+| Rust (`rustc` + `cargo`) | 1.85+ (edition 2024) | сборка backend, `rustfmt`, `clippy`; в Docker используется `rust:1.88-slim-bookworm` |
+| Python | 3.12+ | только для скриптов ИИ-контура (`scripts/ai/*.py`) |
 | Node.js | 22+ | для фронтенда и e2e |
 | pnpm | 12.x | пакетный менеджер фронтенда |
-| Docker + Docker Compose | v2 | Postgres, API и воркер в контейнерах |
+| Docker + Docker Compose | v2 | Postgres, API, воркер и песочницы в контейнерах |
 | make | 3.81+ | обёртка над командами |
 
-Проверка: `uv --version`, `node --version`, `pnpm --version`, `docker compose version`, `make --version`.
+Проверка: `rustc --version`, `cargo --version`, `node --version`, `pnpm --version`, `docker compose version`, `make --version`.
 
-Версия Python зафиксирована в `backend/.python-version` (3.12): uv использует её и при необходимости скачивает интерпретатор.
+Минимальная версия компилятора зафиксирована в `backend/Cargo.toml` (`rust-version = "1.85"`, `edition = "2024"`).
 
 ## Быстрый старт
 
@@ -23,18 +23,18 @@
 git clone <url-репозитория> berry
 cd berry
 
-make install                 # uv sync + pnpm install
+make install                 # cargo fetch + pnpm install
 make up                      # Postgres, миграции, API, воркер
 curl localhost:8000/health/ready
 ```
 
-`make up` дожидается, пока сервисы станут healthy (таймаут 180 секунд), поэтому проверка readiness
+`make up` дожидается, пока сервисы станут healthy (таймаут 300 секунд), поэтому проверка readiness
 сразу после команды корректна. Состояние сервисов: `make ps`.
 
 Ожидаемый ответ readiness:
 
 ```json
-{"status": "ready", "checks": {"database": "ok", "migrations": "ok"}, "revision": "..."}
+{"status": "ready", "checks": {"database": "ok", "migrations": "ok"}, "revision": "0001_initial_schema"}
 ```
 
 Фронтенд в режиме разработки запускается отдельно:
@@ -43,17 +43,20 @@ curl localhost:8000/health/ready
 cd frontend && pnpm dev      # http://localhost:5173, проксирует /api и /health на :8000
 ```
 
-## Вариант для разработки backend с hot reload
+## Вариант для локальной разработки backend на хосте
 
-API и воркер запускаются на хосте, в контейнере остаётся только Postgres:
+API и воркер запускаются на хосте через `cargo`, в контейнере остаётся только Postgres:
 
 ```bash
 docker compose -f deploy/compose.yaml up -d postgres   # Postgres на localhost:5433
 cd backend
-uv run alembic upgrade head
-uv run uvicorn app.main:app --reload --port 8000       # API
-uv run python -m app.worker                           # воркер (в другом терминале)
+cargo run --bin berry -- migrate                       # применить встроенные SQL-миграции
+cargo run --bin berry -- api                           # API на :8000
+cargo run --bin berry -- worker                        # воркер (в другом терминале)
 ```
+
+После релизной сборки (`make build`) те же подкоманды доступны напрямую через бинарник `berry`:
+`berry migrate`, `berry api`, `berry worker`, `berry egress-proxy`, `berry eval`, `berry crypto`.
 
 ## Порты
 
@@ -72,7 +75,7 @@ Postgres публикуется на 5433, чтобы не конфликтов�
 Для параллельной разработки нескольких веток используйте `make worktree-new TASK=<slug>`: скрипт
 автоматически подбирает свободный сдвиг портов (шаг 10), задаёт уникальный `COMPOSE_PROJECT_NAME`,
 `POSTGRES_DB`, `BERRY_CORS_ORIGINS`, `BERRY_API_URL`, `BERRY_E2E_BASE_URL` и разворачивает
-изолированные `backend/.venv` и `frontend/node_modules`. `Makefile`, `deploy/compose.yaml`,
+изолированное окружение (включая `frontend/node_modules` и отдельный `.env`). `Makefile`, `deploy/compose.yaml`,
 `frontend/vite.config.ts` и Playwright подхватывают эти настройки из `.env` текущего worktree
 с приоритетом переменных shell.
 
@@ -80,48 +83,60 @@ Postgres публикуется на 5433, чтобы не конфликтов�
 
 ```
 backend/
-  app/
-    api/             HTTP-обработчики, middleware, зависимости
-    core/            конфиг, контекст выполнения, логи, редакция секретов, доступ к БД
-    events/          публикация и чтение event log, проекции, политика удержания
-    identity/        пользователи, сессии, приглашения, RBAC, personal access tokens
-    observability/   трассировка, метрики, health и readiness, диагностика
-    worker/          очередь фоновых задач и воркер
-  migrations/        миграции Alembic
-  tests/             unit и integration тесты
-  scripts/           фиктивный провайдер и вспомогательные скрипты
-  evals/             eval-набор рантайма агента
-  Dockerfile         общий образ API и воркера
+  Cargo.toml                 конфигурация Cargo workspace (Rust 2024)
+  crates/
+    berry-core/              конфиг BERRY_*, БД (sqlx), миграции, криптография v2, редакция секретов
+    berry-observability/     трассировка, метрики Prometheus, спаны
+    berry-events/            публикация и чтение event log, партиции, проекции, политика удержания
+    berry-identity/          пользователи, сессии, приглашения, RBAC policy, personal access tokens
+    berry-worker/            очередь фоновых задач (`SKIP LOCKED`), воркер и `/metrics`
+    berry-agent/             рантайм агента v2, провайдеры, стриминг, компактизация
+    berry-tools/             песочница, git-доставка, MCP, Berry Egress Proxy
+    berry-office/            задачи, роли, вопросы, артефакты, очереди, поверхности
+    berry-workflow/          единый DAG-движок Workflow, планы, плейбуки, бюджеты
+    berry-coo/               Engineering Ops (COO): проекция метрик, детектор, IMP
+    berry-api/               HTTP/SSE-обработчики Axum, middleware, Postgres integration-тесты
+    berry-fake-servers/      фиктивные OpenAI-провайдер, git-хост и MCP-сервер
+    berry-bin/               единый бинарник `berry` (api, worker, migrate, crypto, eval, fake-*)
+    berry-sandbox-agent/     статический агент исполнения внутри контейнера песочницы
+  sql_migrations/            встроенные SQL-миграции PostgreSQL 16 (`0001_initial_schema.sql`, ...)
+  Dockerfile                 многоэтапный образ (`api`, `egress-proxy`, `worker`)
 frontend/
   src/
-    app/             каркас приложения и роутинг
-    design/          дизайн-токены и базовые стили
-    features/        экраны: вход, приглашения, workspaces, участники, токены
-    api/             клиент API
-  e2e/               браузерные тесты Playwright
+    app/                     каркас приложения и роутинг
+    assistant/               клиентский ассистент и стриминг
+    surfaces/                изолированные поверхности кокпита
+    design/                  дизайн-токены и базовые стили
+    features/                экраны: вход, приглашения, workspaces, участники, токены
+    api/                     клиент API
+  e2e/                       браузерные тесты Playwright
 deploy/
-  compose.yaml       Postgres, миграции, API, воркер
-  .env.example       шаблон переменных окружения
-docs/                документация проекта
-openspec/            спецификации и изменения OpenSpec
-Makefile             команды разработки
+  compose.yaml               dev-стек (Postgres, миграции, API, воркер, egress-proxy, fake-*)
+  compose.base.yaml          базовая топология production/dev
+  compose.prod.yaml          production-оверлей (`--profile rootless` / `--profile remote`)
+  .env.example               шаблон переменных окружения
+scripts/ai/                  гейты ИИ-харнеса, границ крейтов, SQL-миграций и документации
+docs/                        документация проекта
+openspec/                    спецификации и изменения OpenSpec
+Makefile                     команды разработки
 ```
 
 ## Команды make
 
 | Команда | Что делает |
 |---|---|
-| `make install` | установить зависимости backend и frontend |
-| `make lint` | ruff, ruff format, mypy, eslint, prettier, tsc |
-| `make format` | отформатировать код обоих пакетов |
-| `make test-unit` | unit-тесты backend |
-| `make test-integration` | integration-тесты (нужен запущенный Postgres) |
-| `make eval` | eval-набор рантайма агента на фиктивном провайдере |
-| `make build` | собрать оба пакета |
+| `make install` | `cargo fetch` + `pnpm install` |
+| `make lint` | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, eslint, prettier, tsc |
+| `make format` | `cargo fmt --all` и `pnpm format:write` |
+| `make test-unit` | быстрые Rust unit-тесты без БД (`cargo test --workspace --lib` + `berry-sandbox-agent`) |
+| `make test-integration` | Postgres integration-тесты (`berry-api --test postgres_integration`, нужен Postgres) |
+| `make eval` | нативный Rust eval-набор рантайма агента (`berry eval --provider fake`) |
+| `make build` | релизная сборка `berry` и `berry-sandbox-agent` + production-сборка frontend |
 | `make up` / `make down` | поднять / остановить локальное окружение |
 | `make logs` / `make ps` | логи и состояние сервисов |
-| `make migrate` / `make migrate-down` | применить / откатить последнюю миграцию |
-| `make e2e` | браузерные e2e-тесты |
+| `make migrate` | применить встроенные SQL-миграции через `berry migrate` |
+| `make e2e` | браузерные e2e-тесты (сначала очищают dev-БД, затем Playwright) |
+| `make check-ai` | проверить ИИ-харнес, границы Cargo-крейтов, безопасность SQL-миграций и документацию |
 
 ## Переменные окружения
 
@@ -137,8 +152,9 @@ Makefile             команды разработки
 | `BERRY_ENVIRONMENT` | `development` | `development`, `test`, `production` |
 | `BERRY_LOG_FORMAT` | `json` | `json` или `console` |
 | `BERRY_LOG_LEVEL` | `INFO` | уровень логирования |
-| `BERRY_DATABASE_URL` | `postgresql+asyncpg://berry:berry@localhost:5433/berry` | подключение к Postgres |
-| `BERRY_TEST_DATABASE_URL` | `postgresql+asyncpg://berry:berry@localhost:5433/berry_test` | тестовая БД: её используют unit и integration тесты |
+| `BERRY_DATABASE_URL` | `postgresql://berry:berry@localhost:5433/berry` | подключение к Postgres (префикс `postgresql+asyncpg://` нормализуется автоматически) |
+| `BERRY_RETENTION_DATABASE_URL` | — | отдельное подключение к Postgres с ролью `berry_retention` для `DETACH PARTITION CONCURRENTLY` / `DROP TABLE` в retention-задаче (при отсутствии используется `BERRY_DATABASE_URL`) |
+| `BERRY_TEST_DATABASE_URL` | `postgresql://berry:berry@localhost:5433/berry_test` | тестовая БД для integration-тестов и локального прогона |
 | `BERRY_API_HOST` / `BERRY_API_PORT` | `0.0.0.0` / `8000` | адрес API |
 | `BERRY_CORS_ORIGINS` | `["http://localhost:5173"]` | разрешённые источники |
 | `BERRY_SESSION_COOKIE_SECURE` | `false` | `true` в production (HTTPS); в production проверяется при старте |
@@ -216,7 +232,7 @@ Makefile             команды разработки
 | `BERRY_WORKFLOW_PLAN_APPROVAL_TIMEOUT_SECONDS` | `3600` | срок ожидания решения по новой версии плана; истечение переводит версию в `rejected` |
 | `BERRY_SURFACE_ARTIFACT_MAX_BYTES` | `65536` | предел размера содержимого артефакта, который отдаёт поверхность артефактов; большее содержимое обрезается, а ответ сообщает полный размер и признак усечения |
 | `BERRY_SURFACE_QUEUE_LIMIT` | `100` | сколько записей очереди человека (вопросы и подтверждения) отдаёт один ответ очереди |
-| `BERRY_DB_COMMAND_TIMEOUT_SECONDS` | `30.0` | таймаут выполнения команды драйвера asyncpg (секунды) |
+| `BERRY_DB_COMMAND_TIMEOUT_SECONDS` | `30.0` | таймаут получения соединения и выполнения команды пула PostgreSQL (`sqlx`, секунды) |
 | `BERRY_DB_STATEMENT_TIMEOUT_MS` | `30000` | защитный `statement_timeout` PostgreSQL на соединении (мс) |
 | `BERRY_DB_LOCK_TIMEOUT_MS` | `5000` | защитный `lock_timeout` PostgreSQL (мс) |
 | `BERRY_DB_IDLE_IN_TRANSACTION_TIMEOUT_MS` | `15000` | защитный `idle_in_transaction_session_timeout` PostgreSQL (мс) |
@@ -241,6 +257,8 @@ Makefile             команды разработки
 | `BERRY_SANDBOX_NOFILE_LIMIT` | `1024` | ограничение `ulimit -n` открытых файловых дескрипторов в песочнице |
 | `BERRY_SANDBOX_EGRESS_NETWORK` | `berry-egress-net` | `--internal` Docker-сеть контролируемого выхода через `egress-proxy` |
 | `BERRY_SANDBOX_EGRESS_PROXY_URL` | — | URL `Berry Egress Proxy` для безопасного скачивания зависимостей из песочницы |
+| `BERRY_EGRESS_PROXY_POLICY_SECRET` | — | выделенный HMAC-секрет аутентификации per-request политики доменов `Berry Egress Proxy` (также принимается псевдоним `BERRY_SANDBOX_EGRESS_PROXY_POLICY_SECRET`); обязателен в `production` при заданном `BERRY_SANDBOX_EGRESS_PROXY_URL` и при запуске `berry egress-proxy` |
+| `BERRY_EGRESS_PROXY_REQUIRE_POLICY_AUTH` | `true` при заданном секрете | требовать валидную HMAC-политику `Proxy-Authorization` на каждом запросе к `egress-proxy`; в `production` отключение запрещено |
 | `BERRY_GIT_MAX_BUNDLE_BYTES` | `268435456` | максимальный размер git bundle при передаче изменений из песочницы (256 МБ) |
 | `BERRY_COO_WINDOW_DAYS` | `7` | скользящее окно анализа метрик COO по умолчанию (сутки) |
 | `BERRY_COO_CYCLE_TIME_FACTOR` | `1.5` | коэффициент роста `cycle_time` к базовому окну для детекции деградации |
@@ -265,7 +283,10 @@ Makefile             команды разработки
 доступ к приватным адресам, включая MCP-серверы проекта) и нулевые `BERRY_SANDBOX_UID`
 или `BERRY_SANDBOX_GID`: код агента в песочнице не должен работать от root. В production пара
 `BERRY_SANDBOX_UID` и `BERRY_SANDBOX_GID` обязательна: без неё uid кода агента берётся у
-владельца каталога песочниц, а в контейнерном воркере это root.
+владельца каталога песочниц, а в контейнерном воркере это root. При заданном
+`BERRY_SANDBOX_EGRESS_PROXY_URL` в production обязателен выделенный секрет
+`BERRY_EGRESS_PROXY_POLICY_SECRET` (он же обязателен для сервиса `berry egress-proxy`, который
+изолирован от `BERRY_MASTER_KEY` и работает с принудительным `BERRY_EGRESS_PROXY_REQUIRE_POLICY_AUTH=true`).
 
 uid и gid кода агента в песочнице (`BERRY_SANDBOX_UID` и `BERRY_SANDBOX_GID`) задаются
 вместе: если задана только одна настройка, конфигурация отклоняется при старте в любом
@@ -279,31 +300,39 @@ root, а писать в него должен uid кода агента.
 Образ воркера содержит `git` и CLI `docker` (пакет `docker-cli`): без них песочница и
 git-тулзы недоступны — сокет без клиента контейнер не запускает.
 
-Мастер-ключ шифрует ключи провайдеров моделей: у каждого секрета свой ключ данных,
-зашифрованный мастер-ключом. Ротация мастер-ключа в Phase 2 не поддерживается.
+Мастер-ключ шифрует ключи провайдеров моделей, MCP-секреты и git-токены: у каждого секрета
+свой ключ данных (AES-256-GCM с контекстным AAD), зашифрованный активным мастер-ключом.
+Бесшовная ротация мастер-ключей выполняется через `BERRY_MASTER_KEYS` и команду `berry crypto rewrap`
+(генерация нового ключа — `berry crypto keygen`).
 
 ## Миграции
 
 ```bash
-make migrate                              # применить все миграции
-make migrate-down                         # откатить последнюю
-cd backend && uv run alembic revision -m "описание"   # создать новую
+make migrate                              # применить встроенные SQL-миграции через `berry migrate`
+cd backend && cargo run --bin berry -- migrate
+python3 scripts/ai/check_migrations.py    # статическая проверка безопасности SQL-миграций
 ```
 
-Миграции применяются отдельным шагом до запуска API и воркеров (сервис `migrate` в Compose).
-Readiness проверяет, что применённая ревизия совпадает с head.
+Миграции хранятся в `backend/sql_migrations/` (`0001_initial_schema.sql`, `0002_*.sql`, ...) и
+применяются отдельным шагом до запуска API и воркеров (сервис `migrate` в Compose под
+advisory lock). Схема эволюционирует по zero-downtime правилам expand/contract: разрушительные
+и тяжёлые по блокировкам операции (`DROP COLUMN`, `RENAME COLUMN`, `SET NOT NULL` без
+предварительного `CHECK ... NOT VALID` + `VALIDATE CONSTRAINT`, `CREATE INDEX` без `CONCURRENTLY`
+на существующих непартиционированных таблицах) статически блокируются `scripts/ai/check_migrations.py`
+(входит в `make check-ai`). Readiness проверяет, что версия схемы в `berry_schema_migrations`
+(или совместимая legacy-ревизия `alembic_version`) совпадает с ожидаемой.
 
 ## Тесты
 
 ```bash
-make test-unit           # без внешних зависимостей
-make test-integration    # нужен Postgres: make up или docker compose up -d postgres
+make test-unit           # быстрые Rust unit-тесты без БД (`cargo test --workspace --lib`)
+make test-integration    # Postgres integration-тесты (нужен Postgres: make up или docker compose up -d postgres)
 make e2e                 # браузерные тесты: сначала очищают данные dev-БД, затем Playwright
 ```
 
 Первый запуск e2e требует браузер: `cd frontend && pnpm exec playwright install chromium`.
 
-Сценарии чата агента и провайдеров работают на фиктивном провайдере из compose. Перед
+Сценарии чата агента и провайдеров работают на фиктивном провайдере из compose (`berry fake-provider`). Перед
 прогоном нужны сервис `fake-provider` и `BERRY_MASTER_KEY` в корневом `.env`: без мастер-ключа API
 не создаёт провайдеров и не отправляет сообщения. Адрес фиктивного провайдера для
 сценариев задаёт `BERRY_E2E_FAKE_PROVIDER_URL` (по умолчанию `http://fake-provider:8001/v1` —
@@ -313,38 +342,32 @@ make e2e                 # браузерные тесты: сначала оч�
 можно выполнить и из Playwright: `BERRY_E2E_RESET_DB=1 pnpm test:e2e`.
 
 Полный сценарий офиса «задача от CEO до приёмки» — отдельная браузерная спека
-`frontend/e2e/office-scenario.spec.ts`. Её запускает раннер: он готовит базу и миграции,
-ставит зависимости фронтенда и браузер Playwright, если их нет, поднимает сервисы стека,
-которых нет, и возвращает ненулевой код при падении сценария.
+`frontend/e2e/office-scenario.spec.ts`. Она запускается поверх поднятого `make up` стека
+(с `fake-provider`, `fake-git-host` и `fake-mcp`):
 
 ```bash
-cd backend && uv run python scripts/e2e_scenario.py
+make up
+make e2e-reset
+cd frontend && pnpm exec playwright test e2e/office-scenario.spec.ts
 ```
 
-Ручных шагов нет: нужен только Docker, код агента работает в песочнице. Свои порты раннер
-поднимает на `8500`–`8503`, а фронтенд — на `5173`, поэтому dev-стек не затрагивается.
-Занятые порты уводятся аргументами `--api-port`, `--provider-port`, `--git-host-port`,
-`--mcp-port`, `--frontend-port` и `--base-url`; порт фронтенда раннер передаёт Vite
-переменной `BERRY_E2E_FRONTEND_PORT`.
-
-Unit- и integration-тесты работают с тестовой БД `BERRY_TEST_DATABASE_URL` (по умолчанию
-`postgresql+asyncpg://berry:berry@localhost:5433/berry_test`): фикстура `apply_migrations`
-поднимает на ней схему и на время тестов переопределяет ею `BERRY_DATABASE_URL`. Поэтому
-в CI переменная задаётся явно — иначе тесты идут в локальный дефолт и не находят Postgres.
-Для отдельной тестовой БД поднимите второй Postgres и передайте его адрес:
+Unit-тесты (`make test-unit`) полностью изолированы от PostgreSQL и запускаются за секунды.
+Integration-тесты (`make test-integration`) выполняют `BERRY_RUN_INTEGRATION=1 cargo test -p berry-api --test postgres_integration -- --test-threads=1`
+против PostgreSQL (по умолчанию `BERRY_DATABASE_URL`, локально `postgresql://berry:berry@localhost:5433/berry`
+или выделенная тестовая БД `BERRY_TEST_DATABASE_URL`). Для отдельной тестовой БД передайте её адрес явно:
 
 ```bash
-BERRY_TEST_DATABASE_URL=postgresql+asyncpg://berry:berry@localhost:5433/berry_test make test-integration
+BERRY_DATABASE_URL=postgresql://berry:berry@localhost:5433/berry_test make test-integration
 ```
 
 ## Фиктивный провайдер и eval-набор
 
-Фиктивный провайдер — OpenAI-совместимый сервер без ключей: e2e-сценарии, eval-набор и ручная
-проверка не зависят от внешнего API.
+Фиктивный провайдер (`berry-fake-servers`, подкоманда `berry fake-provider`) — OpenAI-совместимый
+сервер без ключей: e2e-сценарии, eval-набор и ручная проверка не зависят от внешнего API.
 
 ```bash
 cd backend
-uv run python scripts/fake_provider.py --port 8001 --api-key fake-key
+cargo run --bin berry -- fake-provider --port 8001 --api-key fake-key
 ```
 
 Сервер отвечает на `GET /v1/models` (проверка подключения) и `POST /v1/chat/completions`
@@ -428,8 +451,8 @@ Eval-набор проверяет инварианты рантайма на н
 (`workflow.advance` и `workflow.node`) исполняет сам набор.
 
 ```bash
-make eval        # фиктивный провайдер поднимается внутри прогона
-cd backend && uv run python -m evals.runner --case stream_matches_message   # один сценарий
+make eval        # фиктивный провайдер поднимается внутри прогона (`berry eval --provider fake`)
+cd backend && cargo run --bin berry -- eval --provider fake --case stream_matches_message   # один сценарий
 ```
 
 Нужны Postgres (`make up` или `docker compose up -d postgres`), применённые миграции и
@@ -444,7 +467,7 @@ cd backend
 BERRY_EVAL_BASE_URL=https://api.example.com/v1 \
 BERRY_EVAL_API_KEY=<ключ> \
 BERRY_EVAL_MODEL=<идентификатор модели> \
-uv run python -m evals.runner --provider real
+cargo run --bin berry -- eval --provider real
 ```
 
 | Переменная | Назначение |
@@ -457,6 +480,7 @@ uv run python -m evals.runner --provider real
 
 Сценарии с управляемыми отказами зависят от фиктивного провайдера и на реальном API
 пропускаются.
+
 ## Линтеры и типы
 
 ```bash
@@ -464,26 +488,25 @@ make lint      # проверка
 make format    # автоисправление и форматирование
 ```
 
-Backend: ruff (линт и формат), mypy в строгом режиме. Frontend: eslint, prettier, tsc.
+Backend: `cargo fmt --all -- --check` и `cargo clippy --workspace --all-targets -- -D warnings`. Frontend: eslint, prettier, tsc.
 
 ## Частые проблемы
 
-- **Порт 5433 или 8000 занят.** Поменяйте левую часть маппинга портов в `deploy/compose.yaml`.
+- **Порт 5433 или 8000 занят.** Поменяйте левую часть маппинга портов в `deploy/compose.yaml` или задайте `BERRY_POSTGRES_PORT` / `BERRY_API_PORT`.
 - **`pnpm install` падает с `ERR_PNPM_IGNORED_BUILDS`.** pnpm 12 требует явного разрешения build-скриптов:
   список разрешённых пакетов хранится в `frontend/pnpm-workspace.yaml` (`allowBuilds`).
-- **Сборка образа не может скачать образ uv из GHCR.** Образ не используется: uv ставится из PyPI
-  внутри `python:3.12-slim` (см. `backend/Dockerfile`).
+- **Локальный `cargo` не найден в `PATH`.** Добавьте `~/.cargo/bin` в `PATH` (`export PATH="$HOME/.cargo/bin:$PATH"`). В Docker бинарники `berry` и `berry-sandbox-agent` собираются в `rust:1.88-slim-bookworm` с `--locked` (см. `backend/Dockerfile`).
 - **Readiness отвечает 503 с `migrations: outdated`.** Примените миграции: `make migrate`.
 - **Старые контейнеры мешают.** `make down` останавливает стек; `docker compose -f deploy/compose.yaml down -v`
   дополнительно удаляет данные Postgres.
 
-## Дополнительные настройки окружения (`app/core/config.py`)
+## Дополнительные настройки окружения (`backend/crates/berry-core/src/config.rs`)
 
 | Переменная окружения | По умолчанию | Назначение |
 |---|---|---|
-| `BERRY_DB_POOL_SIZE` | `10` | Базовый размер пула соединений SQLAlchemy |
-| `BERRY_DB_MAX_OVERFLOW` | `10` | Допустимое превышение пула соединений SQLAlchemy |
-| `BERRY_DB_ECHO` | `false` | Отладочный вывод SQL-запросов SQLAlchemy |
+| `BERRY_DB_POOL_SIZE` | `10` | Базовый размер пула соединений PostgreSQL (`sqlx`) |
+| `BERRY_DB_MAX_OVERFLOW` | `10` | Допустимое расширение пула соединений PostgreSQL (`sqlx`) |
+| `BERRY_DB_ECHO` | `false` | Отладочный вывод SQL-запросов |
 | `BERRY_SESSION_COOKIE_NAME` | `berry_session` | Имя `httpOnly` cookie пользовательской сессии |
 | `BERRY_CSRF_COOKIE_NAME` | `berry_csrf` | Имя cookie CSRF-токена |
 | `BERRY_SESSION_TTL_SECONDS` | `1209600` | Время жизни пользовательской сессии (14 суток) |

@@ -2,7 +2,7 @@
 
 Роли, права и правила аутентификации berry. Требования — в `openspec/specs/identity-access/spec.md`
 (после архивации change), решения — D6 и D7 в `design.md`. Единственное место проверки прав —
-policy-слой (`app/identity/policy.py`); обработчики роли не проверяют.
+policy-слой (`backend/crates/berry-identity/src/policy.rs`); обработчики роли не проверяют.
 
 ## Роли
 
@@ -192,7 +192,7 @@ owner, admin и member. Участник видит только свои уве
 ## Аутентификация
 
 - Локальные аккаунты: username (3–64 символа, латиница, цифры, `.`, `-`, `_`, регистр не важен) и пароль.
-- Пароль: argon2id с солью (`app/identity/passwords.py`), длина 12–256 символов. Открытый пароль
+- Пароль: argon2id с солью (`backend/crates/berry-identity/src/passwords.rs`), длина 12–256 символов. Открытый пароль
   не хранится, не логируется и не попадает в события.
 - Ответ на неверный username и на неверный пароль одинаковый: «Неверное имя пользователя или пароль».
 - Rate limit: не более 5 неудачных попыток за 5 минут по паре (username, источник); после этого
@@ -252,7 +252,7 @@ owner, admin и member. Участник видит только свои уве
   (`project_member.manage`); удаление участника из workspace очищает его записи `project_members`.
 - Смена собственного пароля (`POST /api/auth/password`) отзывает остальные сессии и все PAT пользователя.
 - Шифрование секретов at rest использует формат `v2.<kid>...` с ротацией через `BERRY_MASTER_KEYS` и
-  утилитой `python -m app.cli.crypto rewrap` (с обратной совместимостью legacy `v1.`).
+  командой `berry crypto rewrap` (с обратной совместимостью legacy `v1.`).
 
 К классу `audit` также относятся события конфигурации провайдеров моделей: `provider.created`,
 `provider.updated`, `provider.deleted`, `provider.model_created`, `provider.model_updated`,
@@ -289,20 +289,17 @@ owner, admin и member. Участник видит только свои уве
 
 ## Соответствие тестам
 
-| Что проверяется | Тест |
+| Что проверяется | Тест / проверка |
 |---|---|
-| Таблица прав в этом документе совпадает с policy-слоем | `scripts/check_docs.py --only access` |
-| Матрица прав по спецификации | `tests/unit/test_policy.py` |
-| Области прав токенов | `tests/unit/test_policy.py::test_scope_allows_enforces_token_scope` |
-| Хеширование пароля и отсутствие открытого пароля | `tests/unit/test_passwords.py`, `tests/integration/test_identity_bootstrap.py::test_password_is_never_stored_in_plaintext` |
-| Bootstrap и закрытая регистрация | `tests/integration/test_identity_bootstrap.py` |
-| Приглашения: одно использование, срок, отзыв | `tests/integration/test_identity_bootstrap.py` |
-| Вход, выход, сессии, httpOnly-cookie, CSRF | `tests/integration/test_identity_sessions.py` |
-| Rate limit и блокировка | `tests/integration/test_identity_rate_limit.py` |
-| Токены: хеш, область прав, отзыв, срок | `tests/integration/test_identity_tokens.py` |
-| Отказы в доступе и изоляция workspace | `tests/integration/test_identity_rbac_api.py` |
-| События аудита для всех действий доступа | `tests/integration/test_identity_audit.py` |
-| История сущности и изоляция чужого workspace | `tests/integration/test_event_log_api_reads.py` |
-| Активность workspace и пометка eventual | `tests/integration/test_event_log_api_reads.py::test_activity_marks_stale_projection_as_eventual` |
+| Таблица прав и событий аудита совпадает с policy-слоем | `python3 scripts/ai/check_docs.py --only access` |
+| Запрет проверок `.role` в обход policy-слоя | `python3 scripts/ai/check_arch.py` (`ARCH-BE-002`) |
+| Матрица прав и области прав токенов (`Action`, `TOKEN_SCOPES`) | `backend/crates/berry-identity/src/policy.rs` (`cargo test -p berry-identity --lib`) |
+| Хеширование пароля argon2id и отсутствие открытого пароля | `backend/crates/berry-identity/src/passwords.rs`, `backend/crates/berry-api/tests/postgres_integration.rs` |
+| Bootstrap, закрытая регистрация, приглашения | `backend/crates/berry-identity/src/auth.rs`, `backend/crates/berry-api/tests/postgres_integration.rs` |
+| Вход, выход, сессии, httpOnly-cookie, CSRF | `backend/crates/berry-api/src/routes/auth.rs`, `backend/crates/berry-api/tests/postgres_integration.rs` |
+| Rate limit и блокировка | `backend/crates/berry-identity/src/rate_limit.rs` |
+| Токены: хеш, область прав, отзыв, срок | `backend/crates/berry-identity/src/secrets.rs`, `backend/crates/berry-api/src/routes/tokens.rs` |
+| Отказы в доступе, изоляция workspace и restricted-проектов, аудит | `backend/crates/berry-identity/src/events.rs`, `backend/crates/berry-api/tests/postgres_integration.rs` |
+| История сущности, активность workspace и пометка eventual | `backend/crates/berry-events/src/reader.rs`, `backend/crates/berry-api/tests/postgres_integration.rs` |
 
-Запуск: `cd backend && uv run pytest tests/unit tests/integration`.
+Запуск: `make test-unit && make test-integration` (или `cd backend && cargo test -p berry-identity --lib`).

@@ -1,0 +1,22 @@
+[package]
+name = "berry-worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+berry-core.workspace = true
+berry-observability.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+sqlx.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+axum.workspace = true
+
+[lints]
+workspace = true

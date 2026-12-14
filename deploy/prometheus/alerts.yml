@@ -1,7 +1,7 @@
 # Правила алертов berry v2 (D14, 10.2).
 #
 # Каждое правило ссылается на метрику, которую приложение экспортирует (или встроенную `up`),
-# и проверяется тестом `backend/tests/unit/test_alert_rules.py` и `promtool check rules` в CI.
+# и экспортируется крейтом `berry-observability` (проверяется `promtool check rules` в CI).
 groups:
   - name: berry.hardening
     rules:

@@ -1,4 +1,4 @@
-# Базовая топология berry v2: без захардкоженных паролей, режима development и тестовых заглушек.
+# Базовая топология berry v2 (Rust): без захардкоженных паролей, режима development и тестовых заглушек.
 # Для разработки используйте compose.base.yaml + compose.dev.yaml (или compose.yaml),
 # для production — compose.base.yaml + compose.prod.yaml.
 name: ${COMPOSE_PROJECT_NAME:-berry}
@@ -8,6 +8,12 @@ x-api-build: &api-build
     context: ../backend
     dockerfile: Dockerfile
     target: api
+
+x-egress-build: &egress-build
+  build:
+    context: ../backend
+    dockerfile: Dockerfile
+    target: egress-proxy
 
 x-common-env: &common-env
   BERRY_ENVIRONMENT: ${BERRY_ENVIRONMENT:-}
@@ -20,6 +26,7 @@ x-common-env: &common-env
   BERRY_MASTER_KEYS: ${BERRY_MASTER_KEYS:-}
   BERRY_SANDBOX_EGRESS_PROXY_URL: ${BERRY_SANDBOX_EGRESS_PROXY_URL:-http://egress-proxy:3128}
   BERRY_SANDBOX_EGRESS_NETWORK: ${BERRY_SANDBOX_EGRESS_NETWORK:-berry-egress-net}
+  BERRY_EGRESS_PROXY_POLICY_SECRET: ${BERRY_EGRESS_PROXY_POLICY_SECRET:-}
 
 services:
   postgres:
@@ -42,7 +49,7 @@ services:
 
   migrate:
     <<: *api-build
-    command: ["alembic", "upgrade", "head"]
+    command: ["berry", "migrate"]
     environment:
       <<: *common-env
       BERRY_DATABASE_URL: ${BERRY_MIGRATION_DATABASE_URL:-${BERRY_DATABASE_URL:-}}
@@ -55,12 +62,17 @@ services:
 
   # Изолированный прокси выхода песочниц: НЕ получает BERRY_DATABASE_URL и BERRY_MASTER_KEY(S),
   # так как принимает трафик напрямую от недоверенных контейнеров на berry-egress-net.
+  # Получает только выделенный HMAC-секрет BERRY_EGRESS_PROXY_POLICY_SECRET для проверки
+  # per-request политики доменов в Proxy-Authorization.
   egress-proxy:
-    <<: *api-build
-    command: ["python", "-m", "app.tools.egress_proxy_main"]
+    <<: *egress-build
+    command: ["berry", "egress-proxy"]
     environment:
+      BERRY_ENVIRONMENT: ${BERRY_ENVIRONMENT:-}
       BERRY_EGRESS_PROXY_BIND_HOST: "0.0.0.0"
       BERRY_EGRESS_PROXY_PORT: "3128"
+      BERRY_EGRESS_PROXY_POLICY_SECRET: ${BERRY_EGRESS_PROXY_POLICY_SECRET:-}
+      BERRY_EGRESS_PROXY_REQUIRE_POLICY_AUTH: "true"
       BERRY_LOG_FORMAT: ${BERRY_LOG_FORMAT:-json}
       BERRY_LOG_LEVEL: ${BERRY_LOG_LEVEL:-INFO}
       BERRY_OTEL_ENABLED: ${BERRY_OTEL_ENABLED:-true}
@@ -72,7 +84,7 @@ services:
 
   api:
     <<: *api-build
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["berry", "api"]
     environment:
       <<: *common-env
       BERRY_OTEL_SERVICE_NAME: berry-api
@@ -82,17 +94,11 @@ services:
       migrate:
         condition: service_completed_successfully
     healthcheck:
-      test:
-        [
-          "CMD",
-          "python",
-          "-c",
-          "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3).status == 200 else 1)",
-        ]
+      test: ["CMD", "curl", "-fsS", "--max-time", "3", "http://127.0.0.1:8000/health/live"]
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 10s
+      start_period: 5s
     networks:
       - berry-internal
       - berry-external

@@ -4,7 +4,7 @@
 
 ## Карта репозитория
 
-- `backend/` — Python 3.12 / FastAPI сервер (`backend/AGENTS.md`): `backend/app/` (`core`, `api`, `events`, `identity`, `observability`, `worker`, `agent`, `tools`, `office`, `workflow`, `coo`), `backend/app/tools/sandbox/`, `backend/migrations/`, `backend/tests/`, `backend/evals/`, `backend/scripts/`.
+- `backend/` — Rust 2024 / Cargo workspace (`backend/AGENTS.md`, `backend/Cargo.toml`): `backend/crates/` (`berry-core`, `berry-observability`, `berry-events`, `berry-identity`, `berry-worker`, `berry-agent`, `berry-tools`, `berry-office`, `berry-workflow`, `berry-coo`, `berry-api`, `berry-fake-servers`, `berry-bin`, `berry-sandbox-agent`), `backend/sql_migrations/`.
 - `frontend/` — React 19 / TypeScript / Vite кокпит (`frontend/AGENTS.md`): `frontend/src/` (`app`, `assistant`, `surfaces`, `design`, `features`, `api`), `frontend/e2e/`.
 - `openspec/` — нормативные спецификации (`openspec/specs/`) и активные изменения (`openspec/changes/`, правила — `openspec/AGENTS.md`).
 - `memory-bank/` — оперативная память агентов: горячая сводка `memory-bank/activeContext.md`, изолированные заметки параллельных веток `memory-bank/streams/`, реестр граблей `memory-bank/lessons.md`, обзорные карточки проекта.

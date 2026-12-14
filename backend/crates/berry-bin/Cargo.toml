@@ -1,0 +1,41 @@
+[package]
+name = "berry-bin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "berry"
+path = "src/main.rs"
+
+[features]
+default = ["fake-servers"]
+fake-servers = ["dep:berry-fake-servers"]
+
+[dependencies]
+berry-core.workspace = true
+berry-events.workspace = true
+berry-identity.workspace = true
+berry-worker.workspace = true
+berry-agent.workspace = true
+berry-tools.workspace = true
+berry-office.workspace = true
+berry-workflow.workspace = true
+berry-coo.workspace = true
+berry-api.workspace = true
+berry-fake-servers = { workspace = true, optional = true }
+async-trait.workspace = true
+axum.workspace = true
+chrono.workspace = true
+clap.workspace = true
+rust_decimal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true
