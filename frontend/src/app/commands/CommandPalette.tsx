@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
-import { Dialog, Glyph, Kbd } from '../../design/components';
+import { Dialog, Glyph, Kbd, LiquidGlass } from '../../design/components';
 import { MOD_LABEL, fuzzyScore, hotkeyKeys, useCommands } from './commands-context';
 import type { Command, CommandGroup } from './commands-context';
 import './command-palette.css';
@@ -95,10 +95,13 @@ function PaletteView({ commands, onClose }: { commands: Command[]; onClose: () =
   return createPortal(
     <div
       className="bd-overlay"
+      data-liquid-ignore=""
       onMouseDown={(event) => event.target === event.currentTarget && onClose()}
     >
-      <div
-        className="palette bd-glass"
+      <LiquidGlass
+        preset="overlay"
+        zIndex={50}
+        className="palette"
         role="dialog"
         aria-modal="true"
         aria-label="Палитра команд"
@@ -169,7 +172,7 @@ function PaletteView({ commands, onClose }: { commands: Command[]; onClose: () =
             <Kbd keys={[MOD_LABEL, 'K']} /> закрыть
           </span>
         </footer>
-      </div>
+      </LiquidGlass>
     </div>,
     document.body,
   );

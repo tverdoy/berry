@@ -1,7 +1,8 @@
+import { useEffect } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { BrowserRouter } from 'react-router-dom';
+import { BrowserRouter, useLocation } from 'react-router-dom';
 
-import { ToastProvider } from '../design/components';
+import { LiquidGlassProvider, ToastProvider, useLiquidGlass } from '../design/components';
 import { AppRoutes } from './routes';
 import { SessionProvider } from './session/SessionProvider';
 import { ThemeProvider } from './theme/ThemeProvider';
@@ -16,18 +17,33 @@ const queryClient = new QueryClient({
   },
 });
 
-/** Точка входа приложения: React Query, тема, тосты, роутер и провайдер сессии. */
+/** Дебаунсенный переснимок активных оптических линз при смене маршрута. */
+function LiquidGlassRouteSync() {
+  const location = useLocation();
+  const { requestRecapture } = useLiquidGlass();
+
+  useEffect(() => {
+    requestRecapture();
+  }, [location.pathname, location.search, requestRecapture]);
+
+  return null;
+}
+
+/** Точка входа приложения: React Query, тема, оптическое стекло, тосты, роутер и сессия. */
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
-        <ToastProvider>
-          <BrowserRouter>
-            <SessionProvider>
-              <AppRoutes />
-            </SessionProvider>
-          </BrowserRouter>
-        </ToastProvider>
+        <LiquidGlassProvider>
+          <ToastProvider>
+            <BrowserRouter>
+              <LiquidGlassRouteSync />
+              <SessionProvider>
+                <AppRoutes />
+              </SessionProvider>
+            </BrowserRouter>
+          </ToastProvider>
+        </LiquidGlassProvider>
       </ThemeProvider>
     </QueryClientProvider>
   );

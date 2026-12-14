@@ -1,6 +1,10 @@
+import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 
-import { DitherArt, Glyph } from '../../design/components';
+import { DitherArt, Glyph, LiquidGlass, useLiquidGlass } from '../../design/components';
+
+/** Частота мягкой синхронизации оптического снимка поверх анимированного `DitherArt` (~2 Гц). */
+const AUTH_ART_RECAPTURE_MS = 500;
 
 export interface AuthShellProps {
   eyebrow: string;
@@ -12,9 +16,38 @@ export interface AuthShellProps {
 
 /**
  * Брендированный экран входа, установки и приглашения (спека `app-shell`):
- * слева форма на бумаге, справа дизер-иллюстрация.
+ * слева высококонтрастная форма, справа дизер-иллюстрация с оптически преломляющей подписью.
  */
 export function AuthShell({ eyebrow, title, subtitle, children, footer }: AuthShellProps) {
+  const artRef = useRef<HTMLElement>(null);
+  const { effectiveMode, requestRecapture } = useLiquidGlass();
+
+  useEffect(() => {
+    const node = artRef.current;
+    if (effectiveMode !== 'optical' || !node) {
+      return undefined;
+    }
+    let visible = true;
+    const observer =
+      typeof IntersectionObserver !== 'undefined'
+        ? new IntersectionObserver((entries) => {
+            visible = entries.some((entry) => entry.isIntersecting);
+          })
+        : null;
+    observer?.observe(node);
+
+    const timer = window.setInterval(() => {
+      if (visible && !document.hidden) {
+        requestRecapture('.auth-art');
+      }
+    }, AUTH_ART_RECAPTURE_MS);
+
+    return () => {
+      window.clearInterval(timer);
+      observer?.disconnect();
+    };
+  }, [effectiveMode, requestRecapture]);
+
   return (
     <div className="auth-page">
       <section className="auth-panel">
@@ -39,9 +72,9 @@ export function AuthShell({ eyebrow, title, subtitle, children, footer }: AuthSh
         </p>
       </section>
 
-      <aside className="auth-art" aria-hidden="true">
+      <aside ref={artRef} className="auth-art" aria-hidden="true">
         <DitherArt />
-        <div className="auth-art__caption bd-glass">
+        <LiquidGlass preset="hero" snapshot=".auth-art" fluid className="auth-art__caption">
           <p className="auth-art__title">Агенты работают. Решения — за вами.</p>
           <ul className="auth-art__log">
             <li>
@@ -54,7 +87,7 @@ export function AuthShell({ eyebrow, title, subtitle, children, footer }: AuthSh
               <span className="auth-art__tag">PR</span> feat/board → review
             </li>
           </ul>
-        </div>
+        </LiquidGlass>
       </aside>
     </div>
   );

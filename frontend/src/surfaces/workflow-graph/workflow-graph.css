@@ -119,6 +119,7 @@
 /* ---------- Холст @xyflow/react + Dagre ---------- */
 
 .wf-graph__flow-stage {
+  position: relative;
   width: 100%;
   height: var(--size-flow-stage);
   border: var(--border-width) solid var(--color-border);
@@ -127,25 +128,46 @@
   overflow: hidden;
 }
 
-.wf-graph__flow-stage .react-flow__controls {
+.wf-graph__controls {
+  position: absolute;
+  left: var(--space-3);
+  bottom: var(--space-3);
+  z-index: var(--z-sticky);
+  display: flex;
+  flex-direction: column;
   border: var(--border-width) solid var(--glass-border-strong);
   border-radius: var(--radius-md);
-  background-color: var(--glass-bg);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
-  backdrop-filter: var(--glass-blur-sm);
-  box-shadow: var(--shadow-glass-sm);
   overflow: hidden;
 }
 
-.wf-graph__flow-stage .react-flow__controls-button {
-  border-bottom: var(--border-width) solid var(--color-border);
+.wf-graph__controls-btn {
+  display: grid;
+  place-items: center;
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
+  padding: 0;
+  border: 0;
+  border-bottom: var(--border-width) solid var(--glass-border);
   background: transparent;
   color: var(--color-text);
-  fill: currentColor;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
 }
 
-.wf-graph__flow-stage .react-flow__controls-button:hover {
-  background: var(--color-surface-sunken);
+.wf-graph__controls-btn:last-child {
+  border-bottom: 0;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .wf-graph__controls-btn:hover {
+    background: var(--color-surface-sunken);
+    color: var(--color-accent-text);
+  }
 }
 
 .wf-graph__flow-stage .react-flow__edge-textbg {

@@ -30,6 +30,19 @@ export default defineConfig(() => {
       },
     },
     preview: { port: previewPort, strictPort: true },
-    build: { outDir: 'dist', sourcemap: true },
+    build: {
+      outDir: 'dist',
+      sourcemap: true,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules/liquid-gl')) {
+              return 'liquid-gl';
+            }
+            return undefined;
+          },
+        },
+      },
+    },
   };
 });

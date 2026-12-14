@@ -63,3 +63,23 @@ export { Tooltip } from './Tooltip';
 export type { TooltipProps } from './Tooltip';
 export { MarkdownView } from './MarkdownView';
 export type { MarkdownViewProps } from './MarkdownView';
+export { LiquidGlass } from '../liquid-gl/LiquidGlass';
+export type {
+  LiquidGlassElement,
+  LiquidGlassProps,
+  LiquidGlassState,
+} from '../liquid-gl/LiquidGlass';
+export { LiquidGlassProvider } from '../liquid-gl/LiquidGlassProvider';
+export type { LiquidGlassProviderProps } from '../liquid-gl/LiquidGlassProvider';
+export {
+  LIQUID_GLASS_LABELS,
+  LIQUID_GLASS_STORAGE_KEY,
+  useLiquidGlass,
+} from '../liquid-gl/liquid-glass-context';
+export type {
+  LiquidGlassApi,
+  LiquidGlassEffectiveMode,
+  LiquidGlassPreference,
+} from '../liquid-gl/liquid-glass-context';
+export type { LiquidGlassFallback, LiquidGlassPreset } from '../liquid-gl/presets';
+export type { GraphicsBackend } from '../liquid-gl/loader';

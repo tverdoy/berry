@@ -256,9 +256,38 @@ test.describe('Дизайн-язык Liquid Glass + Dither DNA: исходник
     expect(darkColors.sort()).toEqual(lightColors.sort());
   });
 
-  test('в дизайн-системе нет растровых изображений', async () => {
+  test('в дизайн-системе нет растровых изображений и нет статических импортов liquid-gl вне loader.ts', async () => {
     expect(collectRasterFiles(DESIGN_DIR)).toEqual([]);
     expect(PATTERNS_TEXT).not.toContain('url(');
+
+    // Пакет `liquid-gl` должен подгружаться только ленивым динамическим import() из loader.ts.
+    const walkTs = (dir: string): string[] => {
+      const files: string[] = [];
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          files.push(...walkTs(full));
+        } else if (
+          /\.(ts|tsx)$/.test(entry.name) &&
+          !entry.name.endsWith('.d.ts') &&
+          !entry.name.endsWith('.test.tsx')
+        ) {
+          files.push(full);
+        }
+      }
+      return files;
+    };
+
+    const badImports: string[] = [];
+    for (const file of walkTs(path.join(FRONTEND_DIR, 'src'))) {
+      const rel = path.relative(FRONTEND_DIR, file);
+      if (rel === 'src/design/liquid-gl/loader.ts') continue;
+      const content = readFileSync(file, 'utf8');
+      if (/^\s*import\s+(?!type\b)[^;\n]*from\s+['"]liquid-gl['"]/m.test(content)) {
+        badImports.push(rel);
+      }
+    }
+    expect(badImports).toEqual([]);
   });
 });
 
@@ -446,12 +475,102 @@ test.describe('Дизайн-язык Liquid Glass + Dither DNA: отрисова
     expect(reduced.backdrop).toBe('none');
     expect(reduced.bgImage).toBe('none');
     expect(reduced.bg.startsWith('rgb(')).toBe(true);
+    await expect(page.getByTestId('liquid-effective-mode')).toContainText('matte');
+    await expect(page.getByTestId('liquid-preset-hero')).toHaveAttribute(
+      'data-liquid-state',
+      'css',
+    );
     await cdp.send('Emulation.setEmulatedMedia', { features: [] });
   });
 
-  test('контраст текста на странице не ниже 4.5:1 в светлой и тёмной темах', async ({ page }) => {
+  test('витрина оптического стекла liquidGL показывает все 6 пресетов, переключается в CSS и деградирует при reduced-motion', async ({
+    page,
+  }) => {
+    await expect(page.getByTestId('liquid-gl-stage')).toBeVisible();
+    await expect(page.getByTestId('liquid-backend')).toBeVisible();
+    for (const preset of ['hero', 'overlay', 'popover', 'pill', 'dock', 'accent']) {
+      await expect(page.getByTestId(`liquid-preset-${preset}`)).toHaveAttribute(
+        'data-liquid-preset',
+        preset,
+      );
+    }
+
+    // Пользовательское переключение в упрощённый CSS-режим сохраняется между перезагрузками.
+    await page.getByTestId('preview-liquid-css').click();
+    await expect(page.getByTestId('liquid-effective-mode')).toContainText('css');
+    await expect(page.getByTestId('liquid-preset-hero')).toHaveAttribute(
+      'data-liquid-state',
+      'css',
+    );
+
+    await page.reload();
+    await expect(page.getByTestId('liquid-effective-mode')).toContainText('css');
+
+    // Возврат в авто-режим и проверка деградации при prefers-reduced-motion.
+    await page.getByTestId('preview-liquid-auto').click();
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(page.getByTestId('liquid-effective-mode')).toContainText('css');
+    await expect(page.getByTestId('liquid-preset-overlay')).toHaveAttribute(
+      'data-liquid-state',
+      'css',
+    );
+  });
+
+  test('при отключённом WebGL (__liquidGLNoWebGL__) чанк liquid-gl не загружается и стекло остаётся на CSS', async ({
+    context,
+  }) => {
+    const cleanPage = await context.newPage();
+    try {
+      const liquidGlRequests: string[] = [];
+      cleanPage.on('request', (request) => {
+        if (
+          /(?:node_modules\/.*liquid-gl|\/liquid-gl(?:-[^/]+)?\.js|liquidGL\.js)/i.test(
+            request.url(),
+          )
+        ) {
+          liquidGlRequests.push(request.url());
+        }
+      });
+      await cleanPage.addInitScript('window.__liquidGLNoWebGL__ = true;');
+      await cleanPage.goto(PREVIEW_PATH);
+      await expect(cleanPage.getByTestId('design-system-preview')).toBeVisible();
+      await expect(cleanPage.getByTestId('liquid-backend')).toContainText('css');
+      await expect(cleanPage.getByTestId('liquid-effective-mode')).toContainText('css');
+      await expect(cleanPage.getByTestId('liquid-preset-hero')).toHaveAttribute(
+        'data-liquid-state',
+        'css',
+      );
+      expect(liquidGlRequests).toEqual([]);
+    } finally {
+      await cleanPage.close();
+    }
+  });
+
+  test('контраст текста на странице не ниже 4.5:1 в светлой и тёмной темах (включая активное оптическое стекло)', async ({
+    page,
+  }) => {
     for (const colorScheme of ['light', 'dark'] as const) {
-      await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
+      await page.emulateMedia({ colorScheme, reducedMotion: 'no-preference' });
+      await page.getByTestId('liquid-gl-stage').scrollIntoViewIfNeeded();
+
+      // Если доступен GPU, проверяем, что активный <canvas> строго под карточками (не перекрывает текст).
+      const modeText = await page.getByTestId('liquid-effective-mode').textContent();
+      if (modeText?.includes('optical')) {
+        await expect(page.getByTestId('liquid-preset-hero')).toHaveAttribute(
+          'data-liquid-state',
+          'active',
+        );
+        const layering = await page.evaluate<{ hostZ: number; canvasZ: number }>(
+          '(() => {' +
+            ' const host = document.querySelector(\'[data-testid="liquid-preset-hero"]\');' +
+            " const canvas = document.querySelector('canvas[data-liquid-ignore]');" +
+            ' const hostZ = host ? Number.parseInt(getComputedStyle(host).zIndex, 10) : 0;' +
+            ' const canvasZ = canvas ? Number.parseInt(getComputedStyle(canvas).zIndex, 10) : -1;' +
+            ' return { hostZ, canvasZ };' +
+            '})()',
+        );
+        expect(layering.hostZ).toBeGreaterThan(layering.canvasZ);
+      }
 
       const samples = await page.evaluate<TextSample[]>(TEXT_SAMPLES);
       expect(samples.length).toBeGreaterThan(0);

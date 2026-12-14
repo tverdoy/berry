@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 import type { GlyphName } from '../glyphs';
+import { LiquidGlass } from '../liquid-gl/LiquidGlass';
 import { Glyph } from './Glyph';
 import { ToastContext } from './toast-context';
 import type { ToastInput, ToastTone } from './toast-context';
@@ -43,7 +44,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     <ToastContext.Provider value={api}>
       {children}
       {createPortal(
-        <div className="bd-toaster" role="region" aria-label="Уведомления о действиях">
+        <div
+          className="bd-toaster"
+          data-liquid-ignore=""
+          role="region"
+          aria-label="Уведомления о действиях"
+        >
           <ol className="bd-toaster__list" aria-live="polite" aria-relevant="additions">
             {items.map((item) => (
               <ToastView key={item.id} item={item} onDismiss={dismiss} />
@@ -75,8 +81,11 @@ function ToastView({ item, onDismiss }: { item: ToastItem; onDismiss: (id: numbe
 
   const tone = item.tone ?? 'neutral';
   return (
-    <li
-      className={`bd-toast bd-toast--${tone} bd-glass`}
+    <LiquidGlass
+      as="li"
+      preset="pill"
+      zIndex={60}
+      className={`bd-toast bd-toast--${tone}`}
       data-testid="toast"
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
@@ -98,6 +107,6 @@ function ToastView({ item, onDismiss }: { item: ToastItem; onDismiss: (id: numbe
       >
         <Glyph name="close" size="sm" />
       </button>
-    </li>
+    </LiquidGlass>
   );
 }

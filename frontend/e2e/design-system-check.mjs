@@ -550,13 +550,14 @@ export function checkPalette(tokensText) {
     const dark = resolveAll(darkAttrRaw);
     const darkMedia = resolveAll(darkMediaRaw);
 
-    // Все цветовые, стеклянные (кроме blur) и теневые токены светлой темы переопределены в обеих тёмных ветках.
+    // Все цветовые, стеклянные (кроме blur), оптические (`liquid-*`) и теневые токены светлой темы переопределены в обеих тёмных ветках.
     const themedTokens = (tokens) =>
         [...tokens.keys()]
             .filter(
                 (name) =>
                     name.startsWith('color-') ||
                     name.startsWith('shadow-') ||
+                    name.startsWith('liquid-') ||
                     name === 'canvas-ambient' ||
                     (name.startsWith('glass-') && !name.startsWith('glass-blur-')),
             )
@@ -844,10 +845,23 @@ export function checkPalette(tokensText) {
             }
         }
 
-        // Композитный контраст текста на всех трёх уровнях «Жидкого стекла» поверх color-bg.
+        // Композитный контраст текста на всех трёх уровнях CSS-стекла и всех оптических токенах `--liquid-*` поверх color-bg.
         const baseBg = parseHexColor(tokens.get('color-bg') ?? '');
         if (baseBg) {
-            for (const glassName of ['glass-bg-subtle', 'glass-bg', 'glass-bg-accent']) {
+            const glassLayers = [
+                'glass-bg-subtle',
+                'glass-bg',
+                'glass-bg-accent',
+                'liquid-tint-hero',
+                'liquid-tint-overlay',
+                'liquid-tint-popover',
+                'liquid-tint-pill',
+                'liquid-tint-dock',
+                'liquid-tint-accent',
+                'liquid-veil',
+                'liquid-veil-accent',
+            ];
+            for (const glassName of glassLayers) {
                 const glassRgba = parseRgbaColor(tokens.get(glassName) ?? '');
                 if (!glassRgba) {
                     push(

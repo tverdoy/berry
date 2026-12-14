@@ -5,7 +5,16 @@ import { NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-route
 import { fetchProjectQueueCount } from '../../api/office';
 import type { Project, Role } from '../../api/types';
 import { fetchProjects } from '../../features/projects/api';
-import { Alert, Glyph, Kbd, PanelErrorBoundary, Popover } from '../../design/components';
+import {
+  Alert,
+  Glyph,
+  Kbd,
+  LIQUID_GLASS_LABELS,
+  PanelErrorBoundary,
+  Popover,
+  useLiquidGlass,
+} from '../../design/components';
+import type { LiquidGlassPreference } from '../../design/components';
 import type { GlyphName } from '../../design/glyphs';
 import { CommandPalette, ShortcutsDialog } from '../commands/CommandPalette';
 import { MOD_LABEL, useCommands, useRegisterCommands } from '../commands/commands-context';
@@ -78,6 +87,7 @@ function Shell() {
   const location = useLocation();
   const { setPaletteOpen } = useCommands();
   const { mode, setMode } = useTheme();
+  const { preference: glassPreference, setPreference: setGlassPreference } = useLiquidGlass();
   const [collapsed, setCollapsed] = useState(readCollapsed);
 
   const sectionMatch = useMatch('/workspaces/:workspaceId/*');
@@ -270,6 +280,17 @@ function Shell() {
         run: () => setMode(value),
       });
     });
+    (['auto', 'css'] as LiquidGlassPreference[]).forEach((value) => {
+      list.push({
+        id: `liquid-glass:${value}`,
+        title: `Оптическое стекло: ${LIQUID_GLASS_LABELS[value]}`,
+        group: 'Действия',
+        glyph: 'spark',
+        keywords: 'стекло liquid glass webgl webgpu css оптика',
+        hint: glassPreference === value ? 'сейчас' : undefined,
+        run: () => setGlassPreference(value),
+      });
+    });
     list.push({
       id: 'sidebar:toggle',
       title: collapsed ? 'Развернуть боковую панель' : 'Свернуть боковую панель',
@@ -297,9 +318,11 @@ function Shell() {
     activeWorkspaceId,
     activeProject,
     mode,
+    glassPreference,
     collapsed,
     navigate,
     setMode,
+    setGlassPreference,
     toggleCollapsed,
   ]);
   useRegisterCommands('shell', commands);
@@ -501,9 +524,10 @@ function SidebarLink({ item, pathname }: { item: NavItem; pathname: string }) {
 
 const THEME_GLYPH: Record<ThemeMode, GlyphName> = { light: 'sun', dark: 'moon', system: 'system' };
 
-/** Переключатель темы: светлая, тёмная, системная (спека `design-language`). */
+/** Переключатель темы и режима оптического стекла (спеки `design-language`, `app-shell`). */
 function ThemeSwitcher() {
   const { mode, setMode } = useTheme();
+  const { preference, setPreference } = useLiquidGlass();
   return (
     <Popover
       label={`Тема: ${THEME_LABELS[mode].toLowerCase()}`}
@@ -519,7 +543,7 @@ function ThemeSwitcher() {
       }
     >
       {(close) => (
-        <div className="bd-menu" role="menu" aria-label="Тема интерфейса">
+        <div className="bd-menu" role="menu" aria-label="Тема и оформление интерфейса">
           <div className="bd-menu__label">Тема</div>
           {(['light', 'dark', 'system'] as ThemeMode[]).map((value) => (
             <button
@@ -536,6 +560,25 @@ function ThemeSwitcher() {
             >
               <Glyph name={THEME_GLYPH[value]} size="sm" />
               {THEME_LABELS[value]}
+            </button>
+          ))}
+          <div className="bd-menu__separator" role="separator" />
+          <div className="bd-menu__label">Оптическое стекло</div>
+          {(['auto', 'css'] as LiquidGlassPreference[]).map((value) => (
+            <button
+              key={value}
+              type="button"
+              role="menuitemradio"
+              aria-checked={preference === value}
+              className="bd-menu__item"
+              data-liquid-option={value}
+              onClick={() => {
+                setPreference(value);
+                close();
+              }}
+            >
+              <Glyph name={value === 'auto' ? 'spark' : 'panel'} size="sm" />
+              {LIQUID_GLASS_LABELS[value]}
             </button>
           ))}
         </div>
