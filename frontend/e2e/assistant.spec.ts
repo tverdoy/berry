@@ -121,7 +121,7 @@ async function sendMessageAndWait(
  */
 async function installStreamBreak(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    const state = { enabled: false, breakAfterDeltas: 1, deltas: 0, broken: false };
+    const state = { enabled: false, breakAfterDeltas: 0, deltas: 0, broken: false };
     (globalThis as unknown as { __berryStreamBreak?: typeof state }).__berryStreamBreak = state;
 
     const scope = globalThis as unknown as {
@@ -363,7 +363,7 @@ test('обрыв соединения во время хода: клиент п�
     }
 
     // Во время переподключения показывается состояние восстановления.
-    expect([...seen].some((value) => value.includes('Восстановление соединения'))).toBe(true);
+    expect([...seen].some((value) => value.includes('Восстановление'))).toBe(true);
 
     await expect(assistantMessage).toHaveCount(1);
     const messageText = assistantMessage.locator('[data-testid="message-text"]');

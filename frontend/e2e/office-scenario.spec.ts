@@ -186,28 +186,27 @@ test('полный сценарий офиса: от CEO до приёмки ч�
       );
     }
 
-    // Модели офиса: у каждой роли свой сценарий шага.
+    // Модели офиса: у каждой роли свой сценарий шага в плейбуке feature_delivery.
     const models = await seedOfficeModels(api, csrf, workspaceId, {
       providerName: uniqueName('Фиктивный провайдер сценария офиса'),
       workspaceModel: 'fake-gpt',
       officeModels: [
-        'fake-office-handoff-analyst',
-        'fake-office-analyst-developer',
-        'fake-office-developer-pr',
-        'fake-office-ask-then-accept',
+        'fake-office-handoff-success',
+        'fake-office-developer-pr-success',
+        'fake-office-ask-then-handoff-success',
       ],
     });
-    await assignRoleModels(api, csrf, projectId, 'team_lead', [
-      models.idsByName['fake-office-handoff-analyst'],
+    await assignRoleModels(api, csrf, projectId, 'planner', [
+      models.idsByName['fake-office-handoff-success'],
     ]);
-    await assignRoleModels(api, csrf, projectId, 'analyst', [
-      models.idsByName['fake-office-analyst-developer'],
+    await assignRoleModels(api, csrf, projectId, 'engineer', [
+      models.idsByName['fake-office-developer-pr-success'],
     ]);
-    await assignRoleModels(api, csrf, projectId, 'developer', [
-      models.idsByName['fake-office-developer-pr'],
+    await assignRoleModels(api, csrf, projectId, 'reviewer', [
+      models.idsByName['fake-office-handoff-success'],
     ]);
-    await assignRoleModels(api, csrf, projectId, 'tester', [
-      models.idsByName['fake-office-ask-then-accept'],
+    await assignRoleModels(api, csrf, projectId, 'qa_e2e', [
+      models.idsByName['fake-office-ask-then-handoff-success'],
     ]);
 
     await signInOwner(page);
@@ -224,9 +223,9 @@ test('полный сценарий офиса: от CEO до приёмки ч�
     const taskId = await findProjectTaskByTitle(api, projectId, title);
     await waitForMainSessionIdle(api, workspaceId, projectId);
 
-    // CEO: задача передаётся руководителю команды.
+    // CEO: задача запускается по плейбуку feature_delivery (planner -> engineer -> reviewer -> qa_e2e -> human_approval).
     await input.fill(
-      `Передай задачу руководителю команды [office:handoff {"task_id": "${taskId}"}]`,
+      `Запусти задачу по плейбуку [office:handoff {"task_id": "${taskId}", "playbook_slug": "feature_delivery"}]`,
     );
     await assistantPanel(page).getByTestId('composer-send').click();
     await waitForMainSessionIdle(api, workspaceId, projectId);
@@ -261,19 +260,14 @@ test('полный сценарий офиса: от CEO до приёмки ч�
     await expect(surface(page).getByTestId('task-status')).toHaveAttribute('data-status', 'done');
     await waitForTaskStatus(api, taskId, ['done']);
 
-    // Цепочка ролей: каждый шаг передал задачу следующей роли офиса.
+    // Цепочка ролей плейбука feature_delivery: каждый узел завершился успешно.
     const steps = await fetchSteps(api, taskId);
     expect(steps.map((step) => step.role_key)).toEqual([
-      'team_lead',
-      'analyst',
-      'developer',
-      'tester',
-    ]);
-    expect(steps.map((step) => step.from_role)).toEqual([
-      'ceo',
-      'team_lead',
-      'analyst',
-      'developer',
+      'planner',
+      'engineer',
+      'reviewer',
+      'qa_e2e',
+      'human_approval',
     ]);
     expect(steps.every((step) => step.status === 'succeeded')).toBe(true);
 

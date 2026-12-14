@@ -332,13 +332,13 @@ test('уведомления: нет фонового 30с polling и списо
 
     // Фейковые часы подтверждают отсутствие старого 30-секундного таймера опроса.
     await page.clock.install({ time: new Date() });
-    await page.clock.pauseAt(new Date());
 
     await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/board`);
 
     // Первичная загрузка счётчика через React Query.
     await expect(page.getByTestId('notifications-unread-count')).toHaveText('1');
     const initialFetches = await waitStablePollCount(mock);
+    await page.clock.pauseAt(new Date());
 
     // За 65 секунд периодических опросов быть не должно: обновления идут через единый SSE.
     await page.clock.fastForward(65_000);
@@ -346,6 +346,7 @@ test('уведомления: нет фонового 30с polling и списо
     expect(mock.polls).toBe(initialFetches);
 
     // Поповер уведомлений открывается по клику и закрывается клавишей Escape.
+    await page.clock.resume();
     await page.getByTestId('notifications-trigger').click();
     await expect(page.getByTestId('notifications-list')).toBeVisible();
     await page.keyboard.press('Escape');

@@ -44,12 +44,11 @@ from app.tools.contracts import (
     SandboxSpec,
 )
 from app.tools.mcp.service import create_server
-from app.tools.models import AgentToolCall, SandboxRun
-from app.worker.models import STATUS_QUEUED, STATUS_RUNNING, Job
-from app.worker.queue import run_claimed_job
-from app.workflow.engine import WORKFLOW_ADVANCE_JOB, WORKFLOW_NODE_JOB
-from app.workflow.models import NodeAttempt, WorkflowPlan, WorkflowRun, WorkflowVersion
-from sqlalchemy import delete, select, text
+from app.tools.models import AgentToolCall, ProjectToolPolicy, SandboxRun
+from app.worker.models import Job
+from app.worker.queue import AGENT_QUEUE, WORKFLOW_QUEUE, claim, run_claimed_job
+from app.workflow.models import ExecutionRun, NodeExecution, WorkflowPlan, WorkflowVersion
+from sqlalchemy import delete, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # Секрет фиктивного MCP-сервера прогона: проверяется, что он не попадает в события.
@@ -535,26 +534,15 @@ class Harness:
         return processed
 
     async def _next_workflow_job(self) -> uuid.UUID | None:
-        """Следующая задача движка workflow в очереди; None — задач больше нет."""
+        """Следующая задача движка workflow/агента в очереди (через штатный `claim` с lease)."""
 
         async with session_scope() as session:
-            job = await session.scalar(
-                select(Job)
-                .where(
-                    Job.type.in_((WORKFLOW_ADVANCE_JOB, WORKFLOW_NODE_JOB)),
-                    Job.status == STATUS_QUEUED,
-                    Job.available_at <= datetime.now(UTC),
-                )
-                .order_by(Job.created_at)
-                .limit(1)
+            job = await claim(
+                session,
+                worker_id=EVAL_WORKER_ID,
+                queues=(WORKFLOW_QUEUE, AGENT_QUEUE),
             )
-            if job is None:
-                return None
-            # Задача берётся как в воркере: счётчик попыток растёт, статус меняется.
-            job.status = STATUS_RUNNING
-            job.attempts += 1
-            await session.flush()
-            return job.id
+            return job.id if job is not None else None
 
     async def tasks(self) -> list[Task]:
         """Задачи проекта прогона по порядку создания."""
@@ -598,25 +586,50 @@ class Harness:
             )
             return list(result.scalars().all())
 
-    async def workflow_runs(self, task_id: uuid.UUID) -> list[WorkflowRun]:
-        """Прогоны задачи по порядку создания."""
+    async def set_tool_policy(self, tool_name: str, mode: str) -> None:
+        """Задаёт политику встроенного тулза для проекта прогона."""
+
+        if self.project_id is None:
+            raise RuntimeError("Harness.setup() не вызван")
+        async with session_scope() as session:
+            existing = (
+                await session.execute(
+                    select(ProjectToolPolicy).where(
+                        ProjectToolPolicy.project_id == self.project_id,
+                        ProjectToolPolicy.tool_name == tool_name,
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing is not None:
+                existing.mode = mode
+            else:
+                session.add(
+                    ProjectToolPolicy(
+                        project_id=self.project_id,
+                        tool_name=tool_name,
+                        mode=mode,
+                    )
+                )
+
+    async def workflow_runs(self, task_id: uuid.UUID) -> list[ExecutionRun]:
+        """Прогоны задачи (`ExecutionRun`) по порядку создания."""
 
         async with session_scope() as session:
             result = await session.execute(
-                select(WorkflowRun)
-                .where(WorkflowRun.task_id == task_id)
-                .order_by(WorkflowRun.created_at)
+                select(ExecutionRun)
+                .where(ExecutionRun.task_id == task_id)
+                .order_by(ExecutionRun.created_at)
             )
             return list(result.scalars().all())
 
-    async def node_attempts(self, run_id: uuid.UUID) -> list[NodeAttempt]:
-        """Попытки нод прогона по порядку создания."""
+    async def node_attempts(self, run_id: uuid.UUID) -> list[NodeExecution]:
+        """Попытки узлов прогона (`NodeExecution`) по порядку создания."""
 
         async with session_scope() as session:
             result = await session.execute(
-                select(NodeAttempt)
-                .where(NodeAttempt.run_id == run_id)
-                .order_by(NodeAttempt.created_at, NodeAttempt.attempt)
+                select(NodeExecution)
+                .where(NodeExecution.run_id == run_id)
+                .order_by(NodeExecution.created_at, NodeExecution.attempt)
             )
             return list(result.scalars().all())
 
@@ -637,9 +650,28 @@ class Harness:
 
         async with session_scope() as session:
             result = await session.execute(
-                select(Approval).where(Approval.run_id == run_id).order_by(Approval.requested_at)
+                select(Approval)
+                .where(or_(Approval.execution_run_id == run_id, Approval.run_id == run_id))
+                .order_by(Approval.requested_at)
             )
             return list(result.scalars().all())
+
+    async def decide_approval_by_id(self, approval_id: uuid.UUID, decision: str) -> None:
+        """Принимает решение по подтверждению (в т.ч. безмодельному `human_approval`)."""
+
+        if self.workspace_id is None or self.owner_id is None:
+            raise RuntimeError("Harness.setup() не вызван")
+        async with session_scope() as session:
+            approval = await session.get(Approval, approval_id)
+            if approval is None:
+                raise AssertionError(f"Подтверждение {approval_id} не найдено")
+            await decide_approval(
+                session,
+                workspace_id=self.workspace_id,
+                approval=approval,
+                decision=decision,
+                decided_by=self.owner_id,
+            )
 
     async def turn(self, turn_id: uuid.UUID) -> AgentTurn:
         async with session_scope() as session:

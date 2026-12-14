@@ -304,15 +304,8 @@ test('сценарий Phase 5: задача от CEO до приёмки с д�
     const models = await seedOfficeModels(api, csrf, workspaceId, {
       providerName: uniqueName('Фиктивный провайдер прогона'),
       workspaceModel: 'fake-gpt',
-      officeModels: [
-        'fake-office-workflow-plan',
-        'fake-office-handoff-tester-success',
-        'fake-office-handoff-developer-rework',
-      ],
+      officeModels: ['fake-office-handoff-tester-success', 'fake-office-handoff-developer-rework'],
     });
-    await assignRoleModels(api, csrf, projectId, 'team_lead', [
-      models.idsByName['fake-office-workflow-plan'],
-    ]);
     await assignRoleModels(api, csrf, projectId, 'developer', [
       models.idsByName['fake-office-handoff-tester-success'],
     ]);
@@ -323,7 +316,7 @@ test('сценарий Phase 5: задача от CEO до приёмки с д�
     await signInOwner(page);
     await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/board`);
 
-    // Ассистент создаёт задачу и передаёт её руководителю команды.
+    // Ассистент создаёт задачу, затем активируется DAG-план прогона.
     const title = uniqueName('Задача прогона');
     const input = assistantPanel(page).getByTestId('composer-input');
     await input.fill(
@@ -333,11 +326,9 @@ test('сценарий Phase 5: задача от CEO до приёмки с д�
     const taskId = await findProjectTaskByTitle(api, projectId, title);
     await waitForMainSessionIdle(api, workspaceId, projectId);
 
-    await input.fill(`Передай задачу роли [office:handoff {"task_id": "${taskId}"}]`);
-    await assistantPanel(page).getByTestId('composer-send').click();
-    await waitForMainSessionIdle(api, workspaceId, projectId);
+    await createPlanVersion(api, csrf, taskId, PLANNED_DEFINITION);
 
-    // Руководитель команды сохраняет план тулзом, прогон доходит до ноды приёмки.
+    // Прогон проходит dev -> review (rework) -> fix -> approve и ждёт приёмку.
     const state = await waitForRun(api, taskId, waitsForAcceptance, 'нода приёмки ждёт человека');
     // Нода приёмки ждёт человека: прогон и попытка в статусе waiting_human (D9).
     expect(state.run.status).toBe('waiting_human');

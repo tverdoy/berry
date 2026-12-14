@@ -83,7 +83,7 @@ async def fake_provider_url(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[st
 
     port = _free_port()
     config = uvicorn.Config(
-        create_app(chunk_delay=0.01),
+        create_app(chunk_delay=0.03, chunk_size=10),
         host="127.0.0.1",
         port=port,
         log_level="warning",
@@ -95,6 +95,7 @@ async def fake_provider_url(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[st
         await asyncio.sleep(0.05)
 
     monkeypatch.setattr(get_settings(), "agent_allow_private_provider_urls", True)
+    monkeypatch.setattr(get_settings(), "agent_stream_batch_ms", 10)
 
     async def resolve_loopback(host: str) -> list[str]:
         return ["127.0.0.1"]

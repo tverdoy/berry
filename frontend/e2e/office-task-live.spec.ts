@@ -5,6 +5,7 @@ import {
   assignRoleModels,
   createApiContext,
   createProject,
+  createWorkflowVersion,
   ensureOwnerSession,
   getOwnerWorkspaceId,
   seedOfficeModels,
@@ -55,22 +56,6 @@ async function createTask(
   return body.id;
 }
 
-/** Шаг задачи, запущенный человеком: источник шага — `human`. */
-async function startStep(
-  api: APIRequestContext,
-  csrf: string,
-  taskId: string,
-  roleKey: string,
-): Promise<void> {
-  const response = await api.post(`/api/tasks/${taskId}/steps`, {
-    headers: { 'X-CSRF-Token': csrf },
-    data: { role_key: roleKey },
-  });
-  if (!response.ok()) {
-    throw new Error(`Шаг не запущен (${response.status()}): ${await response.text()}`);
-  }
-}
-
 test('поверхность задачи: ответ на вопрос, приёмка и обновление шага без перезагрузки', async ({
   page,
 }) => {
@@ -86,14 +71,27 @@ test('поверхность задачи: ответ на вопрос, при�
     const models = await seedOfficeModels(api, csrf, workspaceId, {
       providerName: uniqueName('Фиктивный провайдер живого обновления'),
       workspaceModel: 'fake-gpt',
-      officeModels: ['fake-office-ask-then-accept'],
+      officeModels: ['fake-office-ask-then-handoff-success'],
     });
-    await assignRoleModels(api, csrf, projectId, 'tester', [
-      models.idsByName['fake-office-ask-then-accept'],
+    await assignRoleModels(api, csrf, projectId, 'qa_e2e', [
+      models.idsByName['fake-office-ask-then-handoff-success'],
     ]);
 
     const taskId = await createTask(api, csrf, projectId, uniqueName('Задача живого обновления'));
-    await startStep(api, csrf, taskId, 'tester');
+    await createWorkflowVersion(api, csrf, taskId, {
+      start: 'qa',
+      nodes: [
+        { key: 'qa', type: 'agent', title: 'Проверка', role: 'qa_e2e' },
+        {
+          key: 'accept',
+          type: 'human_approval',
+          title: 'Приёмка',
+          summary: 'Результат готов к проверке.',
+        },
+      ],
+      edges: [{ from_key: 'qa', to_key: 'accept', condition: 'success' }],
+      limits: {},
+    });
 
     await signInOwner(page);
     await page.goto(`${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}`);

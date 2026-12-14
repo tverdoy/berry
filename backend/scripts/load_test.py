@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import multiprocessing
 import os
 import socket
 import statistics
@@ -37,6 +38,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from app.core.config import get_settings
 from app.core.context import Actor, context_scope
@@ -229,26 +231,6 @@ async def _publish_events(
     return published
 
 
-async def _read_events(
-    workspace_id: uuid.UUID,
-    deadline: float,
-    latencies: list[float],
-) -> int:
-    """Читает диапазон событий до истечения срока и возвращает число чтений."""
-
-    factory = get_session_factory()
-    scope = EventScope(workspace_ids=frozenset({workspace_id}))
-    reads = 0
-    while time.monotonic() < deadline:
-        started = time.perf_counter()
-        async with factory() as session:
-            await read_range(session, scope=scope, limit=1000)
-        latencies.append(time.perf_counter() - started)
-        reads += 1
-        await asyncio.sleep(READ_PAUSE_SECONDS)
-    return reads
-
-
 async def _count_events(workspace_id: uuid.UUID) -> int:
     """Число событий workspace: сверка с числом опубликованных."""
 
@@ -269,7 +251,46 @@ async def _cleanup() -> int:
         result = await session.execute(
             delete(Event).where(Event.idempotency_key.like(f"{KEY_PREFIX}%"))
         )
+        await session.execute(
+            text("DELETE FROM event_idempotency WHERE idempotency_key LIKE :prefix"),
+            {"prefix": f"{KEY_PREFIX}%"},
+        )
         return result.rowcount if isinstance(result, CursorResult) else 0
+
+
+def _run_readers_process(
+    workspace_id_str: str,
+    readers: int,
+    measure_event: Any,
+    stop_event: Any,
+    result_queue: Any,
+) -> None:
+    """Отдельный процесс читателей журнала: исключает конкуренцию за GIL с издателями."""
+
+    async def _run() -> list[float]:
+        settings = get_settings()
+        configure_logging(settings.model_copy(update={"log_level": "WARNING"}))
+        workspace_id = uuid.UUID(workspace_id_str)
+        factory = get_session_factory()
+        scope = EventScope(workspace_ids=frozenset({workspace_id}))
+        latencies: list[float] = []
+
+        async def _reader() -> None:
+            while not stop_event.is_set():
+                started = time.perf_counter()
+                async with factory() as session:
+                    await read_range(session, scope=scope, limit=1000)
+                if measure_event.is_set():
+                    latencies.append(time.perf_counter() - started)
+                await asyncio.sleep(READ_PAUSE_SECONDS)
+
+        try:
+            await asyncio.gather(*[_reader() for _ in range(readers)])
+        finally:
+            await dispose_engine()
+        return latencies
+
+    result_queue.put(asyncio.run(_run()))
 
 
 async def run_journal_profile(
@@ -282,24 +303,51 @@ async def run_journal_profile(
     """Профиль проверки журнала: публикация и чтение диапазоном."""
 
     workspace_id = uuid.uuid4()
+    reader_proc: Any = None
+    measure_event: Any = None
+    stop_event: Any = None
+    result_queue: Any = None
 
-    warmup_deadline = time.monotonic() + warmup_seconds
-    warmup_counts = await asyncio.gather(
-        *[_publish_events(workspace_id, warmup_deadline, []) for _ in range(publishers)]
-    )
-    warmup_published = sum(warmup_counts)
+    if readers > 0:
+        ctx = multiprocessing.get_context("spawn")
+        measure_event = ctx.Event()
+        stop_event = ctx.Event()
+        result_queue = ctx.Queue()
+        reader_proc = ctx.Process(
+            target=_run_readers_process,
+            args=(str(workspace_id), readers, measure_event, stop_event, result_queue),
+        )
+        reader_proc.start()
 
-    publish_latencies: list[float] = []
-    read_latencies: list[float] = []
-    deadline = time.monotonic() + duration_seconds
-    started = time.perf_counter()
-    results = await asyncio.gather(
-        *[_publish_events(workspace_id, deadline, publish_latencies) for _ in range(publishers)],
-        *[_read_events(workspace_id, deadline, read_latencies) for _ in range(readers)],
-    )
-    elapsed = time.perf_counter() - started
-    published = sum(results[:publishers])
-    throughput = published / elapsed if elapsed else 0.0
+    try:
+        warmup_deadline = time.monotonic() + warmup_seconds
+        warmup_counts = await asyncio.gather(
+            *[_publish_events(workspace_id, warmup_deadline, []) for _ in range(publishers)]
+        )
+        warmup_published = sum(warmup_counts)
+
+        publish_latencies: list[float] = []
+        if measure_event is not None:
+            measure_event.set()
+        deadline = time.monotonic() + duration_seconds
+        started = time.perf_counter()
+        results = await asyncio.gather(
+            *[_publish_events(workspace_id, deadline, publish_latencies) for _ in range(publishers)]
+        )
+        elapsed = time.perf_counter() - started
+        published = sum(results)
+        throughput = published / elapsed if elapsed else 0.0
+    finally:
+        read_latencies: list[float] = []
+        if stop_event is not None:
+            stop_event.set()
+        if reader_proc is not None:
+            if result_queue is not None:
+                read_latencies = await asyncio.to_thread(result_queue.get, True, 30)
+            await asyncio.to_thread(reader_proc.join, 10)
+            if reader_proc.is_alive():
+                reader_proc.terminate()
+                await asyncio.to_thread(reader_proc.join, 5)
 
     events_in_workspace = await _count_events(workspace_id)
     deleted = await _cleanup()
@@ -440,7 +488,11 @@ async def _prepare_office_turn(harness: object, *, role: str, content: str) -> u
         AgentSession,
         AgentTurn,
     )
+    from app.agent.turns import RUN_TURN_JOB
+    from app.office.contracts import STEP_RUNNING
+    from app.office.steps import start_human_step
     from app.office.tasks import create_task
+    from app.worker.queue import AGENT_QUEUE, enqueue
 
     workspace_id = harness.workspace_id  # type: ignore[attr-defined]
     project_id = harness.project_id  # type: ignore[attr-defined]
@@ -452,10 +504,17 @@ async def _prepare_office_turn(harness: object, *, role: str, content: str) -> u
             title="Задача нагрузки офиса",
             description="Задача профиля нагрузки офиса.",
         )
+        step = await start_human_step(
+            session,
+            workspace_id=workspace_id,
+            task=task,
+            role_key=role,
+        )
         agent_session = AgentSession(
             workspace_id=workspace_id,
             project_id=project_id,
             task_id=task.id,
+            step_id=step.id,
             title=f"Роль {role}",
             kind=SESSION_KIND_ROLE,
             role_key=role,
@@ -465,12 +524,22 @@ async def _prepare_office_turn(harness: object, *, role: str, content: str) -> u
         turn = AgentTurn(session_id=agent_session.id, status=TURN_QUEUED)
         session.add(turn)
         await session.flush()
+        step.session_id = agent_session.id
+        step.turn_id = turn.id
+        step.status = STEP_RUNNING
+        step.started_at = datetime.now(UTC)
         await add_message(
             session,
             agent_session=agent_session,
             role=MESSAGE_ROLE_USER,
             content=content,
             turn_id=turn.id,
+        )
+        await enqueue(
+            session,
+            type=RUN_TURN_JOB,
+            payload={"turn_id": str(turn.id), "session_id": str(agent_session.id)},
+            queue=AGENT_QUEUE,
         )
         return turn.id
 

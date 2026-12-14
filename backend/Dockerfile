@@ -7,8 +7,8 @@ COPY sandbox_agent ./sandbox_agent
 RUN mkdir -p /out \
     && if [ -f sandbox_agent/go.mod ]; then \
          cd sandbox_agent \
-         && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /out/berry-sandbox-agent-linux-amd64 ./cmd/berry-sandbox-agent \
-         && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o /out/berry-sandbox-agent-linux-arm64 ./cmd/berry-sandbox-agent; \
+         && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/berry-sandbox-agent-linux-amd64 . \
+         && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o /out/berry-sandbox-agent-linux-arm64 .; \
        fi
 
 # Этап 2: общая Python-база с зависимостями.

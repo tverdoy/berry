@@ -32,6 +32,7 @@ EXPECTED_ROUTES: dict[str, set[str]] = {
     f"{PROJECT_PREFIX}/tools": {"GET"},
     f"{PROJECT_PREFIX}/tools/{{tool_name}}": {"PUT"},
     f"{PROJECT_PREFIX}/repository": {"GET", "PUT", "DELETE"},
+    f"{PROJECT_PREFIX}/repository/check": {"POST"},
     f"{PROJECT_PREFIX}/mcp-servers": {"GET", "POST"},
     f"{PROJECT_PREFIX}/mcp-servers/{{id}}": {"PATCH", "DELETE"},
     f"{PROJECT_PREFIX}/mcp-servers/{{id}}/check": {"POST"},

@@ -288,7 +288,7 @@ async def test_second_decision_is_conflict(
     )
 
     assert second.status_code == 409
-    assert second.json()["error"]["code"] == "conflict"
+    assert second.json()["error"]["code"] == "imp_already_decided"
     # Первое решение остаётся в журнале, второе событие не публикуется.
     events = await read_events(db_session, event_type="imp.decided")
     assert len(events) == 1
@@ -467,9 +467,9 @@ async def test_convert_requires_accepted_improvement(
     )
 
     assert first.status_code == 409
-    assert first.json()["error"]["code"] == "conflict"
+    assert first.json()["error"]["code"] == "imp_not_accepted"
     assert second.status_code == 409
-    assert second.json()["error"]["code"] == "conflict"
+    assert second.json()["error"]["code"] == "imp_already_converted"
 
 
 async def test_convert_requires_task_create_scope(

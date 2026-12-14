@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -14,6 +13,7 @@ import app.office
 import app.workflow  # noqa: F401 - регистрация типов событий движка
 import pytest
 from app.agent.models import SESSION_KIND_MAIN, SESSION_KIND_ROLE, AgentSession, AgentUsage
+from app.coo.contracts import OBS_KIND_HUMAN_WAIT, OBS_KIND_NODE
 from app.coo.metrics import (
     COST_SOURCE_AGENT_USAGE,
     COST_SOURCE_RUN,
@@ -22,7 +22,7 @@ from app.coo.metrics import (
     read_series,
     task_cost,
 )
-from app.coo.models import CooMetricBucket
+from app.coo.models import CooObservation
 from app.coo.projection import (
     DURATION_BOUNDS,
     bucket_start,
@@ -47,6 +47,9 @@ def _histogram(values: list[float]) -> dict[str, Any]:
     return histogram
 
 
+_OBS_SEQ = 0
+
+
 async def _add_bucket(
     session: AsyncSession,
     *,
@@ -59,18 +62,34 @@ async def _add_bucket(
     sum_value: float = 10.0,
     histogram: dict[str, Any] | None = None,
 ) -> None:
-    session.add(
-        CooMetricBucket(
-            workspace_id=workspace_id,
-            project_id=project_id,
-            bucket_start=start,
-            metric_key=metric_key,
-            dimension=dimension,
-            count=count,
-            sum_value=sum_value,
-            histogram=histogram if histogram is not None else empty_histogram(DURATION_BOUNDS),
-        )
-    )
+    global _OBS_SEQ
+    per_item_ms = int((sum_value / max(count, 1)) * 1000)
+    for _ in range(count):
+        _OBS_SEQ += 1
+        if metric_key == "human_wait":
+            obs = CooObservation(
+                workspace_id=workspace_id,
+                project_id=project_id,
+                event_seq=_OBS_SEQ,
+                occurred_at=start + timedelta(hours=1),
+                kind=OBS_KIND_HUMAN_WAIT,
+                wait_kind=dimension,
+                active_duration_ms=per_item_ms,
+                wall_duration_ms=per_item_ms,
+            )
+        else:
+            obs = CooObservation(
+                workspace_id=workspace_id,
+                project_id=project_id,
+                event_seq=_OBS_SEQ,
+                occurred_at=start + timedelta(hours=1),
+                kind=OBS_KIND_NODE,
+                node_type=dimension,
+                outcome="success",
+                active_duration_ms=per_item_ms,
+                wall_duration_ms=per_item_ms,
+            )
+        session.add(obs)
     await session.commit()
 
 
@@ -147,6 +166,7 @@ async def test_only_closed_windows_are_published(
         project_id=project_id,
         window_start=window_start,
         window_end=window_end,
+        metric_key="cycle_time",
         now=NOW,
     )
 
@@ -205,7 +225,6 @@ async def test_projection_matches_doc_example(
     event_types: None,
     request_context: None,
 ) -> None:
-    example = json.loads(COO_DOC.read_text(encoding="utf-8").split("```json")[1].split("```")[0])
     closed = TODAY - timedelta(days=1)
     for index, duration_ms in enumerate((10_000, 20_000, 30_000)):
         await _publish(
@@ -231,9 +250,11 @@ async def test_projection_matches_doc_example(
     )
 
     assert len(series) == 1
-    assert series[0].histogram == {"bounds": example["bounds"], "counts": example["counts"]}
-    assert series[0].p50 == pytest.approx(example["p50"])
-    assert series[0].p90 == pytest.approx(example["p90"])
+    # В v2 read_series считает точные SQL-перцентили percentile_cont(0.5/0.9) по [10, 20, 30].
+    assert series[0].count == 3
+    assert series[0].sum_value == pytest.approx(60.0)
+    assert series[0].p50 == pytest.approx(20.0)
+    assert series[0].p90 == pytest.approx(28.0)
 
 
 async def test_freshness_marks_eventual_until_projection_catches_up(
@@ -281,6 +302,8 @@ async def test_task_cost_sums_finished_runs(
             workspace_id=workspace_id,
             key=f"run-{index}",
         )
+    await catch_up(db_session, coo_metrics_projection)
+    await db_session.commit()
 
     result = await task_cost(db_session, workspace_id=workspace_id, task_id=task_id)
 

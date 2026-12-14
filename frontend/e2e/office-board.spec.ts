@@ -112,7 +112,7 @@ test('доска проекта: задачи по статусам, карто�
     await expect(activeColumn).toBeVisible();
     const activeCard = activeColumn.getByTestId(`task-card-${activeTaskId}`);
     await expect(activeCard).toContainText('Задача в работе');
-    await expect(activeCard).toContainText('Роль: Разработчик');
+    await expect(activeCard).toContainText('Роль: Инженер');
     // Состояние активного шага: воркер мог уже взять шаг в работу (задача 8.4).
     await expect(activeCard).toContainText(/в очереди|выполняется/);
 

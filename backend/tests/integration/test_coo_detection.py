@@ -20,6 +20,7 @@ from app.agent.models import (
     AgentSession,
     AgentTurn,
 )
+from app.coo.contracts import OBS_KIND_NODE
 from app.coo.detection import (
     DetectionThresholds,
     detect_anomalies,
@@ -30,7 +31,7 @@ from app.coo.detection import (
     detect_stuck_runs,
     detect_stuck_tasks,
 )
-from app.coo.models import CooMetricBucket
+from app.coo.models import CooObservation
 from app.coo.projection import DURATION_BOUNDS, empty_histogram, observe
 from app.core.config import get_settings
 from app.events.publisher import publish
@@ -49,7 +50,7 @@ from app.workflow.contracts import (
     RUN_RUNNING,
     VERSION_ACTIVE,
 )
-from app.workflow.models import NodeAttempt, WorkflowPlan, WorkflowRun, WorkflowVersion
+from app.workflow.models import ExecutionRun, NodeExecution, WorkflowPlan, WorkflowVersion
 from sqlalchemy.ext.asyncio import AsyncSession
 
 NOW = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
@@ -71,6 +72,7 @@ async def _task(
         project_id=project_id,
         title=title,
         status=status,
+        created_at=updated_at,
         updated_at=updated_at,
     )
     db_session.add(task)
@@ -138,7 +140,7 @@ async def _run(
     task_id: uuid.UUID,
     status: str = RUN_RUNNING,
     updated_at: datetime = IDLE_SINCE,
-) -> WorkflowRun:
+) -> ExecutionRun:
     plan = WorkflowPlan(workspace_id=workspace_id, project_id=project_id, task_id=task_id)
     db_session.add(plan)
     await db_session.flush()
@@ -147,13 +149,14 @@ async def _run(
     )
     db_session.add(version)
     await db_session.flush()
-    run = WorkflowRun(
+    run = ExecutionRun(
         workspace_id=workspace_id,
         project_id=project_id,
         task_id=task_id,
         plan_id=plan.id,
         version_id=version.id,
         status=status,
+        started_at=updated_at,
         updated_at=updated_at,
     )
     db_session.add(run)
@@ -164,11 +167,11 @@ async def _run(
 async def _attempt(
     db_session: AsyncSession,
     *,
-    run: WorkflowRun,
+    run: ExecutionRun,
     lease_expires_at: datetime,
     status: str = ATTEMPT_RUNNING,
-) -> NodeAttempt:
-    attempt = NodeAttempt(
+) -> NodeExecution:
+    attempt = NodeExecution(
         run_id=run.id,
         task_id=run.task_id,
         node_key="developer",
@@ -218,6 +221,9 @@ def _histogram(values: list[float]) -> dict[str, Any]:
     return histogram
 
 
+_OBS_SEQ = 0
+
+
 async def _seed_bucket(
     db_session: AsyncSession,
     *,
@@ -228,18 +234,22 @@ async def _seed_bucket(
     dimension: str,
     values: list[float],
 ) -> None:
-    db_session.add(
-        CooMetricBucket(
-            workspace_id=workspace_id,
-            project_id=project_id,
-            bucket_start=day,
-            metric_key=metric_key,
-            dimension=dimension,
-            count=len(values),
-            sum_value=sum(values),
-            histogram=_histogram(values),
+    global _OBS_SEQ
+    for value in values:
+        _OBS_SEQ += 1
+        db_session.add(
+            CooObservation(
+                workspace_id=workspace_id,
+                project_id=project_id,
+                event_seq=_OBS_SEQ,
+                occurred_at=day + timedelta(hours=1),
+                kind=OBS_KIND_NODE,
+                node_type=dimension,
+                outcome="success",
+                active_duration_ms=int(value * 1000),
+                wall_duration_ms=int(value * 1000),
+            )
         )
-    )
     await db_session.flush()
 
 
@@ -388,9 +398,11 @@ async def test_run_without_events_is_stuck(
     assert finding.run_id == run.id
 
 
-async def test_waiting_human_run_without_events_is_stuck(
+async def test_waiting_human_run_without_events_is_not_stuck(
     db_session: AsyncSession, workspace_id: uuid.UUID, project_id: uuid.UUID
 ) -> None:
+    """В v2 ожидание человека (`waiting_human`) исключено из застрявших прогонов (D12)."""
+
     task = await _task(
         db_session, workspace_id=workspace_id, project_id=project_id, status=TASK_IN_PROGRESS
     )
@@ -411,8 +423,7 @@ async def test_waiting_human_run_without_events_is_stuck(
         thresholds=_thresholds(),
     )
 
-    assert len(findings) == 1
-    assert findings[0].subject_type == "run"
+    assert findings == []
 
 
 async def test_finished_run_is_not_stuck(
@@ -667,8 +678,8 @@ async def test_cycle_time_outlier_uses_baseline_window(
     assert finding.subject_type == "node_type"
     assert finding.subject_id == "agent"
     assert finding.metric_key == "cycle_time"
-    assert finding.observed_value == pytest.approx(114.0)
-    assert finding.baseline_value == pytest.approx(14.0)
+    assert finding.observed_value == pytest.approx(100.0)
+    assert finding.baseline_value == pytest.approx(10.0)
 
 
 async def test_anomaly_needs_enough_baseline_samples(

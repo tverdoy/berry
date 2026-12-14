@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 import asyncpg  # type: ignore[import-untyped]
 import pytest
@@ -51,7 +52,7 @@ async def _apply_fixture(manifest: dict[str, object]) -> None:
 
 
 def test_manifest_declares_version_and_compatible_revision(manifest: dict[str, object]) -> None:
-    assert manifest["fixture_version"] == 1
+    assert manifest["fixture_version"] == 2
     revision = manifest["schema_revision"]
     assert isinstance(revision, str)
     assert revision
@@ -70,9 +71,20 @@ def test_fixture_does_not_use_columns_added_after_the_revision(
 ) -> None:
     added = columns_added_after(str(manifest["schema_revision"]))
     sql = _fixture_sql(manifest)
+    used_by_table: dict[str, set[str]] = {}
+    for match in re.finditer(
+        r"INSERT\s+INTO\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]+)\)",
+        sql,
+        flags=re.IGNORECASE,
+    ):
+        table_name = match.group(1).strip().strip('"')
+        columns = {col.strip().strip('"') for col in match.group(2).split(",")}
+        used_by_table.setdefault(table_name, set()).update(columns)
 
-    for _table, column in sorted(added):
-        assert column not in sql, f"фикстура использует столбец {column} из более новой миграции"
+    for table, column in sorted(added):
+        assert column not in used_by_table.get(table, set()), (
+            f"фикстура использует столбец {table}.{column} из более новой миграции"
+        )
 
 
 async def test_fixture_applies_and_creates_expected_rows(

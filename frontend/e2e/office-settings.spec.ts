@@ -160,13 +160,13 @@ test('настройки: назначение роли сохраняется �
     const roles = page.getByTestId('settings-roles');
     await expect(roles).toBeVisible();
     // Каталог ролей: набор тулзов, доступ к MCP, handoff и эффективная цепочка.
-    await expect(roles.getByTestId('role-tools-ceo')).toBeVisible();
-    await expect(roles.getByTestId('role-mcp-ceo')).toBeVisible();
-    await expect(roles.getByTestId('role-handoff-ceo')).toBeVisible();
-    await expect(roles.getByTestId('role-chain-ceo')).toBeVisible();
+    await expect(roles.getByTestId('role-tools-coordinator')).toBeVisible();
+    await expect(roles.getByTestId('role-mcp-coordinator')).toBeVisible();
+    await expect(roles.getByTestId('role-handoff-coordinator')).toBeVisible();
+    await expect(roles.getByTestId('role-chain-coordinator')).toBeVisible();
 
     // Назначение цепочки модели роли сохраняется по праву provider.manage.
-    const editor = roles.getByTestId('role-ceo-editor');
+    const editor = roles.getByTestId('role-coordinator-editor');
     await expect(editor).toBeVisible();
     await editor.getByLabel('Модель в цепочку').selectOption(seeded.modelIds[0] ?? '');
     await editor.getByRole('button', { name: 'Добавить в цепочку' }).click();

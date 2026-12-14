@@ -59,25 +59,35 @@ class EventScope:
         return event.project_id is None or event.project_id in self.visible_project_ids
 
 
+def _in_or_eq(column: Any, values: frozenset[uuid.UUID]) -> Any:
+    """Равенство для одного элемента (лучше для кэша планов asyncpg) или IN для множества."""
+
+    if len(values) == 1:
+        return column == next(iter(values))
+    return column.in_(values)
+
+
 def _scope_condition(scope: EventScope) -> Any:
     conditions: list[Any] = []
     if scope.workspace_ids:
         if scope.visible_project_ids is None:
-            conditions.append(Event.workspace_id.in_(scope.workspace_ids))
+            conditions.append(_in_or_eq(Event.workspace_id, scope.workspace_ids))
         else:
             manager_ws = scope.workspace_ids & scope.manager_workspace_ids
             restricted_ws = scope.workspace_ids - manager_ws
             if manager_ws:
-                conditions.append(Event.workspace_id.in_(manager_ws))
+                conditions.append(_in_or_eq(Event.workspace_id, manager_ws))
             if restricted_ws:
                 if scope.visible_project_ids:
                     project_filter = or_(
                         Event.project_id.is_(None),
-                        Event.project_id.in_(scope.visible_project_ids),
+                        _in_or_eq(Event.project_id, scope.visible_project_ids),
                     )
                 else:
                     project_filter = Event.project_id.is_(None)
-                conditions.append(and_(Event.workspace_id.in_(restricted_ws), project_filter))
+                conditions.append(
+                    and_(_in_or_eq(Event.workspace_id, restricted_ws), project_filter)
+                )
     if scope.include_all_global:
         conditions.append(Event.workspace_id.is_(None))
     elif scope.global_actor_ids:

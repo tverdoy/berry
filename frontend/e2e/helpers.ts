@@ -633,3 +633,59 @@ export async function waitForMainSessionIdle(
   }
   throw new Error('Ход основной сессии проекта не завершился');
 }
+
+/**
+ * Запускает шаг задачи и ждёт, пока воркер создаст сессию узла (`ExecutionRun`).
+ * В v2 `POST /tasks/{id}/steps` возвращает `session_id: null` до взятия узла воркером.
+ */
+export async function startStepSession(
+  api: APIRequestContext,
+  csrf: string,
+  taskId: string,
+  roleKey: string,
+  timeoutMs = 60_000,
+): Promise<string> {
+  const response = await api.post(`/api/tasks/${taskId}/steps`, {
+    headers: { 'X-CSRF-Token': csrf },
+    data: { role_key: roleKey },
+  });
+  if (!response.ok()) {
+    throw new Error(`Шаг не запущен (${response.status()}): ${await response.text()}`);
+  }
+  const body = (await response.json()) as { id: string; session_id?: string | null };
+  if (body.session_id) {
+    return body.session_id;
+  }
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const cardResponse = await api.get(`/api/tasks/${taskId}`);
+    if (cardResponse.ok()) {
+      const card = (await cardResponse.json()) as {
+        steps: Array<{ id: string; session_id: string | null }>;
+      };
+      const match = card.steps.find((step) => step.id === body.id) ?? card.steps.at(-1);
+      if (match?.session_id) {
+        return match.session_id;
+      }
+    }
+    await delay(200);
+  }
+  throw new Error('У шага не появилась сессия хода');
+}
+
+/** Создаёт и активирует DAG-версию плана задачи через API. */
+export async function createWorkflowVersion(
+  api: APIRequestContext,
+  csrf: string,
+  taskId: string,
+  definition: Record<string, unknown>,
+  summary = 'План e2e-сценария.',
+): Promise<void> {
+  const response = await api.post(`/api/tasks/${taskId}/workflow/versions`, {
+    headers: { 'X-CSRF-Token': csrf },
+    data: { definition, summary },
+  });
+  if (!response.ok()) {
+    throw new Error(`Версия плана не создана (${response.status()}): ${await response.text()}`);
+  }
+}

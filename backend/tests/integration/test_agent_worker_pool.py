@@ -67,7 +67,13 @@ class GatedFactory:
         self.all_started = asyncio.Event()
 
     def __call__(
-        self, provider_type: str, *, base_url: str, api_key: str, timeout_seconds: float
+        self,
+        provider_type: str,
+        *,
+        base_url: str,
+        api_key: str,
+        timeout_seconds: float,
+        **_kwargs: object,
     ) -> BaseAdapter:
         return ScriptedAdapter([TextDelta("ответ"), Done("stop")], on_event=self._on_event)
 

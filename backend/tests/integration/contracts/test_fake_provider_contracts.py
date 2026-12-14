@@ -53,6 +53,13 @@ async def test_fake_provider_contract(case: Case, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS", "true")
     get_settings.cache_clear()
 
+    async def _resolve_loopback(host: str) -> list[str]:
+        if host in ("127.0.0.1", "localhost", "::1"):
+            return ["127.0.0.1"]
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr("app.agent.urls.resolve_host", _resolve_loopback)
+
     provider_port = _free_port()
     mcp_port = _free_port()
     provider_server = uvicorn.Server(

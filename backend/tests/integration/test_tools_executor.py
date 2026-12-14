@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -31,7 +30,13 @@ from app.core.crypto import encrypt_secret, mask_secret
 from app.core.db import session_scope
 from app.events.models import Event
 from app.identity.models import Workspace
-from app.office.approvals import DECISION_APPROVE, DECISION_DENY, decide_approval
+from app.office.approvals import (
+    DECISION_APPROVE,
+    DECISION_DENY,
+    cancel_pending_approvals,
+    create_approval,
+    decide_approval,
+)
 from app.office.models import Approval
 from app.tools.contracts import (
     MCP_TRANSPORT_HTTP,
@@ -53,6 +58,7 @@ from app.tools.contracts import (
     ToolRunContext,
     ToolServices,
     ToolSpec,
+    TurnSuspendRequested,
     TurnToolScope,
 )
 from app.tools.events import TOOL_CALL_COMPLETED, TOOL_CALL_STARTED
@@ -511,42 +517,54 @@ async def test_approval_is_required_before_execution(
     agent_session, turn = await _seed_turn(
         db_session, workspace_id=workspace_id, project_id=project_id
     )
+    session_id = agent_session.id
     tool = FakeTool(_spec("shell_exec", mode=TOOL_MODE_APPROVAL_REQUIRED))
     registry = FakeRegistry((ToolBinding(spec=tool.spec, builtin=tool),))
     executor = _executor(
         workspace_id=workspace_id,
         project_id=project_id,
-        session_id=agent_session.id,
+        session_id=session_id,
         turn_id=turn.id,
         registry=registry,
         settings=Settings(agent_approval_poll_seconds=0.05),
     )
 
-    running = asyncio.create_task(executor.execute(_request("shell_exec")))
-    await asyncio.sleep(0.2)
+    with pytest.raises(TurnSuspendRequested) as suspended:
+        await executor.execute(_request("shell_exec"))
     assert tool.calls == []
 
-    calls = await _calls(db_session, agent_session.id)
+    calls = await _calls(db_session, session_id)
     assert len(calls) == 1
+    assert calls[0].id == suspended.value.call_id
     assert calls[0].status == TOOL_CALL_PENDING_APPROVAL
-    approval = (
-        await db_session.execute(select(Approval).where(Approval.tool_call_id == calls[0].id))
-    ).scalar_one()
-    assert approval.status == "pending"
 
     async with session_scope() as scope:
-        stored = await scope.get(Approval, approval.id)
-        assert stored is not None
+        approval = await create_approval(
+            scope,
+            workspace_id=workspace_id,
+            session_id=session_id,
+            turn_id=turn.id,
+            tool_call_id=calls[0].id,
+            tool_name="shell_exec",
+            arguments={"path": "a.txt"},
+        )
+        stored_call = await scope.get(AgentToolCall, calls[0].id)
+        assert stored_call is not None
+        stored_call.approval_id = approval.id
+        await scope.flush()
         await decide_approval(
             scope,
             workspace_id=workspace_id,
-            approval=stored,
+            approval=approval,
             decision=DECISION_APPROVE,
             decided_by=await workspace_owner_id(db_session, workspace_id),
         )
 
-    outcome = await asyncio.wait_for(running, timeout=10)
+    db_session.expire_all()
+    calls = await _calls(db_session, session_id)
+    outcome = await executor.resume_suspended_call(calls[0])
 
+    assert outcome is not None
     assert outcome.status == TOOL_CALL_SUCCEEDED
     assert tool.calls == [{"path": "a.txt"}]
 
@@ -559,38 +577,50 @@ async def test_denied_approval_stops_execution(
     agent_session, turn = await _seed_turn(
         db_session, workspace_id=workspace_id, project_id=project_id
     )
+    session_id = agent_session.id
     tool = FakeTool(_spec("shell_exec", mode=TOOL_MODE_APPROVAL_REQUIRED))
     registry = FakeRegistry((ToolBinding(spec=tool.spec, builtin=tool),))
     executor = _executor(
         workspace_id=workspace_id,
         project_id=project_id,
-        session_id=agent_session.id,
+        session_id=session_id,
         turn_id=turn.id,
         registry=registry,
         settings=Settings(agent_approval_poll_seconds=0.05),
     )
 
-    running = asyncio.create_task(executor.execute(_request("shell_exec")))
-    await asyncio.sleep(0.2)
+    with pytest.raises(TurnSuspendRequested):
+        await executor.execute(_request("shell_exec"))
 
-    calls = await _calls(db_session, agent_session.id)
-    approval = (
-        await db_session.execute(select(Approval).where(Approval.tool_call_id == calls[0].id))
-    ).scalar_one()
+    calls = await _calls(db_session, session_id)
     async with session_scope() as scope:
-        stored = await scope.get(Approval, approval.id)
-        assert stored is not None
+        approval = await create_approval(
+            scope,
+            workspace_id=workspace_id,
+            session_id=session_id,
+            turn_id=turn.id,
+            tool_call_id=calls[0].id,
+            tool_name="shell_exec",
+            arguments={"path": "a.txt"},
+        )
+        stored_call = await scope.get(AgentToolCall, calls[0].id)
+        assert stored_call is not None
+        stored_call.approval_id = approval.id
+        await scope.flush()
         await decide_approval(
             scope,
             workspace_id=workspace_id,
-            approval=stored,
+            approval=approval,
             decision=DECISION_DENY,
             decided_by=await workspace_owner_id(db_session, workspace_id),
             comment="не нужно",
         )
 
-    outcome = await asyncio.wait_for(running, timeout=10)
+    db_session.expire_all()
+    calls = await _calls(db_session, session_id)
+    outcome = await executor.resume_suspended_call(calls[0])
 
+    assert outcome is not None
     assert outcome.status == TOOL_CALL_DENIED
     assert outcome.error_code == "approval_denied"
     assert outcome.content == "не нужно"
@@ -614,23 +644,47 @@ async def test_expired_approval_fails_the_call(
     agent_session, turn = await _seed_turn(
         db_session, workspace_id=workspace_id, project_id=project_id
     )
+    session_id = agent_session.id
     tool = FakeTool(_spec("shell_exec", mode=TOOL_MODE_APPROVAL_REQUIRED))
     registry = FakeRegistry((ToolBinding(spec=tool.spec, builtin=tool),))
     executor = _executor(
         workspace_id=workspace_id,
         project_id=project_id,
-        session_id=agent_session.id,
+        session_id=session_id,
         turn_id=turn.id,
         registry=registry,
         settings=Settings(agent_approval_poll_seconds=0.05),
         deadline=datetime.now(UTC) + timedelta(milliseconds=100),
     )
 
-    with pytest.raises(ApprovalExpired):
+    with pytest.raises(TurnSuspendRequested):
         await executor.execute(_request("shell_exec"))
 
+    calls = await _calls(db_session, session_id)
+    async with session_scope() as scope:
+        approval = await create_approval(
+            scope,
+            workspace_id=workspace_id,
+            session_id=session_id,
+            turn_id=turn.id,
+            tool_call_id=calls[0].id,
+            tool_name="shell_exec",
+            arguments={"path": "a.txt"},
+            deadline=datetime.now(UTC) - timedelta(seconds=1),
+        )
+        stored_call = await scope.get(AgentToolCall, calls[0].id)
+        assert stored_call is not None
+        stored_call.approval_id = approval.id
+        await scope.flush()
+
+    db_session.expire_all()
+    calls = await _calls(db_session, session_id)
+    with pytest.raises(ApprovalExpired):
+        await executor.resume_suspended_call(calls[0])
+
     assert tool.calls == []
-    calls = await _calls(db_session, agent_session.id)
+    db_session.expire_all()
+    calls = await _calls(db_session, session_id)
     assert calls[0].status == TOOL_CALL_FAILED
     assert calls[0].error_code == "approval_timeout"
 
@@ -643,24 +697,50 @@ async def test_cancelled_turn_stops_the_call(
     agent_session, turn = await _seed_turn(
         db_session, workspace_id=workspace_id, project_id=project_id
     )
-    turn.cancel_requested = True
-    await db_session.commit()
+    session_id = agent_session.id
     tool = FakeTool(_spec("shell_exec", mode=TOOL_MODE_APPROVAL_REQUIRED))
     registry = FakeRegistry((ToolBinding(spec=tool.spec, builtin=tool),))
     executor = _executor(
         workspace_id=workspace_id,
         project_id=project_id,
-        session_id=agent_session.id,
+        session_id=session_id,
         turn_id=turn.id,
         registry=registry,
         settings=Settings(agent_approval_poll_seconds=0.05),
     )
 
-    with pytest.raises(ToolCancelled):
+    with pytest.raises(TurnSuspendRequested):
         await executor.execute(_request("shell_exec"))
 
+    calls = await _calls(db_session, session_id)
+    async with session_scope() as scope:
+        approval = await create_approval(
+            scope,
+            workspace_id=workspace_id,
+            session_id=session_id,
+            turn_id=turn.id,
+            tool_call_id=calls[0].id,
+            tool_name="shell_exec",
+            arguments={"path": "a.txt"},
+        )
+        stored_call = await scope.get(AgentToolCall, calls[0].id)
+        assert stored_call is not None
+        stored_call.approval_id = approval.id
+        await scope.flush()
+        await cancel_pending_approvals(
+            scope,
+            workspace_id=workspace_id,
+            turn_id=turn.id,
+        )
+
+    db_session.expire_all()
+    calls = await _calls(db_session, session_id)
+    with pytest.raises(ToolCancelled):
+        await executor.resume_suspended_call(calls[0])
+
     assert tool.calls == []
-    calls = await _calls(db_session, agent_session.id)
+    db_session.expire_all()
+    calls = await _calls(db_session, session_id)
     assert calls[0].status == TOOL_CALL_CANCELLED
 
 

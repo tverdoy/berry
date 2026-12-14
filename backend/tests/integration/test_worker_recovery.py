@@ -268,6 +268,8 @@ async def test_worker_runs_coo_analysis_for_project_with_work(
     await enqueue(db_session, type=ANALYSIS_JOB, max_attempts=1)
     await db_session.commit()
 
+    # В v2 `coo.analyze` ставит per-project `coo.analyze_project`, исполняем оба шага.
+    assert await process_next("worker-coo") is True
     assert await process_next("worker-coo") is True
 
     analyses = (
