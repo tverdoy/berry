@@ -17,6 +17,17 @@ CUSTOM_DATABASE_URL = "postgresql+asyncpg://berry:strong-password@db:5432/berry"
 MASTER_KEY = bytes(range(32)).hex()
 
 
+def default_settings() -> Settings:
+    """Настройки без файлов окружения.
+
+    Проверки значений по умолчанию не должны зависеть от локального .env:
+    в нём заданы пути песочницы и провайдеров, из-за чего тест дефолтов
+    ломался на машине разработчика, хотя в CI проходил.
+    """
+
+    return Settings(_env_file=None)
+
+
 def test_development_defaults_are_allowed() -> None:
     validate_settings(Settings(environment="development"))
 
@@ -98,7 +109,7 @@ def test_master_key_in_base64_is_accepted() -> None:
 
 
 def test_agent_runtime_defaults_match_design() -> None:
-    settings = Settings()
+    settings = default_settings()
 
     assert settings.agent_compaction_threshold == 0.8
     assert settings.agent_compaction_keep_messages == 6
@@ -127,7 +138,7 @@ def test_agent_runtime_settings_out_of_range_are_rejected(
 
 
 def test_phase_three_defaults_match_design() -> None:
-    settings = Settings()
+    settings = default_settings()
 
     assert settings.agent_max_tool_iterations == 20
     assert settings.agent_approval_timeout_seconds == 600
@@ -155,7 +166,7 @@ def test_phase_three_defaults_match_design() -> None:
 
 
 def test_office_defaults_match_design() -> None:
-    settings = Settings()
+    settings = default_settings()
 
     assert settings.office_max_steps_per_task == 20
     assert settings.office_question_timeout_seconds == 600
@@ -164,7 +175,7 @@ def test_office_defaults_match_design() -> None:
 
 
 def test_surface_defaults_match_design() -> None:
-    settings = Settings()
+    settings = default_settings()
 
     assert settings.surface_artifact_max_bytes == 65536
     assert settings.surface_queue_limit == 100
@@ -185,7 +196,7 @@ def test_office_settings_out_of_range_are_rejected(overrides: dict[str, object])
 
 
 def test_workflow_defaults_match_design() -> None:
-    settings = Settings()
+    settings = default_settings()
 
     assert settings.workflow_budget_cost_usd == 5.0
     assert settings.workflow_budget_tokens == 2_000_000
@@ -373,7 +384,7 @@ def test_phase_three_settings_out_of_range_are_rejected(
 def test_sandbox_docker_mode_defaults_match_design() -> None:
     """Режим демона песочницы по умолчанию — корневой сокет хоста (D2)."""
 
-    settings = Settings()
+    settings = default_settings()
 
     assert settings.sandbox_docker_mode == "local_rootful"
     assert settings.sandbox_docker_host is None
