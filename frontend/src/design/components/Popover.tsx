@@ -98,7 +98,7 @@ export function Popover({
             'bd-popover__panel',
             `bd-popover__panel--${align}`,
             `bd-popover__panel--${side}`,
-            'bd-dither-shadow',
+            'bd-glass',
             panelClassName ?? '',
           ]
             .filter(Boolean)

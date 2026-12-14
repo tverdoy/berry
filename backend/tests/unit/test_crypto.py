@@ -160,3 +160,107 @@ def test_short_secret_is_not_revealed_by_mask(value: str) -> None:
 
 def test_empty_secret_mask_is_constant() -> None:
     assert mask_secret("") == "*" * 8
+
+
+def test_provider_proxy_aad_is_isolated_from_api_key_aad() -> None:
+    workspace_id = "11111111-1111-1111-1111-111111111111"
+    provider_id = "6f1b0f1e-6a1a-4a1e-9f0a-2b3c4d5e6f70"
+    key_aad = build_secret_aad(
+        workspace_id=workspace_id,
+        project_id=None,
+        entity_type="model_provider",
+        entity_id=provider_id,
+    )
+    proxy_aad = build_secret_aad(
+        workspace_id=workspace_id,
+        project_id=None,
+        entity_type="model_provider_proxy",
+        entity_id=provider_id,
+    )
+    proxy_url = "socks5://proxy-user:proxy-pass@127.0.0.1:1080"
+    proxy_envelope = encrypt_secret(proxy_url, aad=proxy_aad, master_key=MASTER_KEY)
+
+    assert decrypt_secret(proxy_envelope, aad=proxy_aad, master_key=MASTER_KEY) == proxy_url
+    with pytest.raises(SecretDecryptionError):
+        decrypt_secret(proxy_envelope, aad=key_aad, master_key=MASTER_KEY)
+
+
+async def test_rewrap_all_secrets_rotates_provider_proxy_url() -> None:
+    import uuid
+    from typing import Any
+
+    from app.agent.models import ModelProvider
+    from app.cli.crypto import rewrap_all_secrets
+
+    workspace_id = uuid.uuid4()
+    provider_id = uuid.uuid4()
+    ring_v1 = parse_master_keys(f"k1:{MASTER_KEY.hex()}")
+    ring_v2 = parse_master_keys(f"k2:{OTHER_KEY.hex()},k1:{MASTER_KEY.hex()}")
+
+    key_aad = build_secret_aad(
+        workspace_id=workspace_id,
+        project_id=None,
+        entity_type="model_provider",
+        entity_id=provider_id,
+    )
+    proxy_aad = build_secret_aad(
+        workspace_id=workspace_id,
+        project_id=None,
+        entity_type="model_provider_proxy",
+        entity_id=provider_id,
+    )
+    proxy_url = "socks5://alice:top-secret-proxy-pass@127.0.0.1:1080"
+    provider = ModelProvider(
+        id=provider_id,
+        workspace_id=workspace_id,
+        name="Proxied",
+        type="openai_compatible",
+        base_url="https://api.example.com/v1",
+        encrypted_key=encrypt_secret(SECRET, aad=key_aad, keyring=ring_v2),
+        key_mask=mask_secret(SECRET),
+        encrypted_proxy_url=encrypt_secret(proxy_url, aad=proxy_aad, keyring=ring_v1),
+        proxy_url_mask="socks5://alice:********@127.0.0.1:1080",
+        enabled=True,
+    )
+
+    class _FakeScalarResult:
+        def __init__(self, items: list[Any]) -> None:
+            self._items = items
+
+        def scalars(self) -> _FakeScalarResult:
+            return self
+
+        def all(self) -> list[Any]:
+            return self._items
+
+    class _FakeSession:
+        def __init__(self) -> None:
+            self._calls = 0
+            self.flushed = False
+
+        async def execute(self, _stmt: Any) -> _FakeScalarResult:
+            self._calls += 1
+            if self._calls == 1:
+                return _FakeScalarResult([provider])
+            return _FakeScalarResult([])
+
+        async def flush(self) -> None:
+            self.flushed = True
+
+    session = _FakeSession()
+    summary = await rewrap_all_secrets(session, keyring=ring_v2)  # type: ignore[arg-type]
+
+    assert session.flushed is True
+    # API-ключ уже был на k2 (skipped=1), а прокси перешифрован с k1 на k2 (rewrapped=1).
+    assert summary.rewrapped == 1
+    assert summary.skipped == 1
+    assert provider.encrypted_proxy_url is not None
+    assert envelope_kid(provider.encrypted_proxy_url) == "k2"
+    assert proxy_url not in provider.encrypted_proxy_url
+    assert decrypt_secret(provider.encrypted_proxy_url, aad=proxy_aad, keyring=ring_v2) == proxy_url
+
+    # Повторный прогон идемпотентен: оба секрета пропускаются.
+    session2 = _FakeSession()
+    summary2 = await rewrap_all_secrets(session2, keyring=ring_v2)  # type: ignore[arg-type]
+    assert summary2.rewrapped == 0
+    assert summary2.skipped == 2

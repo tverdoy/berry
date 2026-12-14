@@ -50,7 +50,7 @@
   touch-action: none;
 }
 
-/* Хват: столбик пикселей по центру. */
+/* Хват: капсульная линия по центру. */
 .bd-split__handle::after {
   content: '';
   position: absolute;
@@ -58,24 +58,33 @@
   left: 50%;
   width: var(--border-width-accent);
   height: var(--space-6);
-  background-color: var(--color-text-muted);
-  -webkit-mask-image: var(--dither-50);
-  mask-image: var(--dither-50);
-  -webkit-mask-size: var(--dither-tile) var(--dither-tile);
-  mask-size: var(--dither-tile) var(--dither-tile);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-control-border);
   transform: translate(-50%, -50%);
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    height var(--duration-fast) var(--ease-standard);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .bd-split__handle:hover {
     background: var(--color-surface-sunken);
   }
+
+  .bd-split__handle:hover::after {
+    background-color: var(--color-accent);
+  }
 }
 
 .bd-split[data-dragging] .bd-split__handle,
 .bd-split__handle:focus-visible {
-  background: var(--color-surface-sunken);
+  background: var(--color-accent-soft);
   outline-offset: calc(var(--focus-ring-width) * -1);
+}
+
+.bd-split[data-dragging] .bd-split__handle::after,
+.bd-split__handle:focus-visible::after {
+  background-color: var(--color-accent);
 }
 
 body[data-resizing] {
@@ -83,7 +92,7 @@ body[data-resizing] {
   user-select: none;
 }
 
-/* Свёрнутый ассистент: кнопка-язычок у левого края поверхности. */
+/* Свёрнутый ассистент: парящая стеклянная кнопка у левого края поверхности. */
 .office-layout__expand {
   position: sticky;
   top: var(--space-3);
@@ -94,11 +103,19 @@ body[data-resizing] {
   width: var(--control-height);
   height: var(--control-height);
   margin: var(--space-3) 0 0 var(--space-3);
-  border: var(--border-width) solid var(--color-border-strong);
+  border: var(--border-width) solid var(--glass-border-strong);
   border-radius: var(--radius-md);
-  background: var(--color-surface-raised);
   color: var(--color-text);
-  box-shadow: var(--shadow-sm);
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .office-layout__expand:hover {
+    border-color: var(--color-accent);
+    color: var(--color-accent-text);
+  }
 }
 
 /* Поверхность справа: страница без центрирования, во всю ширину панели. */

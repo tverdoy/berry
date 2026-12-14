@@ -104,6 +104,8 @@ export function buildDagreFlowGraph(
       target: edge.to_key,
       type: isRework ? 'smoothstep' : 'default',
       label,
+      labelBgBorderRadius: 999,
+      labelBgPadding: [6, 3],
       animated: taken && isRework,
       className: [
         'wf-flow-edge',

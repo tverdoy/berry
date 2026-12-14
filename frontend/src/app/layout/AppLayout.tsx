@@ -308,7 +308,7 @@ function Shell() {
 
   return (
     <div className="shell" data-sidebar={collapsed ? 'collapsed' : 'expanded'}>
-      <aside className="sidebar" aria-label="Боковая панель" data-testid="sidebar">
+      <aside className="sidebar bd-glass-subtle" aria-label="Боковая панель" data-testid="sidebar">
         <div className="sidebar__top">
           <NavLink to="/workspaces" className="sidebar__brand" aria-label="berry — на главную">
             <Glyph name="berry" size="lg" className="sidebar__logo" />

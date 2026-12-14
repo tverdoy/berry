@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,6 +32,19 @@ from app.tools.contracts import (
 )
 from app.tools.sandbox import paths
 from app.tools.sandbox.paths import MAX_READ_BYTES, MAX_WRITE_BYTES
+
+# Файловые тулзы читают и пишут через конфайнмент путей: на Windows нет
+# `os.O_DIRECTORY`, `dir_fd` и открытия каталога через `os.open`.
+requires_directory_fd = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="открытие по dir_fd и os.O_DIRECTORY недоступно на Windows",
+)
+
+# Создание символических ссылок на Windows требует прав, которых у теста нет.
+requires_symlinks = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="создание символических ссылок на Windows требует дополнительных прав",
+)
 
 
 class FakeSandbox:
@@ -87,6 +101,7 @@ def _ctx(workspace: Path | None) -> ToolRunContext:
     )
 
 
+@requires_directory_fd
 async def test_fs_read_returns_file_content(tmp_path: Path) -> None:
     """Чтение файла рабочей копии возвращает содержимое."""
 
@@ -111,6 +126,7 @@ async def test_fs_read_rejects_path_outside_workspace(tmp_path: Path) -> None:
     assert result.error_code == "path_outside_workspace"
 
 
+@requires_symlinks
 async def test_fs_read_rejects_symlink_outside_workspace(tmp_path: Path) -> None:
     """Символическая ссылка за пределы копии отклоняется так же, как .. (D5)."""
 
@@ -126,6 +142,7 @@ async def test_fs_read_rejects_symlink_outside_workspace(tmp_path: Path) -> None
     assert result.error_code == "path_outside_workspace"
 
 
+@requires_directory_fd
 async def test_fs_read_rejects_too_large_file(tmp_path: Path) -> None:
     """Чтение файла больше лимита отклоняется (D5)."""
 
@@ -137,6 +154,7 @@ async def test_fs_read_rejects_too_large_file(tmp_path: Path) -> None:
     assert result.error_code == "file_too_large"
 
 
+@requires_directory_fd
 async def test_fs_read_rejects_directory(tmp_path: Path) -> None:
     """Нерегулярный файл не читается (D5)."""
 
@@ -148,6 +166,7 @@ async def test_fs_read_rejects_directory(tmp_path: Path) -> None:
     assert result.error_code == "not_a_regular_file"
 
 
+@requires_directory_fd
 async def test_fs_read_reports_missing_file(tmp_path: Path) -> None:
     """Отсутствующий файл — ошибка тулза, а не отказ хода (D3)."""
 
@@ -166,6 +185,7 @@ async def test_fs_read_without_sandbox_reports_unavailable(tmp_path: Path) -> No
     assert result.error_code == "sandbox_unavailable"
 
 
+@requires_directory_fd
 async def test_fs_list_lists_entries(tmp_path: Path) -> None:
     """Список каталога показывает записи рабочей копии."""
 
@@ -191,6 +211,7 @@ async def test_fs_list_rejects_path_outside_workspace(tmp_path: Path) -> None:
     assert result.error_code == "path_outside_workspace"
 
 
+@requires_directory_fd
 async def test_fs_write_creates_file(tmp_path: Path) -> None:
     """Запись создаёт файл рабочей копии."""
 
@@ -202,6 +223,7 @@ async def test_fs_write_creates_file(tmp_path: Path) -> None:
     assert (tmp_path / "out" / "note.txt").read_text(encoding="utf-8") == "текст"
 
 
+@requires_directory_fd
 async def test_fs_write_overwrites_file(tmp_path: Path) -> None:
     """Повторная запись перезаписывает файл."""
 
@@ -240,6 +262,7 @@ async def test_fs_write_rejects_path_outside_workspace(tmp_path: Path) -> None:
     assert not (tmp_path / "escaped.txt").exists()
 
 
+@requires_directory_fd
 async def test_fs_search_finds_matches(tmp_path: Path) -> None:
     """Поиск находит совпадения по регулярному выражению."""
 
@@ -253,6 +276,7 @@ async def test_fs_search_finds_matches(tmp_path: Path) -> None:
     assert "b.py:1" in result.content
 
 
+@requires_directory_fd
 async def test_fs_search_skips_binary_files(tmp_path: Path) -> None:
     """Бинарные файлы поиском не читаются (D5)."""
 
@@ -266,6 +290,7 @@ async def test_fs_search_skips_binary_files(tmp_path: Path) -> None:
     assert "binary.bin" not in result.content
 
 
+@requires_directory_fd
 async def test_fs_search_respects_max_results(tmp_path: Path) -> None:
     """Число совпадений ограничено аргументом max_results (D3)."""
 
@@ -343,6 +368,7 @@ async def test_fs_write_rejects_git_file_replacement(tmp_path: Path) -> None:
     assert git_file.read_text(encoding="utf-8") == "gitdir: /elsewhere\n"
 
 
+@requires_symlinks
 async def test_fs_write_rejects_git_path_through_symlink(tmp_path: Path) -> None:
     """Ссылка внутрь метаданных git не обходит запрет (D6)."""
 
@@ -358,6 +384,7 @@ async def test_fs_write_rejects_git_path_through_symlink(tmp_path: Path) -> None
     assert (git_dir / "config").read_text(encoding="utf-8") == "[core]\n"
 
 
+@requires_directory_fd
 async def test_fs_write_allows_subdirectory(tmp_path: Path) -> None:
     """Обычная запись в подкаталог рабочей копии проходит (D5)."""
 
@@ -369,6 +396,7 @@ async def test_fs_write_allows_subdirectory(tmp_path: Path) -> None:
     assert (tmp_path / "src" / "module.py").read_text(encoding="utf-8") == "код"
 
 
+@requires_directory_fd
 async def test_fs_read_allows_git_metadata(tmp_path: Path) -> None:
     """Чтение метаданных git не запрещено: запрет только на запись (D6)."""
 
@@ -382,6 +410,7 @@ async def test_fs_read_allows_git_metadata(tmp_path: Path) -> None:
     assert result.content == "[core]\n"
 
 
+@requires_symlinks
 async def test_fs_search_does_not_follow_symlink_swapped_after_check(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -415,6 +444,7 @@ async def test_fs_search_does_not_follow_symlink_swapped_after_check(
     assert "inside" not in result.content
 
 
+@requires_symlinks
 async def test_fs_list_does_not_follow_symlinks(tmp_path: Path) -> None:
     """Список не разыменовывает символические ссылки: тип и размер — собственные (D5)."""
 

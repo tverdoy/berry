@@ -58,7 +58,7 @@ export function QuestionQueueCard({
 
   return (
     <li
-      className="hq-item bd-dither-shadow"
+      className="hq-item bd-glass-accent"
       data-testid="queue-question"
       data-question-id={question.id}
     >

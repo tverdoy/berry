@@ -168,7 +168,7 @@ export function ImprovementsSurface() {
 
       {canRead ? (
         <>
-          <div className="imp-toolbar">
+          <div className="imp-toolbar bd-glass-subtle">
             <div className="imp-toolbar__control">
               <label className="imp-toolbar__label" htmlFor="improvement-status">
                 Статус

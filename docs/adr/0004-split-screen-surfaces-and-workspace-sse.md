@@ -2,7 +2,7 @@
 
 - **Статус:** Accepted
 - **Дата:** 2026-12-09
-- **Связанные спеки / change:** `openspec/specs/office-shell/spec.md`, `openspec/specs/agent-chat/spec.md`, `openspec/changes/premium-dither-frontend/`
+- **Связанные спеки / change:** `openspec/specs/office-shell/spec.md`, `openspec/specs/agent-chat/spec.md`, `openspec/specs/design-language/spec.md`, `openspec/specs/app-shell/spec.md`, `openspec/specs/surface-presentation/spec.md`
 
 ## Контекст
 
@@ -13,7 +13,7 @@
 1. Оболочка проекта строится как полноэкранный (`100dvh`) split-screen кокпит: слева панель ассистента, справа роутер поверхностей с deep-link маршрутами и перетаскиваемым разделителем, плюс постоянная боковая навигация и палитра команд `⌘K`.
 2. Каждая поверхность живёт изолированно в `frontend/src/surfaces/<name>/` и регистрируется в реестре поверхностей; прямые кросс-импорты между разными поверхностями запрещены (`ARCH-FE-001` в `scripts/ai/check_arch.py`).
 3. Обновление данных поверхностей, очередей и уведомлений идёт через единый на вкладку `WorkspaceStreamProvider` (SSE с композитным курсором и обработкой `gap`) в связке с `@tanstack/react-query`, без таймерного polling.
-4. Визуальный язык опирается исключительно на трёхслойные дизайн-токены и примитивы `frontend/src/design/` (Dither / Tactical Editorial, светлая и тёмная темы, контраст WCAG AA); сессия хранится только в `httpOnly` cookie без секретов и токенов в `localStorage` (`ARCH-FE-002`).
+4. Визуальный язык опирается исключительно на трёхслойные дизайн-токены и примитивы `frontend/src/design/` («Liquid Glass + Dither DNA»: нейтральный монохром, изумрудный primary, концентрические скругления, слоистое «Жидкое стекло» `glass.css`, светлая и тёмная темы, контраст WCAG AA); сессия хранится только в `httpOnly` cookie без секретов и токенов в `localStorage` (`ARCH-FE-002`).
 
 ## Отвергнутые альтернативы
 

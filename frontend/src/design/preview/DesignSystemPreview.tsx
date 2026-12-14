@@ -41,9 +41,9 @@ function BrokenPanel({ broken }: { broken: boolean }) {
 }
 
 /**
- * Превью дизайн-системы: витрина языка Dither/Bitmap и цель e2e-проверок
- * `design-system.spec.ts` (токены, шрифты, дизер, глифы, контраст, фокус,
- * оверлеи, граница ошибок и `prefers-reduced-motion`).
+ * Превью дизайн-системы: витрина языка «Liquid Glass + Dither DNA» и цель e2e-проверок
+ * `design-system.spec.ts` (токены, стекло, скругления, шрифты, дизер, глифы, контраст,
+ * фокус, оверлеи, граница ошибок, `prefers-reduced-motion` и `prefers-reduced-transparency`).
  */
 export function DesignSystemPreview() {
   const [title, setTitle] = useState('');
@@ -61,7 +61,7 @@ export function DesignSystemPreview() {
         eyebrow={
           <>
             <Glyph name="berry" size="sm" />
-            <span>Dither / Bitmap</span>
+            <span>Liquid Glass + Dither</span>
             <span className="bd-surface-header__context">витрина дизайн-языка</span>
           </>
         }
@@ -69,7 +69,7 @@ export function DesignSystemPreview() {
         meta={
           <>
             <span>Geist · Geist Mono · Berry Pixel</span>
-            <span>Bayer 4×4</span>
+            <span>Emerald Primary · Liquid Glass</span>
             <span>8×8 битмап-глифы</span>
           </>
         }
@@ -123,7 +123,7 @@ export function DesignSystemPreview() {
         </li>
         <li className="bd-preview__swatch">
           <span className="bd-preview__chip bd-preview__chip--accent" />
-          <span className="bd-mono">signal</span>
+          <span className="bd-mono">emerald</span>
         </li>
         <li className="bd-preview__swatch">
           <span className="bd-preview__chip bd-preview__chip--danger" />
@@ -131,9 +131,28 @@ export function DesignSystemPreview() {
         </li>
         <li className="bd-preview__swatch">
           <span className="bd-preview__chip bd-preview__chip--ok" />
-          <span className="bd-mono">ok</span>
+          <span className="bd-mono">sage / ok</span>
         </li>
       </ul>
+
+      <SectionHeading title="Жидкое стекло" />
+      <div
+        className="bd-preview__glass-stage bd-pattern bd-pattern--grid"
+        data-testid="glass-primitives"
+      >
+        <div className="bd-preview__glass-card bd-glass-subtle">
+          <span className="bd-preview__glass-title">Уровень 1 · Subtle</span>
+          <span className="bd-preview__glass-meta">Сайдбар, шапка ассистента и тулбары</span>
+        </div>
+        <div className="bd-preview__glass-card bd-glass" data-testid="preview-glass-panel">
+          <span className="bd-preview__glass-title">Уровень 2 · Elevated</span>
+          <span className="bd-preview__glass-meta">Диалоги, ⌘K, поповеры, тосты и композер</span>
+        </div>
+        <div className="bd-preview__glass-card bd-glass-accent">
+          <span className="bd-preview__glass-title">Уровень 3 · Emerald HITL</span>
+          <span className="bd-preview__glass-meta">Вопросы, подтверждения, триаж и PR</span>
+        </div>
+      </div>
 
       <SectionHeading title="Дизер-примитивы" />
       <div className="bd-preview__dither-grid" data-testid="dither-primitives">
@@ -149,8 +168,8 @@ export function DesignSystemPreview() {
         <div className="bd-preview__tile bd-dither bd-dither--50">
           <span className="bd-preview__tile-label">50%</span>
         </div>
-        <div className="bd-preview__tile bd-preview__tile--raised bd-dither-shadow">
-          <span className="bd-preview__tile-label">Дизерная тень</span>
+        <div className="bd-preview__tile bd-preview__tile--raised bd-glass">
+          <span className="bd-preview__tile-label">Оптическая глубина</span>
         </div>
       </div>
       <span className="bd-dither-rule" aria-hidden="true" />

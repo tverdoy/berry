@@ -45,7 +45,7 @@ _PEM_BLOCK_PATTERN = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
 )
 _URL_CREDENTIALS_PATTERN = re.compile(
-    r"\b((?:https?|postgres(?:ql)?|rediss?|amqps?|mysql|ftp|ssh)://)[^:/@\s]+:[^@\s]+@",
+    r"\b((?:https?|socks5h?|postgres(?:ql)?|rediss?|amqps?|mysql|ftp|ssh)://)[^:/@\s]+:[^@\s]+@",
     re.IGNORECASE,
 )
 _QUERY_SECRET_PATTERN = re.compile(

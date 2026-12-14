@@ -106,7 +106,7 @@ export function McpServerForm({
 
   return (
     <Card
-      className="pt-form-card bd-dither-shadow"
+      className="pt-form-card bd-glass"
       title={isEdit ? 'Изменение MCP-сервера: ' + server.name : 'Новый MCP-сервер'}
       description="Секреты вводятся один раз: сервер возвращает только имена, значения обратно не читаются."
       actions={<Badge variant="warning">с подтверждением</Badge>}

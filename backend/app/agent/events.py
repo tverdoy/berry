@@ -41,6 +41,7 @@ class ProviderCreatedPayload(BaseModel):
     type: str
     base_url: str
     enabled: bool
+    has_proxy: bool = False
 
 
 class ProviderUpdatedPayload(BaseModel):
@@ -50,6 +51,7 @@ class ProviderUpdatedPayload(BaseModel):
     type: str
     base_url: str
     enabled: bool
+    has_proxy: bool = False
     changed_fields: list[str] = Field(default_factory=list)
 
 

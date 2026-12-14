@@ -14,13 +14,16 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+from collections import OrderedDict
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, Literal, NoReturn, Protocol
 
+import httpcore
 import httpx
 
 from app.agent.errors import ProviderError, ProviderErrorCode, error_code_for_status
@@ -62,24 +65,56 @@ _CONTEXT_TOO_LARGE_MARKERS = (
     "too many tokens",
 )
 
-# Общий пул `httpx.AsyncClient` по ключу (loop_id, allow_private, connect, read, write).
-_SHARED_CLIENTS: dict[tuple[int, bool, float, float, float], httpx.AsyncClient] = {}
+# Максимальное число кэшируемых HTTP-пулов с LRU-вытеснением (D4).
+MAX_SHARED_CLIENTS = 32
+
+_SharedClientKey = tuple[int, bool, float, float, float, str | None]
+
+# Общий LRU-пул `httpx.AsyncClient` по ключу
+# `(loop_id, allow_private, connect, read, write, sha256(proxy_url))`.
+_SHARED_CLIENTS: OrderedDict[_SharedClientKey, httpx.AsyncClient] = OrderedDict()
 
 
-def _get_shared_client(
+def _proxy_fingerprint(proxy_url: str | None) -> str | None:
+    """SHA-256 отпечаток URL прокси: ключ кэша никогда не содержит открытых кредов."""
+
+    if not proxy_url:
+        return None
+    return hashlib.sha256(proxy_url.encode("utf-8")).hexdigest()
+
+
+async def _get_shared_client(
     *,
     allow_private: bool,
     connect_timeout: float,
     read_timeout: float,
     write_timeout: float,
+    proxy_url: str | None = None,
 ) -> httpx.AsyncClient:
-    """Возвращает переиспользуемый `httpx.AsyncClient` с `PinnedSSRFTransport`."""
+    """Возвращает переиспользуемый `httpx.AsyncClient` с `PinnedSSRFTransport` и LRU-лимитом."""
 
     loop = asyncio.get_running_loop()
-    key = (id(loop), allow_private, connect_timeout, read_timeout, write_timeout)
+    key: _SharedClientKey = (
+        id(loop),
+        allow_private,
+        connect_timeout,
+        read_timeout,
+        write_timeout,
+        _proxy_fingerprint(proxy_url),
+    )
     client = _SHARED_CLIENTS.get(key)
-    if client is not None and not client.is_closed:
-        return client
+    if client is not None:
+        if not client.is_closed:
+            _SHARED_CLIENTS.move_to_end(key)
+            return client
+        del _SHARED_CLIENTS[key]
+
+    while len(_SHARED_CLIENTS) >= MAX_SHARED_CLIENTS:
+        _evicted_key, evicted_client = _SHARED_CLIENTS.popitem(last=False)
+        if not evicted_client.is_closed:
+            await evicted_client.aclose()
+
+    limits = httpx.Limits(max_connections=100, max_keepalive_connections=20)
     client = httpx.AsyncClient(
         timeout=httpx.Timeout(
             connect=connect_timeout,
@@ -87,10 +122,14 @@ def _get_shared_client(
             write=write_timeout,
             pool=connect_timeout,
         ),
-        transport=PinnedSSRFTransport(allow_private=allow_private),
+        transport=PinnedSSRFTransport(
+            allow_private=allow_private,
+            proxy_url=proxy_url,
+            limits=limits,
+        ),
         follow_redirects=False,
         trust_env=False,
-        limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
+        limits=limits,
     )
     _SHARED_CLIENTS[key] = client
     return client
@@ -250,11 +289,12 @@ class ModelAdapter(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class AdapterConfig:
-    """Параметры вызова: адрес, ключ, раздельные таймауты, `extra_headers`, ретраи и транспорт."""
+    """Параметры вызова: адрес, ключ, опциональный прокси, таймауты, `extra_headers` и транспорт."""
 
     base_url: str
     api_key: str
     timeout_seconds: float
+    proxy_url: str | None = None
     transport: httpx.AsyncBaseTransport | None = None
     extra_headers: Mapping[str, str] = field(default_factory=dict)
     connect_timeout_seconds: float | None = None
@@ -351,11 +391,12 @@ class BaseAdapter:
                         yield event
                 return
 
-            client = _get_shared_client(
+            client = await _get_shared_client(
                 allow_private=allow_private,
                 connect_timeout=connect_timeout,
                 read_timeout=self._config.timeout_seconds,
                 write_timeout=write_timeout,
+                proxy_url=self._config.proxy_url,
             )
             async for event in self._send(
                 client, endpoint=endpoint, headers=headers, body=body, stream=stream
@@ -363,7 +404,7 @@ class BaseAdapter:
                 yield event
         except httpx.TimeoutException as exc:
             raise ProviderError(ProviderErrorCode.TIMEOUT) from exc
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, httpcore.ProxyError, ValidationError) as exc:
             raise ProviderError(ProviderErrorCode.UNAVAILABLE) from exc
 
     async def _send(

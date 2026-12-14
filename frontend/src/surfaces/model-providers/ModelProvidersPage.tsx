@@ -478,6 +478,16 @@ export function ModelProvidersPage() {
                           <Truncate className="bd-mono">{provider.base_url}</Truncate>
                         </dd>
                       </div>
+                      <div className="mp-card__spec mp-card__spec--full">
+                        <dt>Прокси</dt>
+                        <dd data-testid="provider-proxy-mask">
+                          {provider.proxy_url_mask ? (
+                            <Truncate className="bd-mono">{provider.proxy_url_mask}</Truncate>
+                          ) : (
+                            <span className="mp-muted">прямое подключение</span>
+                          )}
+                        </dd>
+                      </div>
                       <div className="mp-card__spec">
                         <dt>Ключ</dt>
                         <dd className="bd-mono mp-nowrap" data-testid="provider-key-mask">

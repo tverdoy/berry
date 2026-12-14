@@ -296,7 +296,7 @@ export function ArtifactSurface() {
 
       {artifact.kind === 'pull_request' && view.pullRequest ? (
         <div className="af-pr-wrap" data-testid="artifact-pull-request">
-          <section className="af-pr-card bd-dither-shadow">
+          <section className="af-pr-card bd-glass-accent">
             <header className="af-pr-card__head">
               <span className="af-pr-card__icon" aria-hidden="true">
                 <Glyph name="branch" size="lg" />
@@ -382,7 +382,7 @@ export function ArtifactSurface() {
       ) : null}
 
       {artifact.url ? (
-        <section className="af-link-card bd-dither-shadow" aria-label="Внешняя ссылка артефакта">
+        <section className="af-link-card bd-glass-accent" aria-label="Внешняя ссылка артефакта">
           <span className="af-link-card__icon" aria-hidden="true">
             <Glyph name="branch" size="md" />
           </span>

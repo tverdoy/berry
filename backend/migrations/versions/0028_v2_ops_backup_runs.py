@@ -1,7 +1,7 @@
 """Таблица ops_backup_runs для учёта бэкапов и проверок восстановления (D14, 10.2).
 
-Revision ID: 0027_v2_ops_backup_runs
-Revises: 0026_v2_engineering_ops
+Revision ID: 0028_v2_ops_backup_runs
+Revises: 0027_provider_proxy
 Create Date: 2026-12-10
 """
 
@@ -11,8 +11,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0027_v2_ops_backup_runs"
-down_revision: str | None = "0026_v2_engineering_ops"
+revision: str = "0028_v2_ops_backup_runs"
+down_revision: str | None = "0027_provider_proxy"
 branch_labels: tuple[str, ...] | None = None
 depends_on: str | None = None
 

@@ -39,6 +39,7 @@ from app.agent.models import (
     ProviderModel,
 )
 from app.agent.providers import (
+    UNSET,
     create_model,
     create_provider,
     delete_model,
@@ -48,6 +49,7 @@ from app.agent.providers import (
     list_models,
     list_providers,
     provider_api_key,
+    provider_proxy_url,
     update_model,
     update_provider,
 )
@@ -85,6 +87,7 @@ class ProviderRequest(BaseModel):
     type: str = Field(min_length=1, max_length=32)
     base_url: str = Field(min_length=1, max_length=512)
     api_key: str = Field(min_length=1, max_length=512)
+    proxy_url: str | None = Field(default=None, max_length=1024)
     enabled: bool = True
     extra_headers: dict[str, str] = Field(default_factory=dict)
 
@@ -94,6 +97,7 @@ class ProviderUpdateRequest(BaseModel):
     type: str | None = Field(default=None, min_length=1, max_length=32)
     base_url: str | None = Field(default=None, min_length=1, max_length=512)
     api_key: str | None = Field(default=None, min_length=1, max_length=512)
+    proxy_url: str | None = Field(default=None, max_length=1024)
     enabled: bool | None = None
     extra_headers: dict[str, str] | None = None
 
@@ -105,6 +109,7 @@ class ProviderResponse(BaseModel):
     type: str
     base_url: str
     key_mask: str
+    proxy_url_mask: str | None = None
     extra_headers: dict[str, str]
     enabled: bool
     created_at: datetime
@@ -203,6 +208,7 @@ def _provider_response(provider: ModelProvider) -> ProviderResponse:
         type=provider.type,
         base_url=provider.base_url,
         key_mask=provider.key_mask,
+        proxy_url_mask=provider.proxy_url_mask,
         extra_headers=dict(provider.extra_headers or {}),
         enabled=provider.enabled,
         created_at=provider.created_at,
@@ -330,6 +336,7 @@ async def create_provider_endpoint(
         provider_type=payload.type,
         base_url=payload.base_url,
         api_key=payload.api_key,
+        proxy_url=payload.proxy_url,
         enabled=payload.enabled,
         extra_headers=payload.extra_headers,
     )
@@ -342,6 +349,7 @@ async def create_provider_endpoint(
             "type": provider.type,
             "base_url": provider.base_url,
             "enabled": provider.enabled,
+            "has_proxy": provider.encrypted_proxy_url is not None,
         },
         idempotency_key=f"provider:{provider.id}:created",
         workspace_id=workspace_id,
@@ -380,6 +388,7 @@ async def update_provider_endpoint(
         provider_type=payload.type,
         base_url=payload.base_url,
         api_key=payload.api_key,
+        proxy_url=payload.proxy_url if "proxy_url" in payload.model_fields_set else UNSET,
         enabled=payload.enabled,
         extra_headers=payload.extra_headers,
     )
@@ -393,6 +402,7 @@ async def update_provider_endpoint(
                 "type": provider.type,
                 "base_url": provider.base_url,
                 "enabled": provider.enabled,
+                "has_proxy": provider.encrypted_proxy_url is not None,
                 "changed_fields": changed,
             },
             idempotency_key=f"provider:{provider.id}:updated:{uuid.uuid4()}",
@@ -591,11 +601,13 @@ async def check_connection_endpoint(
         provider_type = provider.type
         base_url = provider.base_url
         api_key = provider_api_key(provider)
+        proxy_url = provider_proxy_url(provider)
         extra_headers = dict(provider.extra_headers or {})
     result = await check_connection(
         provider_type=provider_type,
         base_url=base_url,
         api_key=api_key,
+        proxy_url=proxy_url,
         extra_headers=extra_headers,
     )
     return ConnectionCheckResponse(ok=result.ok, error=result.error)

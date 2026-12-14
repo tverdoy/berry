@@ -310,6 +310,7 @@ export interface ModelProvider {
   type: ProviderType;
   base_url: string;
   key_mask: string;
+  proxy_url_mask?: string | null;
   enabled: boolean;
   created_at: string;
   updated_at: string;

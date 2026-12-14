@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,25 @@ from app.tools.sandbox.paths import (
     read_text_file,
     resolve_in_workspace,
     write_text_file,
+)
+
+# Открытие идёт по компонентам пути относительно каталога-дескриптора: на Windows
+# нет `os.O_DIRECTORY`, `dir_fd` и открытия каталога через `os.open`.
+requires_directory_fd = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="открытие по dir_fd и os.O_DIRECTORY недоступно на Windows",
+)
+
+# Создание символических ссылок на Windows требует прав, которых у теста нет.
+requires_symlinks = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="создание символических ссылок на Windows требует дополнительных прав",
+)
+
+# Именованный канал создаётся только на POSIX.
+requires_mkfifo = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="os.mkfifo недоступен на Windows",
 )
 
 
@@ -57,6 +77,7 @@ def test_absolute_path_outside_workspace_is_rejected(workspace: Path) -> None:
         resolve_in_workspace(workspace, "/etc/passwd")
 
 
+@requires_symlinks
 def test_symlink_outside_workspace_is_rejected(workspace: Path, tmp_path: Path) -> None:
     """Символическая ссылка за пределы рабочей копии отклоняется."""
 
@@ -70,6 +91,7 @@ def test_symlink_outside_workspace_is_rejected(workspace: Path, tmp_path: Path) 
     assert error.value.code == "path_outside_workspace"
 
 
+@requires_symlinks
 def test_symlinked_directory_outside_workspace_is_rejected(workspace: Path, tmp_path: Path) -> None:
     """Каталог-симлинк за пределы рабочей копии отклоняется и при записи."""
 
@@ -81,12 +103,14 @@ def test_symlinked_directory_outside_workspace_is_rejected(workspace: Path, tmp_
         write_text_file(workspace, "link/file.txt", "данные")
 
 
+@requires_directory_fd
 def test_read_returns_file_content(workspace: Path) -> None:
     """Чтение файла возвращает его содержимое."""
 
     assert read_text_file(workspace, "file.txt") == "содержимое"
 
 
+@requires_directory_fd
 def test_read_of_missing_file_is_not_found(workspace: Path) -> None:
     """Отсутствующий файл — это не ошибка конфайнмента."""
 
@@ -94,6 +118,7 @@ def test_read_of_missing_file_is_not_found(workspace: Path) -> None:
         read_text_file(workspace, "missing.txt")
 
 
+@requires_directory_fd
 def test_read_of_directory_is_not_regular_file(workspace: Path) -> None:
     """Каталог не является обычным файлом."""
 
@@ -105,11 +130,14 @@ def test_read_of_directory_is_not_regular_file(workspace: Path) -> None:
     assert error.value.code == "not_a_regular_file"
 
 
+@requires_mkfifo
 def test_read_of_fifo_is_not_regular_file(workspace: Path) -> None:
     """Нерегулярный файл не читается."""
 
     fifo = workspace / "pipe"
-    os.mkfifo(fifo)
+    mkfifo = getattr(os, "mkfifo", None)
+    assert mkfifo is not None
+    mkfifo(fifo)
 
     with pytest.raises(NotARegularFileError) as error:
         read_text_file(workspace, "pipe")
@@ -117,6 +145,7 @@ def test_read_of_fifo_is_not_regular_file(workspace: Path) -> None:
     assert error.value.code == "not_a_regular_file"
 
 
+@requires_directory_fd
 def test_read_of_large_file_is_rejected(workspace: Path) -> None:
     """Чтение файла больше лимита отклоняется."""
 
@@ -128,6 +157,7 @@ def test_read_of_large_file_is_rejected(workspace: Path) -> None:
     assert error.value.code == "file_too_large"
 
 
+@requires_directory_fd
 def test_write_creates_file_in_workspace(workspace: Path) -> None:
     """Запись создаёт файл в рабочей копии."""
 
@@ -156,6 +186,7 @@ def test_write_outside_workspace_is_rejected(workspace: Path, tmp_path: Path) ->
     assert not (tmp_path / "outside.txt").exists()
 
 
+@requires_directory_fd
 def test_list_directory_returns_entries(workspace: Path) -> None:
     """Перечисление каталога возвращает его содержимое."""
 
@@ -164,6 +195,7 @@ def test_list_directory_returns_entries(workspace: Path) -> None:
     assert [entry.name for entry in entries] == ["file.txt"]
 
 
+@requires_symlinks
 def test_symlink_swapped_after_check_does_not_escape(
     monkeypatch: pytest.MonkeyPatch, workspace: Path, tmp_path: Path
 ) -> None:
@@ -190,6 +222,7 @@ def test_symlink_swapped_after_check_does_not_escape(
     assert outside.read_text(encoding="utf-8") == "секрет"
 
 
+@requires_symlinks
 def test_symlinked_directory_swapped_after_check_does_not_escape(
     monkeypatch: pytest.MonkeyPatch, workspace: Path, tmp_path: Path
 ) -> None:
@@ -217,6 +250,7 @@ def test_symlinked_directory_swapped_after_check_does_not_escape(
     assert error.value.code == "path_outside_workspace"
 
 
+@requires_symlinks
 def test_write_does_not_follow_symlink_swapped_after_check(
     monkeypatch: pytest.MonkeyPatch, workspace: Path, tmp_path: Path
 ) -> None:

@@ -137,3 +137,213 @@ async def test_successful_call_yields_events_without_error() -> None:
     events = await collect(adapter("openai_compatible", handler), request())
 
     assert [event.text for event in events if isinstance(event, TextDelta)] == ["ок"]
+
+
+async def test_proxy_auth_failure_maps_to_unavailable_without_leaking_credentials() -> None:
+    proxy_secret = "proxy-secret-98765"
+    proxy_url = f"http://alice:{proxy_secret}@127.0.0.1:8080"
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        raise httpx.ProxyError(f"407 Proxy Authentication Required for {proxy_url}")
+
+    instance = create_adapter(
+        "openai_compatible",
+        base_url=BASE_URL,
+        api_key=API_KEY,
+        timeout_seconds=5,
+        proxy_url=proxy_url,
+        transport=httpx.MockTransport(handler),
+    )
+
+    with pytest.raises(ProviderError) as exc_info:
+        await collect(instance, request())
+
+    assert exc_info.value.code == ProviderErrorCode.UNAVAILABLE
+    assert proxy_secret not in str(exc_info.value)
+    assert proxy_url not in str(exc_info.value)
+
+
+async def test_shared_clients_pool_uses_sha256_fingerprint_and_lru_eviction() -> None:
+    from app.agent.adapters.base import (
+        _SHARED_CLIENTS,
+        MAX_SHARED_CLIENTS,
+        _get_shared_client,
+        close_shared_clients,
+    )
+
+    await close_shared_clients()
+    try:
+        proxy_secret = "super-secret-proxy-token"
+        first_proxy = f"socks5://alice:{proxy_secret}@127.0.0.1:1080"
+        c1 = await _get_shared_client(
+            allow_private=False,
+            connect_timeout=5.0,
+            read_timeout=10.0,
+            write_timeout=5.0,
+            proxy_url=first_proxy,
+        )
+        c1_again = await _get_shared_client(
+            allow_private=False,
+            connect_timeout=5.0,
+            read_timeout=10.0,
+            write_timeout=5.0,
+            proxy_url=first_proxy,
+        )
+        c_direct = await _get_shared_client(
+            allow_private=False,
+            connect_timeout=5.0,
+            read_timeout=10.0,
+            write_timeout=5.0,
+            proxy_url=None,
+        )
+        assert c1 is c1_again
+        assert c1 is not c_direct
+        for key in _SHARED_CLIENTS:
+            assert proxy_secret not in str(key)
+            assert first_proxy not in str(key)
+
+        # Наполняем пул выше MAX_SHARED_CLIENTS: самый старый клиент вытесняется и закрывается.
+        for idx in range(MAX_SHARED_CLIENTS + 2):
+            await _get_shared_client(
+                allow_private=False,
+                connect_timeout=5.0,
+                read_timeout=10.0,
+                write_timeout=5.0,
+                proxy_url=f"http://127.0.0.1:{20000 + idx}",
+            )
+        assert len(_SHARED_CLIENTS) == MAX_SHARED_CLIENTS
+        assert c1.is_closed is True
+    finally:
+        await close_shared_clients()
+
+
+async def test_call_model_falls_back_when_proxy_fails() -> None:
+    import uuid
+
+    from app.agent.adapters import BaseAdapter, Message
+    from app.agent.assignments import ResolvedModel
+    from app.agent.loop import Attempt, build_adapter, call_model
+    from app.agent.models import ModelProvider, ProviderModel
+    from app.agent.providers import provider_proxy_v2_aad, provider_v2_aad
+    from app.core.crypto import encrypt_secret, mask_secret
+
+    ws_id = uuid.uuid4()
+    p1_id = uuid.uuid4()
+    p2_id = uuid.uuid4()
+    proxy_url = "socks5://alice:secret-pass@127.0.0.1:1080"
+
+    p1 = ModelProvider(
+        id=p1_id,
+        workspace_id=ws_id,
+        name="ProxiedPrimary",
+        type="openai_compatible",
+        base_url=BASE_URL,
+        encrypted_key=encrypt_secret(
+            API_KEY, aad=provider_v2_aad(workspace_id=ws_id, provider_id=p1_id)
+        ),
+        key_mask=mask_secret(API_KEY),
+        encrypted_proxy_url=encrypt_secret(
+            proxy_url, aad=provider_proxy_v2_aad(workspace_id=ws_id, provider_id=p1_id)
+        ),
+        proxy_url_mask="socks5://alice:********@127.0.0.1:1080",
+        enabled=True,
+    )
+    p2 = ModelProvider(
+        id=p2_id,
+        workspace_id=ws_id,
+        name="DirectBackup",
+        type="openai_compatible",
+        base_url="https://backup.example.com/v1",
+        encrypted_key=encrypt_secret(
+            API_KEY, aad=provider_v2_aad(workspace_id=ws_id, provider_id=p2_id)
+        ),
+        key_mask=mask_secret(API_KEY),
+        enabled=True,
+    )
+    m1 = ProviderModel(
+        id=uuid.uuid4(),
+        provider_id=p1_id,
+        model_id="primary-model",
+        display_name="Primary",
+        context_window=128000,
+        max_output_tokens=1024,
+        supports_streaming=True,
+        supports_tools=False,
+        supports_images=False,
+        supports_prompt_caching=False,
+        supports_extended_thinking=False,
+        supports_stream_options=True,
+        supports_temperature=True,
+        max_tokens_param="max_tokens",
+        enabled=True,
+    )
+    m2 = ProviderModel(
+        id=uuid.uuid4(),
+        provider_id=p2_id,
+        model_id="backup-model",
+        display_name="Backup",
+        context_window=128000,
+        max_output_tokens=1024,
+        supports_streaming=True,
+        supports_tools=False,
+        supports_images=False,
+        supports_prompt_caching=False,
+        supports_extended_thinking=False,
+        supports_stream_options=True,
+        supports_temperature=True,
+        max_tokens_param="max_tokens",
+        enabled=True,
+    )
+
+    # Проверяем, что build_adapter пробрасывает расшифрованный proxy_url в AdapterConfig.
+    built = build_adapter(ResolvedModel(provider=p1, model=m1))
+    assert built._config.proxy_url == proxy_url
+
+    # При отказе прокси первой модели call_model переходит ко второй модели в fallback-цепочке.
+    def factory(
+        provider_type: str, *, base_url: str, api_key: str, timeout_seconds: float
+    ) -> BaseAdapter:
+        if base_url == BASE_URL:
+
+            def fail_proxy(_: httpx.Request) -> httpx.Response:
+                raise httpx.ProxyError("407 Proxy Authentication Required")
+
+            return create_adapter(
+                provider_type,
+                base_url=base_url,
+                api_key=api_key,
+                timeout_seconds=timeout_seconds,
+                transport=httpx.MockTransport(fail_proxy),
+            )
+        ok_body = (
+            'data: {"choices": [{"delta": {"content": "резерв"}, "finish_reason": "stop"}]}\n\n'
+            "data: [DONE]\n\n"
+        ).encode()
+        return create_adapter(
+            provider_type,
+            base_url=base_url,
+            api_key=api_key,
+            timeout_seconds=timeout_seconds,
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(
+                    200, headers={"content-type": "text/event-stream"}, content=ok_body
+                )
+            ),
+        )
+
+    attempts: list[Attempt] = []
+    events = [
+        event
+        async for event in call_model(
+            chain=[ResolvedModel(provider=p1, model=m1), ResolvedModel(provider=p2, model=m2)],
+            messages=(Message.text("user", "привет"),),
+            on_attempt=attempts.append,
+            factory=factory,
+        )
+    ]
+
+    assert [e.text for e in events if isinstance(e, TextDelta)] == ["резерв"]
+    assert len(attempts) == 2
+    assert attempts[0].result == "error"
+    assert attempts[0].error_code == ProviderErrorCode.UNAVAILABLE.value
+    assert attempts[1].result == "success"

@@ -48,3 +48,4 @@ backend/sandbox_agent/bin/
 .minimax/*
 !.minimax/hooks.json
 .worktrees/
+.delegate/

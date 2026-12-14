@@ -52,6 +52,7 @@ function BerryFlowNode({ data }: NodeProps) {
       className={[
         'wf-flow-node',
         `wf-flow-node--${state.status}`,
+        state.status === 'waiting_human' ? 'bd-glass-accent' : '',
         isCurrent ? 'wf-flow-node--current' : '',
         isSelected ? 'wf-flow-node--selected' : '',
       ]

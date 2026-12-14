@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+import httpcore
 import httpx
 
 from app.agent.adapters.anthropic import anthropic_endpoint
@@ -12,6 +13,7 @@ from app.agent.adapters.base import FORBIDDEN_PROVIDER_HEADERS
 from app.agent.errors import ProviderErrorCode, error_code_for_status
 from app.agent.urls import PinnedSSRFTransport, validate_provider_base_url
 from app.core.config import get_settings
+from app.core.errors import ValidationError
 from app.core.logging import get_logger
 
 log = get_logger(__name__)
@@ -62,6 +64,7 @@ async def check_connection(
     provider_type: str,
     base_url: str,
     api_key: str,
+    proxy_url: str | None = None,
     extra_headers: Mapping[str, str] | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> ConnectionCheck:
@@ -70,12 +73,15 @@ async def check_connection(
     url = await validate_provider_base_url(base_url)
     endpoint = _models_endpoint(provider_type, url)
     settings = get_settings()
-    effective_transport = (
-        transport
-        if transport is not None
-        else PinnedSSRFTransport(allow_private=settings.agent_allow_private_provider_urls)
-    )
     try:
+        effective_transport = (
+            transport
+            if transport is not None
+            else PinnedSSRFTransport(
+                allow_private=settings.agent_allow_private_provider_urls,
+                proxy_url=proxy_url,
+            )
+        )
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(
                 connect=settings.agent_provider_connect_timeout_seconds,
@@ -93,7 +99,7 @@ async def check_connection(
             )
     except httpx.TimeoutException:
         return _failure(provider_type, ProviderErrorCode.TIMEOUT)
-    except httpx.HTTPError:
+    except (httpx.HTTPError, httpcore.ProxyError, ValidationError):
         return _failure(provider_type, ProviderErrorCode.UNAVAILABLE)
 
     if response.status_code != 200:

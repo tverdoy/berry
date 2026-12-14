@@ -226,7 +226,7 @@ export function NotificationsMenu({ role }: NotificationsMenuProps) {
 
       {open ? (
         <div
-          className="notifications__panel bd-dither-shadow"
+          className="notifications__panel bd-glass"
           data-testid="notifications-panel"
           role="dialog"
           aria-label="Уведомления"

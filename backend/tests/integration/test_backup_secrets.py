@@ -19,7 +19,7 @@ import asyncpg  # type: ignore[import-untyped]
 import pytest
 from app.agent.models import ModelProvider
 from app.agent.providers import provider_aad
-from app.core.crypto import encrypt_secret, mask_secret
+from app.core.crypto import build_secret_aad, encrypt_secret, mask_secret
 from app.identity.models import Project, User, Workspace
 from app.tools.models import ProjectRepository
 from app.tools.sandbox.git import repository_aad
@@ -37,7 +37,15 @@ SOURCE_DATABASE_URL = os.environ["BERRY_DATABASE_URL"]
 
 # Открытые значения секретов: в базе лежат только их зашифрованные значения.
 PROVIDER_KEY = "sk-phase8-provider-key-4f3a9c2b"
+PROVIDER_PROXY_PASSWORD = "proxy-phase8-secret-pass-9d1e4a"
+PROVIDER_PROXY_URL = f"socks5://proxyuser:{PROVIDER_PROXY_PASSWORD}@127.0.0.1:1080"
 REPOSITORY_TOKEN = "ghp-phase8-repository-token-8b2d1e6f"
+SECRET_PLAINTEXTS = (
+    PROVIDER_KEY,
+    PROVIDER_PROXY_PASSWORD,
+    PROVIDER_PROXY_URL,
+    REPOSITORY_TOKEN,
+)
 
 
 def _tools() -> PgTools:
@@ -91,8 +99,8 @@ def _backup_arguments(*arguments: str) -> list[str]:
 
 async def _seed_secrets(
     session_factory: async_sessionmaker[AsyncSession],
-) -> tuple[str, str]:
-    """Кладёт в базу workspace, проект и зашифрованные ключ провайдера и токен репозитория."""
+) -> tuple[str, str, str]:
+    """Кладёт в базу workspace, проект и зашифрованные секреты провайдера и репозитория."""
 
     provider_id = uuid.uuid4()
     repository_id = uuid.uuid4()
@@ -112,6 +120,15 @@ async def _seed_secrets(
         project = Project(workspace_id=workspace.id, name="Product", visibility="workspace")
         session.add(project)
         await session.flush()
+        proxy_envelope = encrypt_secret(
+            PROVIDER_PROXY_URL,
+            aad=build_secret_aad(
+                workspace_id=workspace.id,
+                project_id=None,
+                entity_type="model_provider_proxy",
+                entity_id=provider_id,
+            ),
+        )
         session.add(
             ModelProvider(
                 id=provider_id,
@@ -121,6 +138,8 @@ async def _seed_secrets(
                 base_url="https://api.example.com/v1",
                 encrypted_key=provider_envelope,
                 key_mask=mask_secret(PROVIDER_KEY),
+                encrypted_proxy_url=proxy_envelope,
+                proxy_url_mask="socks5://proxyuser:********@127.0.0.1:1080",
                 enabled=True,
             )
         )
@@ -135,7 +154,7 @@ async def _seed_secrets(
             )
         )
         await session.commit()
-    return provider_envelope, repository_envelope
+    return provider_envelope, proxy_envelope, repository_envelope
 
 
 async def _drop_database(url: str) -> None:
@@ -177,7 +196,7 @@ async def test_backup_archive_contains_no_master_key_and_only_encrypted_secrets(
 
     assert result.master_key_checked
     assert not archive_contains_master_key(archive, _tools(), master_key)
-    assert not _contains_plaintext(archive, _tools(), (PROVIDER_KEY, REPOSITORY_TOKEN))
+    assert not _contains_plaintext(archive, _tools(), SECRET_PLAINTEXTS)
     # Проверка не "по построению": зашифрованные значения в дампе есть.
     assert _contains_plaintext(archive, _tools(), envelopes)
 
@@ -206,7 +225,7 @@ async def test_backup_procedure_output_contains_no_secrets(
     captured = capsys.readouterr()
     assert code == 0, captured.err
     assert archive.exists()
-    _assert_secret_absent(captured.out + captured.err, (PROVIDER_KEY, REPOSITORY_TOKEN))
+    _assert_secret_absent(captured.out + captured.err, SECRET_PLAINTEXTS)
 
 
 async def test_restore_error_text_contains_no_secrets(
@@ -242,7 +261,7 @@ async def test_restore_error_text_contains_no_secrets(
     captured = capsys.readouterr()
     assert code == 1
     assert "ПРОВЕРКА ВОССТАНОВЛЕНИЯ НЕ ПРОЙДЕНА" in captured.err
-    _assert_secret_absent(captured.out + captured.err, (PROVIDER_KEY, REPOSITORY_TOKEN))
+    _assert_secret_absent(captured.out + captured.err, SECRET_PLAINTEXTS)
 
 
 async def test_restore_divergence_report_contains_no_secrets(
@@ -289,4 +308,4 @@ async def test_restore_divergence_report_contains_no_secrets(
     captured = capsys.readouterr()
     assert code == 1
     assert "users" in captured.err
-    _assert_secret_absent(captured.out + captured.err, (PROVIDER_KEY, REPOSITORY_TOKEN))
+    _assert_secret_absent(captured.out + captured.err, SECRET_PLAINTEXTS)

@@ -227,3 +227,68 @@ async def test_delete_model_in_use_is_rejected(
 
     with pytest.raises(ConflictError, match="назначении"):
         await providers.delete_model(db_session, model=model)
+
+
+async def test_provider_proxy_is_encrypted_masked_preserved_and_cleared(
+    db_session: AsyncSession, workspace_id: uuid.UUID
+) -> None:
+    proxy_secret = "proxy-secret-pass-42"
+    initial_proxy = f"socks5://alice:{proxy_secret}@127.0.0.1:1080"
+    replaced_proxy = "http://bob:new-secret-99@127.0.0.1:8080"
+
+    provider = await providers.create_provider(
+        db_session,
+        workspace_id=workspace_id,
+        name="Proxied",
+        provider_type="openai_compatible",
+        base_url=PUBLIC_URL,
+        api_key=API_KEY,
+        proxy_url=initial_proxy,
+    )
+
+    encrypted_initial = provider.encrypted_proxy_url
+    assert encrypted_initial is not None
+    assert proxy_secret not in encrypted_initial
+    initial_mask: str | None = provider.proxy_url_mask
+    assert initial_mask == "socks5://alice:********@127.0.0.1:1080"
+    assert providers.provider_proxy_url(provider) == initial_proxy
+
+    row = (
+        await db_session.execute(
+            text("SELECT encrypted_proxy_url, proxy_url_mask FROM model_providers WHERE id = :id"),
+            {"id": provider.id},
+        )
+    ).one()
+    assert proxy_secret not in row[0]
+    assert proxy_secret not in row[1]
+
+    # Частичное обновление без передачи proxy_url сохраняет текущий прокси.
+    changed_name = await providers.update_provider(db_session, provider=provider, name="Renamed")
+    assert changed_name == ["name"]
+    assert providers.provider_proxy_url(provider) == initial_proxy
+    kept_mask: str | None = provider.proxy_url_mask
+    assert kept_mask == "socks5://alice:********@127.0.0.1:1080"
+
+    # Замена proxy_url новой строкой обновляет шифротекст и маску.
+    changed_proxy = await providers.update_provider(
+        db_session, provider=provider, proxy_url=replaced_proxy
+    )
+    assert changed_proxy == ["proxy_url"]
+    assert providers.provider_proxy_url(provider) == replaced_proxy
+    replaced_mask: str | None = provider.proxy_url_mask
+    assert replaced_mask == "http://bob:********@127.0.0.1:8080"
+
+    # Очистка через None удаляет прокси.
+    cleared_none = await providers.update_provider(db_session, provider=provider, proxy_url=None)
+    assert cleared_none == ["proxy_url"]
+    assert provider.encrypted_proxy_url is None
+    assert provider.proxy_url_mask is None
+    assert providers.provider_proxy_url(provider) is None
+
+    # Повторная очистка пустой строкой ничего не меняет; после повторного задания "" очищает.
+    assert await providers.update_provider(db_session, provider=provider, proxy_url="") == []
+    await providers.update_provider(db_session, provider=provider, proxy_url=initial_proxy)
+    cleared_empty = await providers.update_provider(db_session, provider=provider, proxy_url="")
+    assert cleared_empty == ["proxy_url"]
+    assert provider.encrypted_proxy_url is None
+    assert provider.proxy_url_mask is None
