@@ -70,10 +70,15 @@ def _port(url: str) -> str:
 
 
 def _published_port(services: dict[str, Any], name: str) -> str:
-    """Порт сервиса compose, опубликованный на хосте."""
+    """Порт сервиса compose, опубликованный на хосте (включая `${VAR:-default}:port`)."""
 
     for entry in services[name]["ports"]:
-        host, _, _container = str(entry).partition(":")
+        host, _, _container = str(entry).rpartition(":")
+        if host.startswith("${") and host.endswith("}"):
+            inner = host[2:-1]
+            for sep in (":-", "-"):
+                if sep in inner:
+                    return inner.split(sep, 1)[1]
         return host
     raise AssertionError(f"сервис {name} не опубликован на хосте")
 

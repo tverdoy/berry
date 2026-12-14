@@ -57,16 +57,24 @@ uv run python -m app.worker                           # воркер (в дру�
 
 ## Порты
 
-| Сервис | Порт на хосте |
-|---|---|
-| Postgres | 5433 |
-| API | 8000 |
-| Frontend dev | 5173 |
-| Frontend preview | 4173 |
-| Фиктивный провайдер | 8001 |
+| Сервис | Порт на хосте (по умолчанию) | Переменная переопределения |
+|---|---|---|
+| Postgres | 5433 | `BERRY_POSTGRES_PORT` |
+| API | 8000 | `BERRY_API_PORT` |
+| Фиктивный провайдер | 8001 | `BERRY_FAKE_PROVIDER_PORT` |
+| Фиктивный git-хост | 8002 | `BERRY_FAKE_GIT_HOST_PORT` |
+| Фиктивный MCP | 8003 | `BERRY_FAKE_MCP_PORT` |
+| Frontend dev (Vite) | 5173 | `BERRY_FRONTEND_PORT` (`BERRY_E2E_FRONTEND_PORT` приоритетнее) |
+| Frontend preview (Vite) | 4173 | `BERRY_FRONTEND_PREVIEW_PORT` |
+| Метрики воркера | 9000 | `BERRY_WORKER_METRICS_PORT` |
 
 Postgres публикуется на 5433, чтобы не конфликтовать с локальными установками на 5432.
-Если порт занят, поменяйте левую часть маппинга в `deploy/compose.yaml`.
+Для параллельной разработки нескольких веток используйте `make worktree-new TASK=<slug>`: скрипт
+автоматически подбирает свободный сдвиг портов (шаг 10), задаёт уникальный `COMPOSE_PROJECT_NAME`,
+`POSTGRES_DB`, `BERRY_CORS_ORIGINS`, `BERRY_API_URL`, `BERRY_E2E_BASE_URL` и разворачивает
+изолированные `backend/.venv` и `frontend/node_modules`. `Makefile`, `deploy/compose.yaml`,
+`frontend/vite.config.ts` и Playwright подхватывают эти настройки из `.env` текущего worktree
+с приоритетом переменных shell.
 
 ## Структура репозитория
 

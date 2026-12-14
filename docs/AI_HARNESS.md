@@ -72,9 +72,9 @@ make ai-status
 
 - **`SessionStart`:**
   - `scripts/sync_harnesses.py --project-only` — синхронизирует проектные скилы и субагентов без модификации глобальных каталогов в `$HOME`;
-  - `scripts/ai/session_brief.py` — инжектирует компактную сводку (`<= 350` токенов): текущая ветка и worktree, активные потоки `streams/*.md`, прогресс `openspec/changes/*` и алерты превышения бюджетов памяти.
+  - `scripts/ai/session_brief.py` — инжектирует компактную сводку (`<= 350` токенов): текущая ветка и worktree, назначенные порты и `COMPOSE_PROJECT_NAME` в worktree (строго без секретов), статус блокировки корня или наличия параллельных worktree, активные потоки `streams/*.md`, прогресс `openspec/changes/*` и алерты превышения бюджетов памяти.
 - **`PreToolUse`:**
-  - `scripts/ai/guard_command.py` — блокирует (`deny`) прямой `git push` в `trunk`/`main`, `--force` в защищённые ветки, чтение секретного `.env` в контекст LLM и `DROP DATABASE berry`; запрашивает подтверждение человека (`ask`) на `git reset --hard` и `git clean -f`.
+  - `scripts/ai/guard_command.py` — блокирует (`deny`) прямой `git push` в `trunk`/`main`, `--force` в защищённые ветки, чтение/запись секретного `.env`, `DROP DATABASE berry` и правки/мутирующие git/make-команды в заблокированном корневом дереве (`.git/berry-primary-tree.lock`); запрашивает подтверждение человека (`ask`) на `git reset --hard`, `git clean -f` и правки корня при наличии параллельных worktree без блокировки (override: `BERRY_ALLOW_PRIMARY_TREE_EDIT=1`, `BERRY_PRIMARY_LOCK_OWNER`, `BERRY_PRIMARY_TREE_GUARD=strict|ask|off`).
 - **`PostToolUse`:**
   - `scripts/sync_harnesses.py --project-only` — идемпотентный no-op, если `.agents/` не менялся.
 
@@ -92,22 +92,31 @@ make ai-status
 
 ---
 
-## 5. Параллельная работа нескольких агентов (`git worktree` + изоляция БД)
+## 5. Параллельная работа нескольких агентов (`git worktree` + изоляция портов, Compose и БД)
 
-Чтобы параллельные ИИ-агенты не перезаписывали файлы друг друга и не блокировали общую базу `berry` при миграциях и интеграционных тестах, каждый независимый поток поднимается в собственном рабочем дереве через `scripts/ai/worktree.py`:
+Чтобы параллельные ИИ-агенты не перезаписывали файлы друг друга, не сталкивались на портах (`5433`, `8000`–`8003`, `5173`, `4173`, `9000`) и контейнерах Docker Compose и не блокировали общую базу `berry`, каждый независимый поток поднимается в собственном рабочем дереве через `scripts/ai/worktree.py`:
 
 ```bash
-# 1. Поднять изолированный worktree .worktrees/<slug> на ветке feat/<slug> от trunk
-#    с собственным .env, базами berry_wt_<snake_slug> / berry_eval_wt_<snake_slug>,
-#    накатанными миграциями Alembic и файлом потока memory-bank/streams/<slug>.md:
+# 1. Поднять изолированный worktree .worktrees/<slug> на ветке feat/<slug> от trunk:
+#    автоматически подбирает свободный --port-offset (шаг 10, 10..490), записывает
+#    уникальный COMPOSE_PROJECT_NAME=berry-wt-<slug>, смещённые порты и персональные БД
+#    berry_wt_<snake_slug> / berry_eval_wt_<snake_slug> в .env, разворачивает изолированные
+#    backend/.venv и frontend/node_modules из локального кэша и создаёт memory-bank/streams/<slug>.md
+#    только внутри worktree (не загрязняя корневое дерево):
 make worktree-new TASK=auth-hardening
 
-# Для чисто клиентских или документационных задач без создания БД (и со сдвигом портов):
-python3 scripts/ai/worktree.py new dither-polish --no-db --port-offset 10
+# Полная изоляция включая отдельный контейнер Postgres (или быстрый режим без БД и бутстрапа):
+python3 scripts/ai/worktree.py new auth-hardening --db-mode isolated
+python3 scripts/ai/worktree.py new dither-polish --no-db --no-bootstrap --port-offset 20
 
-# 2. Посмотреть активные рабочие деревья и их привязанные базы:
+# 2. Посмотреть активные рабочие деревья, их Compose-проекты, порты и БД:
 make worktree-list
 
-# 3. После слияния PR чисто удалить worktree и его временные базы Postgres:
+# 3. Заблокировать/разблокировать корневое дерево от чужих параллельных правок
+#    (хранится в .git/berry-primary-tree.lock вне git status):
+make worktree-lock OWNER=session-main REASON="финальное ревью ветки"
+make worktree-unlock
+
+# 4. После слияния PR чисто удалить worktree, его Compose-стек и временные БД Postgres:
 make worktree-rm TASK=auth-hardening
 ```

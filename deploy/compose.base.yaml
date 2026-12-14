@@ -1,7 +1,7 @@
 # Базовая топология berry v2: без захардкоженных паролей, режима development и тестовых заглушек.
 # Для разработки используйте compose.base.yaml + compose.dev.yaml (или compose.yaml),
 # для production — compose.base.yaml + compose.prod.yaml.
-name: berry
+name: ${COMPOSE_PROJECT_NAME:-berry}
 
 x-api-build: &api-build
   build:
