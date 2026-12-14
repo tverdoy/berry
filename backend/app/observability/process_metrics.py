@@ -91,9 +91,27 @@ def _cpu_seconds() -> tuple[float, float]:
     return usage.ru_utime, usage.ru_stime
 
 
-def _max_rss_bytes() -> float | None:
-    """Пиковая резидентная память в байтах; `None`, если платформа её не отдаёт."""
+def _linux_statm_rss_bytes() -> float | None:
+    """Текущая резидентная память RSS из `/proc/self/statm` в байтах (Linux)."""
 
+    try:
+        with open("/proc/self/statm", encoding="ascii") as fh:
+            parts = fh.read().split()
+        if len(parts) >= 2:
+            pages = int(parts[1])
+            page_size = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
+            return float(pages * page_size)
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _max_rss_bytes() -> float | None:
+    """Резидентная память в байтах: `/proc/self/statm` на Linux, fallback на rusage/WinAPI."""
+
+    statm = _linux_statm_rss_bytes()
+    if statm is not None:
+        return statm
     if _RESOURCE is None:
         return _windows_peak_rss_bytes()
     usage = _RESOURCE.getrusage(_RESOURCE.RUSAGE_SELF)

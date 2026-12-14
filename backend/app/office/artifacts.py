@@ -123,6 +123,9 @@ async def create_artifact(
     return artifact
 
 
+MAX_ARTIFACT_CONTENT_BYTES = 1_048_576
+
+
 async def update_artifact(
     session: AsyncSession,
     *,
@@ -150,6 +153,11 @@ async def update_artifact(
     if clean_content is None:
         raise OfficeValidationError(
             "Содержимое артефакта не может быть пустым",
+            office_code=ERROR_INVALID_ARGUMENTS,
+        )
+    if len(clean_content.encode("utf-8")) > MAX_ARTIFACT_CONTENT_BYTES:
+        raise OfficeValidationError(
+            f"Содержимое артефакта превышает предел {MAX_ARTIFACT_CONTENT_BYTES} байт",
             office_code=ERROR_INVALID_ARGUMENTS,
         )
     if title is not None:
@@ -217,14 +225,18 @@ async def list_artifact_revisions(
     *,
     workspace_id: uuid.UUID,
     artifact_id: uuid.UUID,
+    limit: int = 50,
+    offset: int = 0,
 ) -> list[ArtifactRevision]:
-    """История ревизий артефакта в порядке возрастания версий."""
+    """История ревизий артефакта в порядке возрастания версий с пагинацией."""
 
     await get_artifact(session, workspace_id=workspace_id, artifact_id=artifact_id)
     result = await session.execute(
         select(ArtifactRevision)
         .where(ArtifactRevision.artifact_id == artifact_id)
         .order_by(ArtifactRevision.version)
+        .limit(limit)
+        .offset(offset)
     )
     return list(result.scalars().all())
 

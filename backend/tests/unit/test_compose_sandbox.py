@@ -8,9 +8,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-COMPOSE_FILE = Path(__file__).resolve().parents[3] / "deploy" / "compose.yaml"
+DEPLOY_DIR = Path(__file__).resolve().parents[3] / "deploy"
+COMPOSE_FILES = (
+    DEPLOY_DIR / "compose.base.yaml",
+    DEPLOY_DIR / "compose.dev.yaml",
+    DEPLOY_DIR / "compose.prod.yaml",
+)
 
-WORKER_SERVICES = ("worker", "worker-rootless", "worker-remote", "worker-proxy")
+WORKER_SERVICES = ("worker", "worker-rootless", "worker-remote")
 
 
 def _services(text: str) -> dict[str, str]:
@@ -40,7 +45,11 @@ def _services(text: str) -> dict[str, str]:
 
 
 def _compose() -> dict[str, str]:
-    return _services(COMPOSE_FILE.read_text(encoding="utf-8"))
+    merged: dict[str, str] = {}
+    for path in COMPOSE_FILES:
+        for name, block in _services(path.read_text(encoding="utf-8")).items():
+            merged[name] = (merged.get(name, "") + "\n" + block).strip()
+    return merged
 
 
 def _mounts(block: str) -> str:
@@ -96,14 +105,10 @@ def test_remote_profile_has_no_docker_socket_at_all() -> None:
 
 
 def test_proxy_profile_is_development_only() -> None:
-    """Профиль proxy: ограниченный прокси вместо демона (D4)."""
+    """Профиль proxy не присутствует в production-конфигурации (10.1)."""
 
-    worker = _compose()["worker-proxy"]
-
-    assert "/var/run/docker.sock" not in _mounts(worker)
-    assert "BERRY_SANDBOX_DOCKER_MODE: proxy" in worker
-    assert "BERRY_SANDBOX_DOCKER_HOST" in worker
-    assert 'profiles: ["proxy"]' in worker
+    prod_services = _services((DEPLOY_DIR / "compose.prod.yaml").read_text(encoding="utf-8"))
+    assert "worker-proxy" not in prod_services
 
 
 def test_only_default_worker_mounts_the_root_socket() -> None:

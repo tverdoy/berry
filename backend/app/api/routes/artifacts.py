@@ -25,8 +25,8 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_actor, require_csrf
@@ -67,17 +67,19 @@ class ArtifactItem(BaseModel):
 class ArtifactUpdateRequest(BaseModel):
     """Запрос редактирования `spec`-артефакта человеком."""
 
-    content: str
-    title: str | None = None
+    content: str = Field(max_length=1_048_576)
+    title: str | None = Field(default=None, max_length=256)
 
 
 class ArtifactRevisionItem(BaseModel):
-    """Ревизия артефакта: номер версии, содержимое, автор правки и время."""
+    """Ревизия артефакта: номер версии, содержимое (с усечением), автор правки и время."""
 
     id: uuid.UUID
     artifact_id: uuid.UUID
     version: int
     content: str
+    content_bytes: int = 0
+    truncated: bool = False
     edited_by: uuid.UUID | None
     created_at: datetime
 
@@ -154,11 +156,15 @@ def _item(artifact: Artifact) -> ArtifactItem:
 
 
 def _revision_item(revision: ArtifactRevision) -> ArtifactRevisionItem:
+    limit = max(1, get_settings().surface_artifact_max_bytes)
+    content, content_bytes, truncated = _truncated_content(revision.content, limit=limit)
     return ArtifactRevisionItem(
         id=revision.id,
         artifact_id=revision.artifact_id,
         version=int(revision.version),
-        content=revision.content,
+        content=content or "",
+        content_bytes=content_bytes,
+        truncated=truncated,
         edited_by=revision.edited_by,
         created_at=revision.created_at,
     )
@@ -329,10 +335,12 @@ async def update_artifact_endpoint(
 @router.get("/artifacts/{artifact_id}/revisions", response_model=ArtifactRevisionListResponse)
 async def list_artifact_revisions_endpoint(
     artifact_id: uuid.UUID,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     actor: ActorContext = Depends(get_actor),
     session: AsyncSession = Depends(get_db_session),
 ) -> ArtifactRevisionListResponse:
-    """История ревизий редактируемого артефакта."""
+    """История ревизий редактируемого артефакта с пагинацией и усечением."""
 
     workspace_id, project_id = await _artifact_scope(session, artifact_id=artifact_id)
     await authorize(
@@ -343,6 +351,10 @@ async def list_artifact_revisions_endpoint(
         project_id=project_id,
     )
     revisions = await list_artifact_revisions(
-        session, workspace_id=workspace_id, artifact_id=artifact_id
+        session,
+        workspace_id=workspace_id,
+        artifact_id=artifact_id,
+        limit=limit,
+        offset=offset,
     )
     return ArtifactRevisionListResponse(revisions=[_revision_item(item) for item in revisions])

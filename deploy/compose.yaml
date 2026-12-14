@@ -1,72 +1,64 @@
+# Точка входа для локальной разработки и E2E (обратная совместимость с `docker compose -f deploy/compose.yaml`).
+# Собирает dev-стек через `extends` поверх `compose.base.yaml` без конфликта `include`.
+# Для production запускайте явно:
+#   docker compose -f deploy/compose.base.yaml -f deploy/compose.prod.yaml --profile rootless up -d
 name: berry
 
-x-app-image: &app-image
+x-worker-build: &worker-build
   build:
     context: ../backend
     dockerfile: Dockerfile
+    target: worker
 
-x-app-env: &app-env
+x-dev-env: &dev-env
   BERRY_ENVIRONMENT: development
   BERRY_LOG_FORMAT: json
   BERRY_LOG_LEVEL: INFO
-  BERRY_DATABASE_URL: postgresql+asyncpg://berry:berry@postgres:5432/berry
+  BERRY_DATABASE_URL: ${BERRY_DATABASE_URL:-postgresql+asyncpg://berry:berry@postgres:5432/berry}
   BERRY_SESSION_COOKIE_SECURE: "false"
   BERRY_OTEL_ENABLED: "true"
-  # Ключ шифрования секретов провайдеров: make передаёт корневой .env через --env-file,
-  # прямой вызов docker compose читает deploy/.env. Без ключа API не создаёт провайдеров
-  # и не отправляет сообщения.
   BERRY_MASTER_KEY: ${BERRY_MASTER_KEY:-}
-  # Фиктивный провайдер e2e работает во внутренней сети compose: HTTP и приватный адрес.
+  BERRY_MASTER_KEYS: ${BERRY_MASTER_KEYS:-}
   BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS: "true"
-  # Фиктивный git-хост вместо api.github.com: e2e не ходит в внешнюю сеть (D7).
   BERRY_GIT_API_BASE_URL: http://fake-git-host:8002
-  # Локальные репозитории нужны e2e-сценарию; в production запрещены (D6).
   BERRY_GIT_ALLOW_LOCAL_REPOS: "true"
-  # Состояние бэкапа между процессами: процедура пишет файл на хосте, а API и воркер
-  # читают его перед отдачей /metrics. Каталог монтируется в сервисы только на чтение.
-  BERRY_BACKUP_STATE_PATH: ${BERRY_BACKUP_STATE_PATH:-/var/lib/berry/backup/state.json}
+  BERRY_SANDBOX_EGRESS_PROXY_URL: http://egress-proxy:3128
 
 services:
   postgres:
-    image: postgres:16-alpine
+    extends:
+      file: compose.base.yaml
+      service: postgres
     environment:
-      POSTGRES_USER: berry
-      POSTGRES_PASSWORD: berry
-      POSTGRES_DB: berry
-    ports:
-      # 5433 на хосте: 5432 может быть занят другим проектом.
-      - "5433:5432"
+      POSTGRES_USER: ${POSTGRES_USER:-berry}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-berry}
+      POSTGRES_DB: ${POSTGRES_DB:-berry}
     volumes:
-      - postgres-data:/var/lib/postgresql/data
-      # Тестовая БД для integration-тестов: создаётся один раз при инициализации тома.
       - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U berry -d berry"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-      start_period: 5s
-    restart: unless-stopped
+    ports:
+      - "5433:5432"
 
-  # Миграции применяются отдельным шагом до запуска API и воркеров.
   migrate:
-    <<: *app-image
-    command: ["alembic", "upgrade", "head"]
-    environment: *app-env
+    extends:
+      file: compose.base.yaml
+      service: migrate
+    environment: *dev-env
     depends_on:
       postgres:
         condition: service_healthy
-    restart: "no"
+
+  egress-proxy:
+    extends:
+      file: compose.base.yaml
+      service: egress-proxy
 
   api:
-    <<: *app-image
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    extends:
+      file: compose.base.yaml
+      service: api
     environment:
-      <<: *app-env
+      <<: *dev-env
       BERRY_OTEL_SERVICE_NAME: berry-api
-    volumes:
-      # Каталог состояния бэкапа: пишет процедура на хосте, сервисам достаточно чтения.
-      - ${BERRY_BACKUP_STATE_DIR:-/var/lib/berry/backup}:/var/lib/berry/backup:ro
     ports:
       - "8000:8000"
     depends_on:
@@ -74,22 +66,7 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
-    healthcheck:
-      test:
-        [
-          "CMD",
-          "python",
-          "-c",
-          "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3).status == 200 else 1)",
-        ]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
-    restart: unless-stopped
 
-  # Каталог песочниц демон создаёт от root, а воркер и код агента пишут в него от uid
-  # BERRY_SANDBOX_UID: владельца задаёт отдельный шаг до старта воркера (D5).
   sandbox-init:
     image: alpine:3.20
     user: "0:0"
@@ -102,36 +79,22 @@ services:
     restart: "no"
 
   worker:
-    <<: *app-image
+    <<: *worker-build
     command: ["python", "-m", "app.worker"]
     environment:
-      <<: *app-env
+      <<: *dev-env
       BERRY_OTEL_SERVICE_NAME: berry-worker
-      BERRY_WORKER_ID: worker-1
-      # Песочница: каталог рабочих копий внутри контейнера и его путь на хосте.
-      # Рабочая копия монтируется в контейнер песочницы по тому же абсолютному пути,
-      # поэтому путь на хосте и путь внутри должны совпадать (D5, D6).
       BERRY_SANDBOX_ROOT: ${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
       BERRY_SANDBOX_HOST_ROOT: ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}
-      # Образ песочницы: e2e хватает alpine, полный образ Playwright задаётся переменной.
       BERRY_SANDBOX_IMAGE: ${BERRY_SANDBOX_IMAGE:-alpine:3.20}
-      # uid и gid кода агента в песочнице совпадают с uid воркера: рабочую копию
-      # создаёт воркер, а пишет в неё процесс песочницы (D5).
       BERRY_SANDBOX_UID: ${BERRY_SANDBOX_UID:-10001}
       BERRY_SANDBOX_GID: ${BERRY_SANDBOX_GID:-10001}
-      # Режим запуска демона песочницы: корневой сокет хоста допустим только в
-      # разработке; в production используются профили worker-rootless и worker-remote.
       BERRY_SANDBOX_DOCKER_MODE: ${BERRY_SANDBOX_DOCKER_MODE:-local_rootful}
-    # Группа сокета Docker: воркер не root и запускает контейнеры через демон (D5).
     group_add:
       - ${BERRY_DOCKER_GID:-0}
     volumes:
-      # Доступ к демону Docker: контейнер песочницы запускает воркер (D5).
       - /var/run/docker.sock:/var/run/docker.sock
-      # Каталог песочниц: рабочие копии и зеркала репозиториев (D5, D6).
       - ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}:${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
-      # Каталог состояния бэкапа: пишет процедура на хосте, сервисам достаточно чтения.
-      - ${BERRY_BACKUP_STATE_DIR:-/var/lib/berry/backup}:/var/lib/berry/backup:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -139,138 +102,40 @@ services:
         condition: service_completed_successfully
       sandbox-init:
         condition: service_completed_successfully
+    networks:
+      - berry-internal
+      - berry-external
     restart: unless-stopped
 
-  # Профиль rootless: демон песочницы работает от пользователя воркера, корневой сокет
-  # хоста воркеру не нужен. Каталог песочниц принадлежит тому же пользователю, что и
-  # демон, поэтому BERRY_SANDBOX_UID и BERRY_SANDBOX_GID задаёт оператор (D5).
-  worker-rootless:
-    profiles: ["rootless"]
-    <<: *app-image
-    command: ["python", "-m", "app.worker"]
-    # Воркер работает от пользователя rootless-демона: рабочая копия принадлежит
-    # ему, и контейнер песочницы пишет в неё без ошибки прав (D5).
-    user: "${BERRY_SANDBOX_UID:-10001}:${BERRY_SANDBOX_GID:-10001}"
-    environment:
-      <<: *app-env
-      BERRY_OTEL_SERVICE_NAME: berry-worker
-      BERRY_WORKER_ID: worker-1
-      BERRY_SANDBOX_ROOT: ${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
-      BERRY_SANDBOX_HOST_ROOT: ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}
-      BERRY_SANDBOX_IMAGE: ${BERRY_SANDBOX_IMAGE:-alpine:3.20}
-      BERRY_SANDBOX_UID: ${BERRY_SANDBOX_UID:-10001}
-      BERRY_SANDBOX_GID: ${BERRY_SANDBOX_GID:-10001}
-      BERRY_SANDBOX_DOCKER_MODE: rootless
-      BERRY_SANDBOX_DOCKER_HOST: ${BERRY_SANDBOX_DOCKER_HOST:-unix:///run/user/1000/docker.sock}
-    volumes:
-      # Пользовательский сокет rootless-демона: /var/run/docker.sock не монтируется.
-      - ${BERRY_ROOTLESS_DOCKER_SOCKET:-/run/user/1000/docker.sock}:/run/user/1000/docker.sock
-      - ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}:${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
-      # Каталог состояния бэкапа: пишет процедура на хосте, сервисам достаточно чтения.
-      - ${BERRY_BACKUP_STATE_DIR:-/var/lib/berry/backup}:/var/lib/berry/backup:ro
-    depends_on:
-      postgres:
-        condition: service_healthy
-      migrate:
-        condition: service_completed_successfully
-      sandbox-init:
-        condition: service_completed_successfully
-    restart: unless-stopped
-
-  # Профиль remote: демон песочницы на отдельном хосте по TLS, сокета Docker на хосте
-  # приложения нет вообще. Каталог песочниц должен быть доступен обоим хостам по
-  # одинаковому абсолютному пути, иначе рабочая копия окажется пустой (D6).
-  worker-remote:
-    profiles: ["remote"]
-    <<: *app-image
-    command: ["python", "-m", "app.worker"]
-    environment:
-      <<: *app-env
-      BERRY_OTEL_SERVICE_NAME: berry-worker
-      BERRY_WORKER_ID: worker-1
-      BERRY_SANDBOX_ROOT: ${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
-      BERRY_SANDBOX_HOST_ROOT: ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}
-      BERRY_SANDBOX_IMAGE: ${BERRY_SANDBOX_IMAGE:-alpine:3.20}
-      BERRY_SANDBOX_UID: ${BERRY_SANDBOX_UID:-10001}
-      BERRY_SANDBOX_GID: ${BERRY_SANDBOX_GID:-10001}
-      BERRY_SANDBOX_DOCKER_MODE: remote
-      BERRY_SANDBOX_DOCKER_HOST: ${BERRY_SANDBOX_DOCKER_HOST:-tcp://sandbox-host:2376}
-      BERRY_SANDBOX_DOCKER_CERT_PATH: ${BERRY_SANDBOX_DOCKER_CERT_PATH:-/etc/berry/certs}
-    volumes:
-      # Сокета Docker нет: только каталог песочниц и сертификаты TLS.
-      - ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}:${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
-      - ${BERRY_SANDBOX_CERT_DIR:-/etc/berry/certs}:/etc/berry/certs:ro
-      # Каталог состояния бэкапа: пишет процедура на хосте, сервисам достаточно чтения.
-      - ${BERRY_BACKUP_STATE_DIR:-/var/lib/berry/backup}:/var/lib/berry/backup:ro
-    depends_on:
-      postgres:
-        condition: service_healthy
-      migrate:
-        condition: service_completed_successfully
-      sandbox-init:
-        condition: service_completed_successfully
-    restart: unless-stopped
-
-  # Профиль proxy: воркер обращается к ограниченному прокси сокета вместо демона.
-  # Режим допустим только в разработке: прокси ограничивает набор методов API, но не
-  # привилегии контейнера, поэтому в production процесс не стартует (D4).
-  worker-proxy:
-    profiles: ["proxy"]
-    <<: *app-image
-    command: ["python", "-m", "app.worker"]
-    environment:
-      <<: *app-env
-      BERRY_OTEL_SERVICE_NAME: berry-worker
-      BERRY_WORKER_ID: worker-1
-      BERRY_SANDBOX_ROOT: ${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
-      BERRY_SANDBOX_HOST_ROOT: ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}
-      BERRY_SANDBOX_IMAGE: ${BERRY_SANDBOX_IMAGE:-alpine:3.20}
-      BERRY_SANDBOX_UID: ${BERRY_SANDBOX_UID:-10001}
-      BERRY_SANDBOX_GID: ${BERRY_SANDBOX_GID:-10001}
-      BERRY_SANDBOX_DOCKER_MODE: proxy
-      # Адрес прокси задаёт оператор: из контейнера это адрес шлюза, а не 127.0.0.1.
-      BERRY_SANDBOX_DOCKER_HOST: ${BERRY_SANDBOX_PROXY_HOST:-tcp://host.docker.internal:2375}
-    volumes:
-      - ${BERRY_SANDBOX_HOST_ROOT:-/var/lib/berry/sandbox}:${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
-      # Каталог состояния бэкапа: пишет процедура на хосте, сервисам достаточно чтения.
-      - ${BERRY_BACKUP_STATE_DIR:-/var/lib/berry/backup}:/var/lib/berry/backup:ro
-    depends_on:
-      postgres:
-        condition: service_healthy
-      migrate:
-        condition: service_completed_successfully
-      sandbox-init:
-        condition: service_completed_successfully
-    restart: unless-stopped
-
-  # Фиктивный OpenAI-совместимый провайдер: e2e и ручная проверка без внешних ключей.
   fake-provider:
-    <<: *app-image
+    <<: *worker-build
     command: ["python", "-m", "scripts.fake_provider", "--host", "0.0.0.0", "--port", "8001"]
     environment:
-      <<: *app-env
+      <<: *dev-env
       BERRY_OTEL_SERVICE_NAME: berry-fake-provider
     ports:
       - "8001:8001"
+    networks:
+      - berry-internal
     restart: unless-stopped
 
-  # Фиктивный GitHub-совместимый git-хост: e2e-сценарий открывает PR без внешнего GitHub.
   fake-git-host:
-    <<: *app-image
+    <<: *worker-build
     command: ["python", "-m", "scripts.fake_git_host", "--host", "0.0.0.0", "--port", "8002"]
     environment:
-      <<: *app-env
+      <<: *dev-env
       BERRY_OTEL_SERVICE_NAME: berry-fake-git-host
     ports:
       - "8002:8002"
+    networks:
+      - berry-internal
     restart: unless-stopped
 
-  # Фиктивный MCP-сервер: integration, eval и e2e без внешнего MCP-сервера (D8).
   fake-mcp:
-    <<: *app-image
+    <<: *worker-build
     command: ["python", "-m", "scripts.fake_mcp_server", "--host", "0.0.0.0", "--port", "8003"]
     environment:
-      <<: *app-env
+      <<: *dev-env
       BERRY_OTEL_SERVICE_NAME: berry-fake-mcp
     ports:
       - "8003:8003"
@@ -286,7 +151,18 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
+    networks:
+      - berry-internal
     restart: unless-stopped
+
+networks:
+  berry-internal:
+    driver: bridge
+  berry-external:
+    driver: bridge
+  berry-egress-net:
+    driver: bridge
+    internal: true
 
 volumes:
   postgres-data:

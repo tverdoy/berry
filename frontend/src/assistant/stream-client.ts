@@ -20,6 +20,8 @@ export interface StreamClientOptions {
   /** Курсор истёк: клиент перечитывает историю и начинает поток заново. */
   onCursorExpired: () => void;
   onError: (message: string) => void;
+  /** Вызывается при терминальном статусе 401/403/404. */
+  onTerminalStatus?: (status: number) => void;
   /** Задержка первой попытки переподключения. */
   baseDelayMs?: number;
   /** Верхняя граница задержки переподключения. */
@@ -93,6 +95,7 @@ export function createStreamClient(options: StreamClientOptions): StreamClient {
           stopped = true;
           options.onStatus('stopped');
           options.onError(`Поток недоступен: HTTP ${response.status}`);
+          options.onTerminalStatus?.(response.status);
           return;
         }
         if (response.status === 409) {
@@ -122,7 +125,7 @@ export function createStreamClient(options: StreamClientOptions): StreamClient {
         }
         // Сервер закрыл соединение: подключаемся снова с того же курсора.
         options.onStatus('recovering');
-        await delay(baseDelay);
+        await delay(baseDelay, controller.signal);
         attempt += 1;
       } catch (cause) {
         if (stopped || current !== generation) {
@@ -130,7 +133,7 @@ export function createStreamClient(options: StreamClientOptions): StreamClient {
         }
         options.onStatus('recovering');
         options.onError(errorText(cause));
-        await delay(backoff(attempt, baseDelay, maxDelay));
+        await delay(backoff(attempt, baseDelay, maxDelay), controller.signal);
         attempt += 1;
       }
     }
@@ -147,14 +150,28 @@ function streamUrl(path: string, cursor: number): string {
   return `/api${path}?after_seq=${cursor}`;
 }
 
-/** Экспоненциальная задержка переподключения с верхней границей. */
+/** Экспоненциальная задержка переподключения с верхней границей и jitter. */
 function backoff(attempt: number, baseDelay: number, maxDelay: number): number {
-  return Math.min(baseDelay * 2 ** attempt, maxDelay);
+  const exp = Math.min(baseDelay * 2 ** attempt, maxDelay);
+  const jitter = Math.floor(Math.random() * Math.max(1, exp * 0.25));
+  return Math.min(exp + jitter, maxDelay);
 }
 
-function delay(ms: number): Promise<void> {
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
-    setTimeout(resolve, ms);
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 

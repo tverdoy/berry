@@ -49,112 +49,123 @@ from app.workflow.contracts import RUN_RUNNING, RUN_WAITING_HUMAN
 from app.workflow.events import NODE_FINISHED, RUN_CANCELLED, RUN_FINISHED
 from app.workflow.models import ExecutionRun, WorkflowPlan, WorkflowVersion
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 
 async def _seed_project(session: AsyncSession) -> tuple[Workspace, Project]:
     ws = Workspace(name="Ops WS", slug=f"ops-{uuid.uuid4().hex[:8]}")
     session.add(ws)
     await session.flush()
-    proj = Project(workspace_id=ws.id, name="Ops Project", key=f"OP{uuid.uuid4().hex[:4].upper()}")
+    proj = Project(workspace_id=ws.id, name="Ops Project", visibility="workspace")
     session.add(proj)
     await session.flush()
     return ws, proj
 
 
 async def test_coo_observations_projection_percentiles_and_project_lag(
-    db_session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """8.1: Идемпотентная проекция, точные p50/p90 с 1-го дня, watermark-only и project lag."""
 
-    ws, proj = await _seed_project(db_session)
-    _, other_proj = await _seed_project(db_session)
-    task = Task(
-        workspace_id=ws.id,
-        project_id=proj.id,
-        title="Задача телеметрии",
-        description="",
-        status=TASK_IN_PROGRESS,
-    )
-    db_session.add(task)
-    await db_session.flush()
-    run_id = uuid.uuid4()
+    async with session_factory() as db_session:
+        ws, proj = await _seed_project(db_session)
+        _, other_proj = await _seed_project(db_session)
+        task = Task(
+            workspace_id=ws.id,
+            project_id=proj.id,
+            title="Задача телеметрии",
+            description="",
+            status=TASK_IN_PROGRESS,
+        )
+        db_session.add(task)
+        await db_session.flush()
+        run_id = uuid.uuid4()
 
-    for idx, dur_ms in enumerate((1000, 2000, 3000, 4000, 5000), start=1):
+        for idx, dur_ms in enumerate((1000, 2000, 3000, 4000, 5000), start=1):
+            await publish(
+                db_session,
+                event_type=NODE_FINISHED,
+                payload={
+                    "entity_id": str(uuid.uuid4()),
+                    "workspace_id": str(ws.id),
+                    "project_id": str(proj.id),
+                    "task_id": str(task.id),
+                    "run_id": str(run_id),
+                    "node_key": "dev",
+                    "node_type": "agent",
+                    "profile_key": "developer",
+                    "status": "succeeded",
+                    "outcome": "success",
+                    "duration_ms": dur_ms,
+                },
+                idempotency_key=f"obs-node-{idx}-{uuid.uuid4()}",
+                workspace_id=ws.id,
+                project_id=proj.id,
+                task_id=task.id,
+            )
+        # Отмена прогона не должна учитываться как ошибка.
         await publish(
             db_session,
-            event_type=NODE_FINISHED,
+            event_type=RUN_CANCELLED,
             payload={
-                "entity_id": str(uuid.uuid4()),
+                "entity_id": str(run_id),
                 "workspace_id": str(ws.id),
                 "project_id": str(proj.id),
                 "task_id": str(task.id),
                 "run_id": str(run_id),
-                "node_key": "dev",
-                "node_type": "agent",
-                "profile_key": "developer",
-                "status": "succeeded",
-                "outcome": "success",
-                "duration_ms": dur_ms,
+                "plan_id": str(uuid.uuid4()),
+                "version_id": str(uuid.uuid4()),
+                "status": "cancelled",
             },
-            idempotency_key=f"obs-node-{idx}-{uuid.uuid4()}",
+            idempotency_key=f"obs-cancel-{uuid.uuid4()}",
             workspace_id=ws.id,
             project_id=proj.id,
             task_id=task.id,
         )
-    # Отмена прогона не должна учитываться как ошибка.
-    await publish(
-        db_session,
-        event_type=RUN_CANCELLED,
-        payload={
-            "entity_id": str(run_id),
-            "workspace_id": str(ws.id),
-            "project_id": str(proj.id),
-            "task_id": str(task.id),
-            "run_id": str(run_id),
-            "plan_id": str(uuid.uuid4()),
-            "version_id": str(uuid.uuid4()),
-            "status": "cancelled",
-        },
-        idempotency_key=f"obs-cancel-{uuid.uuid4()}",
-        workspace_id=ws.id,
-        project_id=proj.id,
-        task_id=task.id,
-    )
-    # Событие чужого проекта не увеличивает lag нашего проекта.
-    fresh_before = await metrics_freshness(db_session, project_id=proj.id, workspace_id=ws.id)
-    fresh_other = await metrics_freshness(db_session, project_id=other_proj.id, workspace_id=ws.id)
-    assert fresh_before.lag_events == 6
-    assert fresh_other.lag_events == 0
+        # Коммит обязателен, чтобы `only_below_xmin=True` в `catch_up()` увидел события.
+        await db_session.commit()
+        ws_id = ws.id
+        proj_id = proj.id
+        other_proj_id = other_proj.id
 
-    await catch_up(db_session, coo_metrics_projection)
-    snap = await coo_metrics_projection.snapshot(db_session)
-    assert snap["watermark_only"] is True
-    assert "rows" not in snap
+    async with session_factory() as db_session:
+        # Событие чужого проекта не увеличивает lag нашего проекта.
+        fresh_before = await metrics_freshness(db_session, project_id=proj_id, workspace_id=ws_id)
+        fresh_other = await metrics_freshness(
+            db_session, project_id=other_proj_id, workspace_id=ws_id
+        )
+        assert fresh_before.lag_events == 6
+        assert fresh_other.lag_events == 0
 
-    now = datetime.now(UTC) + timedelta(minutes=1)
-    series = await read_series(
-        db_session,
-        workspace_id=ws.id,
-        project_id=proj.id,
-        window_start=now - timedelta(days=1),
-        window_end=now,
-        metric_key="cycle_time",
-    )
-    assert len(series) == 1
-    assert series[0].count == 5
-    assert series[0].p50 == pytest.approx(3.0)
-    assert series[0].p90 == pytest.approx(4.6)
+        await catch_up(db_session, coo_metrics_projection)
+        await db_session.commit()
+        snap = await coo_metrics_projection.snapshot(db_session)
+        assert snap["watermark_only"] is True
+        assert "rows" not in snap
 
-    failures = await read_series(
-        db_session,
-        workspace_id=ws.id,
-        project_id=proj.id,
-        window_start=now - timedelta(days=1),
-        window_end=now,
-        metric_key=METRIC_FAILURE_REASON,
-    )
-    assert failures == []
+        now = datetime.now(UTC) + timedelta(minutes=1)
+        series = await read_series(
+            db_session,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            window_start=now - timedelta(days=1),
+            window_end=now,
+            metric_key="cycle_time",
+        )
+        assert len(series) == 1
+        assert series[0].count == 5
+        assert series[0].p50 == pytest.approx(3.0)
+        assert series[0].p90 == pytest.approx(4.6)
+
+        failures = await read_series(
+            db_session,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            window_start=now - timedelta(days=1),
+            window_end=now,
+            metric_key=METRIC_FAILURE_REASON,
+        )
+        assert failures == []
 
 
 async def test_board_health_monitor_excludes_waiting_human_and_comments(

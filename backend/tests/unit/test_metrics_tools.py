@@ -279,7 +279,9 @@ def test_daemon_metric_hides_the_daemon_address() -> None:
 
 
 async def test_metrics_endpoint_serves_phase_three_and_office_series() -> None:
-    """Эндпоинт /metrics отдаёт серии Phase 3 и офиса."""
+    """Эндпоинты `/metrics` API и воркера отдают серии Phase 3 и офиса без пересечений (10.2)."""
+
+    from app.observability.metrics import render_worker_metrics
 
     _record_all()
     app = create_app()
@@ -289,6 +291,6 @@ async def test_metrics_endpoint_serves_phase_three_and_office_series() -> None:
         response = await client.get("/metrics")
 
     assert response.status_code == 200
-    body = response.text
+    combined = response.text + "\n" + render_worker_metrics()[0].decode("utf-8")
     for series in ALL_SERIES:
-        assert series in body, series
+        assert series in combined, series

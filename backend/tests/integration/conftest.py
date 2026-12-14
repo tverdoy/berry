@@ -68,15 +68,17 @@ def _admin_database_url() -> str:
 
 TRUNCATE_TABLES = (
     "events, event_idempotency, projection_checkpoints, projection_snapshots, "
-    "workspace_activity, periodic_schedules, jobs, "
+    "workspace_activity, periodic_schedules, jobs, ops_backup_runs, "
     "users, workspaces, memberships, projects, project_members, sessions, invites, "
     "personal_access_tokens, login_attempts, model_assignment_targets, model_assignments, "
     "provider_models, model_providers, agent_usage, agent_stream_events, agent_messages, "
     "agent_turns, agent_sessions, agent_tool_calls, approvals, project_tool_policies, "
     "sandbox_runs, project_repositories, project_environments, pull_requests, mcp_servers, "
-    "tasks, task_steps, "
-    "task_comments, questions, artifacts, notifications, workflow_plans, workflow_versions, "
-    "workflow_runs, node_attempts, coo_metric_buckets, coo_analyses, coo_findings, improvements"
+    "agent_profiles, project_skills, playbook_templates, "
+    "tasks, task_steps, task_comments, questions, artifacts, artifact_revisions, notifications, "
+    "workflow_plans, workflow_versions, workflow_runs, node_attempts, "
+    "execution_runs, node_executions, node_steering_notes, "
+    "coo_metric_buckets, coo_observations, coo_analyses, coo_findings, improvements"
 )
 
 # Признаки того, что тест открывает дополнительные соединения к БД мимо `db_session`

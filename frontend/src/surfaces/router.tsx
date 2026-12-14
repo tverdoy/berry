@@ -48,10 +48,16 @@ export function SurfaceRouter() {
     return <UnavailableSurface title={match.definition.title} />;
   }
 
+  // Сохраняем смонтированность QueuesSurface при переключении вкладок questions ↔ approvals.
+  const componentKey =
+    match.definition.key === 'questions' || match.definition.key === 'approvals'
+      ? 'queues'
+      : shellPath;
+
   return (
     <SurfaceParamsContext.Provider value={match.params}>
       <Suspense fallback={<SurfaceLoading label="поверхности" />}>
-        <Component key={shellPath} params={match.params} />
+        <Component key={componentKey} params={match.params} />
       </Suspense>
     </SurfaceParamsContext.Provider>
   );

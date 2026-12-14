@@ -23,14 +23,21 @@ PROMETHEUS_FILE = PROMETHEUS_DIR / "prometheus.yml"
 # Признаки, которые обязаны закрываться правилом с порогом и описанием:
 # название правила -> метрика, на которой оно построено.
 REQUIRED_ALERTS: dict[str, str] = {
+    "TargetDown": "up",
     "SandboxDaemonUnavailable": "sandbox_daemon_reachable",
     "WorkerWaitingPoolSaturated": "worker_waiting_pool_saturated_total",
     "WorkerJobPickupDelayed": "worker_job_pickup_delay_seconds_bucket",
+    "WorkerDeadLetterJobs": "worker_dead_letter_jobs_total",
+    "LongRunningWriteTransaction": "pg_long_running_write_tx_seconds",
     "ApiErrorRatioHigh": "http_errors_total",
     "DatabaseMigrationsBehind": "db_migrations_pending",
     "BackupStale": "backup_last_success_timestamp_seconds",
     "RestoreCheckFailed": "restore_check_failures_total",
+    "RestoreCheckStale": "restore_check_last_success_timestamp_seconds",
 }
+
+# Встроенные метрики Prometheus (генерируются самим сервером при scraping).
+_PROMETHEUS_BUILTIN_METRICS = frozenset({"up"})
 
 # Служебные слова PromQL: функции и ключевые слова не являются метриками.
 _PROMQL_FUNCTIONS = frozenset(
@@ -106,7 +113,7 @@ def _exported_series() -> set[str]:
     `_bucket`, `_sum` и `_count`. Метки серии (значения) на имена не влияют.
     """
 
-    names: set[str] = set()
+    names: set[str] = set(_PROMETHEUS_BUILTIN_METRICS)
     for family in REGISTRY.collect():
         if family.type == "counter":
             names.add(f"{family.name}_total")
@@ -127,12 +134,14 @@ def _exported_series() -> set[str]:
 
 
 def _metric_names(expr: str) -> set[str]:
-    """Имена метрик в выражении правила: функции и ключевые слова отброшены."""
+    """Имена метрик в выражении правила: функции, ключевые слова, by(...) и селекторы отброшены."""
 
+    stripped = re.sub(r"\{[^}]*\}", "", expr)
+    stripped = re.sub(r"\b(?:by|without)\s*\([^)]*\)", "", stripped)
     names: set[str] = set()
-    for match in _TOKEN.finditer(expr):
+    for match in _TOKEN.finditer(stripped):
         token = match.group(0)
-        if expr[match.end() :].startswith("("):
+        if stripped[match.end() :].startswith("("):
             continue
         if token in _PROMQL_FUNCTIONS or token in _PROMQL_KEYWORDS:
             continue

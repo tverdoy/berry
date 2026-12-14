@@ -67,7 +67,7 @@ async def test_upgrade_path_passes_on_the_test_database(
 ) -> None:
     results = await run_upgrade_path(
         database_url=_database_url(),
-        fixture=FIXTURE_DIR / "v0011_approvals.sql",
+        fixture=FIXTURE_DIR / str(MANIFEST["file"]),
         versions_dir=VERSIONS_DIR,
         require_e2e=False,
     )
@@ -87,7 +87,7 @@ async def test_upgrade_path_requires_the_full_e2e_scenario_when_asked(
 ) -> None:
     results = await run_upgrade_path(
         database_url=_database_url(),
-        fixture=FIXTURE_DIR / "v0011_approvals.sql",
+        fixture=FIXTURE_DIR / str(MANIFEST["file"]),
         versions_dir=VERSIONS_DIR,
         require_e2e=True,
         # Раннера нет: по требованию это нарушение, а не пропущенный шаг.
@@ -128,7 +128,7 @@ async def test_upgrade_path_runs_the_scenario_runner(
 
     results = await run_upgrade_path(
         database_url=_database_url(),
-        fixture=FIXTURE_DIR / "v0011_approvals.sql",
+        fixture=FIXTURE_DIR / str(MANIFEST["file"]),
         versions_dir=VERSIONS_DIR,
         require_e2e=True,
     )
@@ -157,7 +157,7 @@ async def test_upgrade_path_fails_when_the_scenario_runner_fails(
 
     results = await run_upgrade_path(
         database_url=_database_url(),
-        fixture=FIXTURE_DIR / "v0011_approvals.sql",
+        fixture=FIXTURE_DIR / str(MANIFEST["file"]),
         versions_dir=VERSIONS_DIR,
         require_e2e=True,
     )

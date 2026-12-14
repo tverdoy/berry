@@ -118,6 +118,8 @@ from typing import Any
 import uvicorn
 from fastapi import FastAPI, Header, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
+from jsonschema import Draft202012Validator
+from jsonschema import ValidationError as JsonSchemaValidationError
 
 DEFAULT_API_KEY = "fake-key"
 DEFAULT_HOST = "127.0.0.1"
@@ -1097,11 +1099,72 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
     )
 
 
+def validate_tool_call_against_request_tools(
+    tool_name: str,
+    arguments: dict[str, Any],
+    request_tools: Sequence[dict[str, Any]] | None,
+) -> list[str]:
+    """Строго валидирует аргументы вызова тулза по JSON Schema из поля `tools` запроса (10.5)."""
+
+    if not request_tools:
+        return [f"тулз {tool_name!r} не объявлен в tools запроса"]
+    schema: dict[str, Any] | None = None
+    for entry in request_tools:
+        fn = entry.get("function") if isinstance(entry, dict) else None
+        if isinstance(fn, dict) and fn.get("name") == tool_name:
+            raw_params = fn.get("parameters")
+            schema = raw_params if isinstance(raw_params, dict) else {}
+            break
+    if schema is None:
+        return [f"тулз {tool_name!r} отсутствует в объявленных tools"]
+    validator = Draft202012Validator(schema)
+    errors: list[str] = []
+    for err in sorted(validator.iter_errors(arguments), key=lambda e: list(e.path)):
+        path = ".".join(str(p) for p in err.path) or "<root>"
+        errors.append(f"{tool_name}.{path}: {err.message}")
+    return errors
+
+
+def detect_fault_injection(text: str) -> str | None:
+    """Распознаёт детерминированные маркеры fault-инъекции в сообщении пользователя."""
+
+    for marker in ("500", "malformed_json", "truncation"):
+        if f"[fault:{marker}]" in text:
+            return marker
+    return None
+
+
+def _validate_or_raise(
+    call: dict[str, Any] | None,
+    request_tools: Sequence[dict[str, Any]] | None,
+    *,
+    strict_schema: bool,
+) -> list[str]:
+    if not strict_schema or call is None or not request_tools:
+        return []
+    fn = call.get("function")
+    if not isinstance(fn, dict):
+        return []
+    name = str(fn.get("name") or "")
+    raw_args = fn.get("arguments")
+    try:
+        parsed = json.loads(raw_args) if isinstance(raw_args, str) else {}
+    except json.JSONDecodeError as exc:
+        return [f"{name}: невалидный JSON аргументов ({exc})"]
+    if not isinstance(parsed, dict):
+        return [f"{name}: аргументы должны быть JSON-объектом"]
+    try:
+        return validate_tool_call_against_request_tools(name, parsed, request_tools)
+    except JsonSchemaValidationError as exc:
+        return [str(exc)]
+
+
 def create_app(
     *,
     api_key: str = DEFAULT_API_KEY,
     chunk_delay: float = DEFAULT_CHUNK_DELAY,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
+    strict_schema: bool = False,
 ) -> FastAPI:
     """Приложение фиктивного провайдера: ключ, задержка и размер фрагмента задаются параметрами."""
 
@@ -1163,6 +1226,26 @@ def create_app(
             status, code = FAILURES[behavior.failure]
             return _error(status, code, FAILURE_MESSAGES[behavior.failure])
 
+        fault = detect_fault_injection(last_user)
+        if fault == "500":
+            return JSONResponse(
+                status_code=500,
+                content={"error": {"message": "injected 500 fault", "type": "server_error"}},
+            )
+        if fault == "malformed_json":
+            malformed_call: dict[str, Any] = {
+                "id": f"call_bad_{uuid.uuid4().hex[:8]}",
+                "type": "function",
+                "function": {"name": "read_file", "arguments": '{"path": "broken'},
+            }
+            usage_bad = build_usage(items, "", behavior.cached_tokens)
+            if not stream:
+                return JSONResponse(_completion(reported, "", usage_bad, tool_call=malformed_call))
+            return StreamingResponse(
+                _stream(reported, "", usage_bad, behavior, malformed_call),
+                media_type="text/event-stream",
+            )
+
         # Сценарий вызовов тулзов: блоки и метки офисных сценариев в сообщении пользователя.
         scenario_index, scenario_text = _scenario_source(items)
         scenario = resolve_scenario(scenario_text)
@@ -1180,12 +1263,24 @@ def create_app(
         elif behavior.tool_call:
             call = dict(TOOL_CALL)
 
+        raw_tools = body.get("tools")
+        schema_errors = _validate_or_raise(
+            call,
+            raw_tools if isinstance(raw_tools, list) else None,
+            strict_schema=strict_schema,
+        )
+        if schema_errors:
+            return JSONResponse(
+                status_code=422,
+                content={"error": {"message": "; ".join(schema_errors), "type": "schema_error"}},
+            )
+
         text = "" if call is not None else build_text(last_user)
         usage = build_usage(items, text, behavior.cached_tokens)
         if not stream:
             return JSONResponse(_completion(reported, text, usage, tool_call=call))
         return StreamingResponse(
-            _stream(reported, text, usage, behavior, call),
+            _stream(reported, text, usage, behavior, call, truncate=(fault == "truncation")),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
@@ -1196,6 +1291,8 @@ def create_app(
         usage: dict[str, Any],
         behavior: Behavior,
         call: dict[str, Any] | None = None,
+        *,
+        truncate: bool = False,
     ) -> AsyncIterator[str]:
         """Кадры потока: фрагменты текста, итог, usage и завершающий `[DONE]`."""
 
@@ -1213,6 +1310,8 @@ def create_app(
                     delta={"tool_calls": [{**call, "index": 0}]},
                 )
             )
+            if truncate:
+                return
             yield _frame(_chunk(completion_id, created, model, finish_reason="tool_calls"))
             yield _frame(_usage_chunk(completion_id, created, model, usage))
             yield "data: [DONE]\n\n"
@@ -1223,6 +1322,8 @@ def create_app(
             if index and chunk_delay > 0:
                 await asyncio.sleep(chunk_delay)
             yield _frame(_chunk(completion_id, created, model, delta={"content": chunk}))
+            if truncate:
+                return
             if index == 0 and behavior.after_first_chunk:
                 yield _frame(
                     {

@@ -208,6 +208,42 @@ Makefile             команды разработки
 | `BERRY_WORKFLOW_PLAN_APPROVAL_TIMEOUT_SECONDS` | `3600` | срок ожидания решения по новой версии плана; истечение переводит версию в `rejected` |
 | `BERRY_SURFACE_ARTIFACT_MAX_BYTES` | `65536` | предел размера содержимого артефакта, который отдаёт поверхность артефактов; большее содержимое обрезается, а ответ сообщает полный размер и признак усечения |
 | `BERRY_SURFACE_QUEUE_LIMIT` | `100` | сколько записей очереди человека (вопросы и подтверждения) отдаёт один ответ очереди |
+| `BERRY_DB_COMMAND_TIMEOUT_SECONDS` | `30.0` | таймаут выполнения команды драйвера asyncpg (секунды) |
+| `BERRY_DB_STATEMENT_TIMEOUT_MS` | `30000` | защитный `statement_timeout` PostgreSQL на соединении (мс) |
+| `BERRY_DB_LOCK_TIMEOUT_MS` | `5000` | защитный `lock_timeout` PostgreSQL (мс) |
+| `BERRY_DB_IDLE_IN_TRANSACTION_TIMEOUT_MS` | `15000` | защитный `idle_in_transaction_session_timeout` PostgreSQL (мс) |
+| `BERRY_DB_POOL_RECYCLE_SECONDS` | `1800` | время пересоздания соединений пула БД (секунды) |
+| `BERRY_TRUSTED_PROXY_HOPS` | `1` | число доверенных обратных прокси при разборе `X-Forwarded-For` |
+| `BERRY_LOGIN_IP_RATE_LIMIT_ATTEMPTS` | `20` | лимит попыток входа с одного IP в окне rate limit |
+| `BERRY_LOGIN_USER_RATE_LIMIT_ATTEMPTS` | `10` | лимит попыток входа на одного пользователя до блокировки |
+| `BERRY_PAT_MAX_TTL_SECONDS` | `31536000` | максимальный срок жизни personal access token (секунды, 1 год) |
+| `BERRY_MASTER_KEYS` | — | набор мастер-ключей шифрования в формате `kid1:key1,kid2:key2` для бесшовной ротации секретов |
+| `BERRY_WORKER_DEFAULT_CONCURRENCY` | `2` | число параллельных слотов очереди `default` в воркере |
+| `BERRY_WORKER_WORKFLOW_CONCURRENCY` | `4` | число параллельных слотов очереди `workflow` в воркере |
+| `BERRY_WORKER_JOB_RETENTION_DAYS` | `7` | срок хранения завершённых задач `jobs` до батчевой очистки (сутки) |
+| `BERRY_WORKER_SHUTDOWN_TIMEOUT_SECONDS` | `30.0` | таймаут graceful drain воркера при `SIGTERM` (секунды) |
+| `BERRY_AGENT_PROVIDER_CONNECT_TIMEOUT_SECONDS` | `10.0` | таймаут TCP/TLS-подключения к провайдеру модели (секунды) |
+| `BERRY_AGENT_PROVIDER_WRITE_TIMEOUT_SECONDS` | `30.0` | таймаут отправки запроса провайдеру модели (секунды) |
+| `BERRY_AGENT_PROVIDER_MAX_RETRIES` | `2` | число повторных попыток при временных сбоях провайдера модели |
+| `BERRY_AGENT_STREAM_BATCH_MS` | `75` | окно батчинга токенов потока агента в БД и SSE (мс) |
+| `BERRY_AGENT_SUBAGENT_TIMEOUT_SECONDS` | `180.0` | таймаут выполнения саб-агента (секунды) |
+| `BERRY_SANDBOX_AGENT_BIN_DIR` | — | каталог статических бинарников `berry-sandbox-agent` (multi-arch) |
+| `BERRY_SANDBOX_DISK_QUOTA_MB` | `4096` | лимит дискового пространства рабочей копии песочницы (МБ) |
+| `BERRY_SANDBOX_TMPFS_SIZE_MB` | `256` | размер временной файловой системы `/tmp` в песочнице (МБ) |
+| `BERRY_SANDBOX_NOFILE_LIMIT` | `1024` | ограничение `ulimit -n` открытых файловых дескрипторов в песочнице |
+| `BERRY_SANDBOX_EGRESS_NETWORK` | `berry-egress-net` | `--internal` Docker-сеть контролируемого выхода через `egress-proxy` |
+| `BERRY_SANDBOX_EGRESS_PROXY_URL` | — | URL `Berry Egress Proxy` для безопасного скачивания зависимостей из песочницы |
+| `BERRY_GIT_MAX_BUNDLE_BYTES` | `268435456` | максимальный размер git bundle при передаче изменений из песочницы (256 МБ) |
+| `BERRY_COO_WINDOW_DAYS` | `7` | скользящее окно анализа метрик COO по умолчанию (сутки) |
+| `BERRY_COO_CYCLE_TIME_FACTOR` | `1.5` | коэффициент роста `cycle_time` к базовому окну для детекции деградации |
+| `BERRY_COO_MIN_COST_FLOOR_USD` | `0.5` | минимальный порог стоимости задачи (USD), ниже которого всплеск не срабатывает |
+| `BERRY_COO_ABS_MIN_SAMPLES` | `4` | минимальная выборка наблюдений для абсолютных правил первого уровня COO |
+| `BERRY_COO_ABS_REWORK_SHARE` | `0.5` | абсолютный порог доли доработок (rework) без базового окна |
+| `BERRY_COO_ABS_HUMAN_WAIT_SECONDS` | `14400` | абсолютный порог ожидания человека (секунды, 4 часа) |
+| `BERRY_COO_ABS_TASK_COST_USD` | `5.0` | абсолютный порог стоимости задачи (USD) |
+| `BERRY_COO_ABS_FAILURE_MIN_COUNT` | `3` | минимальное число отказов одного кода для абсолютной детекции кластера |
+| `BERRY_COO_IMP_REJECTION_COOLDOWN_DAYS` | `14` | период охлаждения (сутки) после отклонения IMP с тем же `dedup_key` |
+| `BERRY_COO_IMPACT_WINDOW_DAYS` | `7` | окно (сутки) оценки эффекта после закрытия результирующей задачи IMP |
 
 Приоритет источников: переменные окружения выше `.env`; из двух файлов (`backend/.env` и `.env` в корне)
 приоритет у корневого.

@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import type { QueueQuestion } from '../../api/types';
 import { formatDateTime, formatRelative } from '../../app/format';
 import { Badge, Button, Glyph, TextField } from '../../design/components';
+import { QUESTION_STATUS_LABELS } from '../../domain/labels';
 
 export interface QuestionQueueCardProps {
   question: QueueQuestion;
@@ -63,8 +64,27 @@ export function QuestionQueueCard({
     >
       <header className="hq-item__head">
         <div className="hq-item__identity">
-          <Badge variant="warning" glyph="question">
-            вопрос
+          <Badge
+            variant={
+              question.status === 'expired'
+                ? 'warning'
+                : question.status === 'cancelled'
+                  ? 'neutral'
+                  : question.status === 'answered'
+                    ? 'success'
+                    : 'warning'
+            }
+            glyph={
+              question.status === 'expired'
+                ? 'clock'
+                : question.status === 'cancelled'
+                  ? 'cancelled'
+                  : 'question'
+            }
+          >
+            {question.status === 'pending'
+              ? 'вопрос'
+              : (QUESTION_STATUS_LABELS[question.status] ?? question.status)}
           </Badge>
           {question.task_id ? (
             <span className="hq-item__id bd-mono" title={question.task_id}>

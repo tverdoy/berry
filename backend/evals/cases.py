@@ -89,7 +89,6 @@ from app.office.roles import (
     ROLE_TEAM_LEAD,
     ROLE_TESTER,
 )
-from app.office.runner import close_step_turn, start_step_turn, step_turn_span
 from app.tools.contracts import (
     APPROVAL_APPROVED,
     APPROVAL_DENIED,
@@ -452,19 +451,16 @@ async def _run_step_turn(turn: EvalTurn, *, driver: EvalSandboxDriver, sandbox_r
         sandbox_image="alpine:3.20",
         agent_approval_poll_seconds=0.05,
     )
-    async with step_turn_span(turn_id=turn.turn_id):
-        await start_step_turn(turn_id=turn.turn_id)
-        async with turn_wiring(turn_id=turn.turn_id, driver=driver, settings=settings) as wiring:
-            if wiring is None:
-                raise AssertionError("Сборка хода не собрана")
-            result = await execute_turn(
-                turn_id=turn.turn_id,
-                job_id=turn.job_id,
-                registry=wiring.registry,
-                executor_factory=wiring.executor_factory,
-                system_prompt=wiring.system_prompt,
-            )
-        await close_step_turn(turn_id=turn.turn_id)
+    async with turn_wiring(turn_id=turn.turn_id, driver=driver, settings=settings) as wiring:
+        if wiring is None:
+            raise AssertionError("Сборка хода не собрана")
+        result = await execute_turn(
+            turn_id=turn.turn_id,
+            job_id=turn.job_id,
+            registry=wiring.registry,
+            executor_factory=wiring.executor_factory,
+            system_prompt=wiring.system_prompt,
+        )
     return result
 
 
@@ -1406,3 +1402,9 @@ CASES: tuple[Case, ...] = (
         fake_only=True,
     ),
 )
+
+# Контрактные тесты на фиктивном провайдере (19 fake_only кейсов, 10.5).
+CONTRACT_CASES: tuple[Case, ...] = tuple(case for case in CASES if case.fake_only)
+
+# Набор ночных real-LLM evals (только сценарии, валидные на настоящих моделях).
+REAL_LLM_CASES: tuple[Case, ...] = tuple(case for case in CASES if not case.fake_only)

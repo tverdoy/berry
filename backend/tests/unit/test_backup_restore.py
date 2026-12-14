@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import os
 import shutil
@@ -116,7 +117,7 @@ def test_backup_command_fails_for_path_inside_repository(
     monkeypatch.setattr(backup_restore, "resolve_tools", lambda **_kwargs: _dummy_tools())
     args = backup_restore._build_parser().parse_args(["backup", "--output", str(target)])
 
-    code = backup_restore._run_backup(args)
+    code = asyncio.run(backup_restore._run_backup(args))
 
     assert code == 1
     assert "внутри репозитория" in capsys.readouterr().err

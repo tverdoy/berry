@@ -86,6 +86,15 @@ export function ModelProvidersPage() {
   useEffect(() => {
     loadedIdsRef.current = new Set();
     setModelsByProvider({});
+    setSelectedProjectId('');
+    setFormOpen(false);
+    setEditingProvider(null);
+    setSelectedProviderId(null);
+    setConfirmDeleteId(null);
+    setCheckResults({});
+    setActionError(null);
+    setChainError(null);
+    setProjectChainError(null);
   }, [workspaceId]);
 
   useEffect(() => {

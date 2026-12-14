@@ -138,6 +138,7 @@ async with session_scope() as session:
 | `agent.turn_completed` | `default` | required | Успешное завершение хода агента |
 | `agent.turn_failed` | `default` | required | Отказ хода агента |
 | `agent.turn_cancelled` | `default` | required | Отмена хода агента |
+| `agent.turn_waiting_human` | `default` | required | Перевод хода агента в durable-ожидание человека (без удержания воркера) |
 | `agent.context_compacted` | `default` | required | Сжатие истории сессии в summary |
 | `agent.usage_recorded` | `metrics` | required | Учёт токенов и стоимости вызова модели |
 
@@ -166,6 +167,9 @@ async with session_scope() as session:
 | `repository.updated` | `audit` | required | Изменение репозитория проекта |
 | `repository.removed` | `audit` | required | Удаление репозитория проекта |
 | `git.pull_request_opened` | `audit` | required | Открытие pull request |
+| `git.pull_request_updated` | `audit` | required | Обновление статуса pull request или CI |
+| `environment.configured` | `audit` | required | Настройка среды выполнения проекта (базовый образ и sidecars) |
+| `environment.built` | `audit` | required | Сборка образа среды выполнения проекта |
 | `mcp.server_created` | `audit` | required | Создание MCP-сервера проекта |
 | `mcp.server_updated` | `audit` | required | Изменение MCP-сервера проекта |
 | `mcp.server_deleted` | `audit` | required | Удаление MCP-сервера проекта |
@@ -196,6 +200,9 @@ async with session_scope() as session:
 | `repository.updated` | `entity_type`, `entity_id`, `project_id`, `provider`, `url`, `default_branch`, `changed_fields` |
 | `repository.removed` | `entity_type`, `entity_id`, `project_id` |
 | `git.pull_request_opened` | `entity_type` (`pull_request`), `entity_id`, `project_id`, `session_id`, `turn_id`, `provider`, `repository`, `number`, `url`, `title_length`, `head_branch`, `base_branch` |
+| `git.pull_request_updated` | `entity_type` (`pull_request`), `entity_id`, `project_id`, `provider`, `repository`, `number`, `url`, `head_branch`, `base_branch`, `status`, `ci_status` |
+| `environment.configured` | `entity_type` (`project_environment`), `entity_id`, `project_id`, `base_image`, `sidecars_count` |
+| `environment.built` | `entity_type` (`project_environment`), `entity_id`, `project_id`, `build_status`, `built_image_tag`, `built_commit_sha` |
 | `mcp.server_created`, `mcp.server_updated` | `entity_type` (`mcp_server`), `entity_id`, `project_id`, `name`, `transport`, `enabled`, `requires_approval`, `timeout_seconds`, `changed_fields` |
 | `mcp.server_deleted` | `entity_type`, `entity_id`, `project_id`, `name` |
 | `subagent.started` | `entity_type` (`agent_session`), `entity_id`, `session_id`, `turn_id`, `task_length` |
@@ -256,6 +263,7 @@ payload. В событие попадает только имя режима (`l
 | `approval.expired` | `audit` | required | Истечение срока ожидания подтверждения |
 | `approval.cancelled` | `audit` | required | Отмена подтверждения |
 | `artifact.created` | `default` | required | Создание артефакта задачи |
+| `artifact.updated` | `default` | required | Обновление версии артефакта задачи |
 | `notification.created` | `default` | required | Уведомление участнику |
 
 Таблица соответствует реестру `app/office/events.py`; вместе с типами Phase 1–3 её проверяет
@@ -290,6 +298,7 @@ payload. В событие попадает только имя режима (`l
 | `approval.requested` | `entity_type` (`approval`), `entity_id`, `kind`, `workspace_id`, `project_id`, `session_id`, `turn_id`, `tool_call_id`, `tool_name`, `task_id`, `step_id`, `run_id`, `plan_version_id`, `status`, `expires_at` |
 | `approval.approved`, `approval.denied`, `approval.expired`, `approval.cancelled` | `entity_type`, `entity_id`, `kind`, `workspace_id`, `project_id`, `session_id`, `turn_id`, `tool_call_id`, `tool_name`, `task_id`, `step_id`, `run_id`, `plan_version_id`, `status`, `decided_by`, `comment_length` |
 | `artifact.created` | `entity_type` (`artifact`), `entity_id`, `workspace_id`, `task_id`, `step_id`, `kind`, `content_length` |
+| `artifact.updated` | `entity_type` (`artifact`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `kind`, `version`, `edited_by`, `content_length` |
 | `notification.created` | `entity_type` (`notification`), `entity_id`, `workspace_id`, `project_id`, `user_id`, `kind`, `task_id`, `question_id`, `approval_id`, `imp_id` |
 
 Тексты названия и описания задачи, комментария, вопроса, ответа, описание результата приёмки,
@@ -314,12 +323,16 @@ payload. В событие попадает только имя режима (`l
 | `workflow.version_created` | `default` | required | Создание версии плана |
 | `workflow.version_approved` | `audit` | required | Подтверждение новой версии плана человеком |
 | `workflow.version_rejected` | `audit` | required | Отклонение новой версии плана человеком |
+| `workflow.version_expired` | `audit` | required | Истечение срока подтверждения версии плана |
+| `workflow.plan_version_activated` | `audit` | required | Активация версии плана на прогоне |
 | `workflow.run_started` | `default` | required | Запуск прогона плана |
 | `workflow.run_finished` | `metrics` | required | Завершение прогона |
 | `workflow.run_cancelled` | `metrics` | required | Отмена прогона |
 | `workflow.attempt_started` | `default` | required | Создание попытки ноды |
 | `workflow.attempt_finished` | `metrics` | required | Завершение попытки ноды |
+| `workflow.node_started` | `default` | required | Начало исполнения узла DAG (каноническое событие v2) |
 | `workflow.node_finished` | `metrics` | required | Завершение исполнения узла DAG (каноническое событие v2) |
+| `workflow.steering_sent` | `default` | required | Отправка указания (steering) активному узлу |
 | `workflow.budget_changed` | `audit` | required | Изменение бюджета прогона человеком |
 | `workflow.budget_exhausted` | `default` | required | Исчерпание бюджета прогона |
 | `workflow.limits_reached` | `default` | required | Достижение лимита итераций или rework |
@@ -336,12 +349,15 @@ payload. В событие попадает только имя режима (`l
 |---|---|
 | `workflow.plan_created` | `entity_type` (`workflow_plan`), `entity_id`, `workspace_id`, `project_id`, `task_id` |
 | `workflow.version_created` | `entity_type` (`workflow_version`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `plan_id`, `version`, `status`, `node_count`, `edge_count`, `created_by_step_id`, `created_by_user_id`, `approval_id` |
-| `workflow.version_approved`, `workflow.version_rejected` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `plan_id`, `version`, `status`, `approval_id`, `decided_by`, `previous_version_id` |
+| `workflow.version_approved`, `workflow.version_rejected`, `workflow.version_expired` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `plan_id`, `version`, `status`, `approval_id`, `decided_by`, `previous_version_id` |
+| `workflow.plan_version_activated` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `run_id`, `plan_id`, `previous_version_id`, `version_id`, `version` |
 | `workflow.run_started` | `entity_type` (`workflow_run`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `run_id`, `plan_id`, `version_id`, `status`, `start_node_key`, `limits` |
 | `workflow.run_finished` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `run_id`, `plan_id`, `version_id`, `status`, `error_code`, `iterations`, `rework_count`, `spent_cost_usd`, `spent_tokens` |
 | `workflow.run_cancelled` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `run_id`, `plan_id`, `version_id`, `status`, `cancelled_by`, `iterations`, `rework_count` |
 | `workflow.attempt_started` | `entity_type` (`node_attempt`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `run_id`, `node_key`, `node_type`, `role_key`, `attempt_number`, `status`, `payload_size` |
 | `workflow.attempt_finished` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `run_id`, `node_key`, `node_type`, `attempt_number`, `status`, `outcome`, `error_code`, `duration_ms`, `payload_size` |
+| `workflow.node_started` | `entity_type` (`node_execution`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `run_id`, `node_key`, `node_type`, `profile_key`, `visit_seq`, `retry_seq`, `fanout_group_id`, `status`, `payload_size` |
+| `workflow.steering_sent` | `entity_type` (`node_steering_note`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `run_id`, `node_execution_id`, `author_id`, `content_length` |
 | `workflow.budget_changed` | `entity_type` (`workflow_run`), `entity_id`, `workspace_id`, `project_id`, `task_id`, `previous_limits`, `limits`, `spent_cost_usd`, `spent_tokens`, `changed_by` |
 | `workflow.budget_exhausted` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `reason`, `spent_cost_usd`, `spent_tokens`, `limits` |
 | `workflow.limits_reached` | `entity_type`, `entity_id`, `workspace_id`, `project_id`, `task_id`, `reason`, `iterations`, `rework_count`, `limits` |

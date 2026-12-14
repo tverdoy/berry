@@ -1,0 +1,121 @@
+# Production-оверлей berry v2:
+# Запуск:
+#   docker compose -f deploy/compose.base.yaml -f deploy/compose.prod.yaml --profile rootless up -d
+#   или --profile remote (профили воркера взаимоисключающие: запускайте ровно один).
+#
+# Роли БД:
+# - berry_app (SELECT, INSERT в events) — используется api и worker (`BERRY_DATABASE_URL`);
+# - berry_retention (DETACH PARTITION CONCURRENTLY / DROP TABLE) — используется retention-джобой
+#   (`BERRY_RETENTION_DATABASE_URL`).
+
+x-worker-build: &worker-build
+  build:
+    context: ../backend
+    dockerfile: Dockerfile
+    target: worker
+
+x-prod-env: &prod-env
+  BERRY_ENVIRONMENT: production
+  BERRY_LOG_FORMAT: json
+  BERRY_LOG_LEVEL: ${BERRY_LOG_LEVEL:-INFO}
+  BERRY_DATABASE_URL: ${BERRY_DATABASE_URL:?Укажите BERRY_DATABASE_URL с ролью berry_app}
+  BERRY_SESSION_COOKIE_SECURE: "true"
+  BERRY_TRUST_PROXY_HEADERS: "true"
+  BERRY_TRUSTED_PROXY_HOPS: ${BERRY_TRUSTED_PROXY_HOPS:-1}
+  BERRY_OTEL_ENABLED: ${BERRY_OTEL_ENABLED:-true}
+  BERRY_MASTER_KEY: ${BERRY_MASTER_KEY:-}
+  BERRY_MASTER_KEYS: ${BERRY_MASTER_KEYS:-}
+  BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS: "false"
+  BERRY_GIT_ALLOW_LOCAL_REPOS: "false"
+  BERRY_SANDBOX_EGRESS_PROXY_URL: http://egress-proxy:3128
+  BERRY_SANDBOX_EGRESS_NETWORK: berry-egress-net
+
+services:
+  postgres:
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?Укажите POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Укажите POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-berry}
+
+  migrate:
+    environment:
+      <<: *prod-env
+      BERRY_DATABASE_URL: ${BERRY_MIGRATION_DATABASE_URL:-${BERRY_DATABASE_URL:?Укажите BERRY_DATABASE_URL}}
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    ports:
+      - "${BERRY_HTTP_PORT:-80}:80"
+      - "${BERRY_HTTPS_PORT:-443}:443"
+    volumes:
+      - ${BERRY_TLS_CERT_DIR:-/etc/berry/tls}:/etc/nginx/certs:ro
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - berry-internal
+      - berry-external
+    restart: unless-stopped
+
+  api:
+    environment:
+      <<: *prod-env
+      BERRY_OTEL_SERVICE_NAME: berry-api
+
+  # Взаимоисключающий профиль 1: rootless Docker daemon на хосте.
+  worker-rootless:
+    profiles: ["rootless"]
+    <<: *worker-build
+    command: ["python", "-m", "app.worker"]
+    user: "${BERRY_SANDBOX_UID:?Укажите BERRY_SANDBOX_UID}:${BERRY_SANDBOX_GID:?Укажите BERRY_SANDBOX_GID}"
+    environment:
+      <<: *prod-env
+      BERRY_OTEL_SERVICE_NAME: berry-worker
+      BERRY_SANDBOX_ROOT: ${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
+      BERRY_SANDBOX_IMAGE: ${BERRY_SANDBOX_IMAGE:?Укажите BERRY_SANDBOX_IMAGE}
+      BERRY_SANDBOX_UID: ${BERRY_SANDBOX_UID:?Укажите BERRY_SANDBOX_UID}
+      BERRY_SANDBOX_GID: ${BERRY_SANDBOX_GID:?Укажите BERRY_SANDBOX_GID}
+      BERRY_SANDBOX_DOCKER_MODE: rootless
+      BERRY_SANDBOX_DOCKER_HOST: ${BERRY_SANDBOX_DOCKER_HOST:-unix:///run/user/1000/docker.sock}
+    volumes:
+      - ${BERRY_ROOTLESS_DOCKER_SOCKET:-/run/user/1000/docker.sock}:/run/user/1000/docker.sock
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    # Воркер НЕ подключён к berry-egress-net: недоверенные песочницы не должны видеть порт воркера.
+    networks:
+      - berry-internal
+      - berry-external
+    restart: unless-stopped
+
+  # Взаимоисключающий профиль 2: удалённый Docker daemon с взаимным TLS (без сокета и без NFS).
+  worker-remote:
+    profiles: ["remote"]
+    <<: *worker-build
+    command: ["python", "-m", "app.worker"]
+    environment:
+      <<: *prod-env
+      BERRY_OTEL_SERVICE_NAME: berry-worker
+      BERRY_SANDBOX_ROOT: ${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
+      BERRY_SANDBOX_IMAGE: ${BERRY_SANDBOX_IMAGE:?Укажите BERRY_SANDBOX_IMAGE}
+      BERRY_SANDBOX_UID: ${BERRY_SANDBOX_UID:?Укажите BERRY_SANDBOX_UID}
+      BERRY_SANDBOX_GID: ${BERRY_SANDBOX_GID:?Укажите BERRY_SANDBOX_GID}
+      BERRY_SANDBOX_DOCKER_MODE: remote
+      BERRY_SANDBOX_DOCKER_HOST: ${BERRY_SANDBOX_DOCKER_HOST:?Укажите tcp://... или https://...}
+      BERRY_SANDBOX_DOCKER_CERT_PATH: /etc/berry/certs
+    volumes:
+      - ${BERRY_SANDBOX_CERT_DIR:?Укажите BERRY_SANDBOX_CERT_DIR}:/etc/berry/certs:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    # Воркер НЕ подключён к berry-egress-net: недоверенные песочницы не должны видеть порт воркера.
+    networks:
+      - berry-internal
+      - berry-external
+    restart: unless-stopped

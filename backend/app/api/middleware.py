@@ -16,7 +16,19 @@ from app.observability.tracing import get_current_trace_id
 log = get_logger(__name__)
 
 CORRELATION_HEADER = "x-correlation-id"
+MAX_CORRELATION_ID_LENGTH = 64
 UNMATCHED_ROUTE = "<unmatched>"
+
+
+def _sanitize_correlation_id(raw: str | None) -> str:
+    """Очищает и усекает входящий X-Correlation-ID до 64 печатных символов."""
+
+    if not raw:
+        return new_correlation_id()
+    cleaned = "".join(ch for ch in raw.strip() if 32 <= ord(ch) < 127)
+    if not cleaned:
+        return new_correlation_id()
+    return cleaned[:MAX_CORRELATION_ID_LENGTH]
 
 
 def _route_path(scope: Scope) -> str:
@@ -45,7 +57,7 @@ class RequestContextMiddleware:
             return
 
         headers = Headers(scope=scope)
-        correlation_id = headers.get(CORRELATION_HEADER) or new_correlation_id()
+        correlation_id = _sanitize_correlation_id(headers.get(CORRELATION_HEADER))
         token = set_context(RequestContext(correlation_id=correlation_id))
         started = time.perf_counter()
         status_code = 500

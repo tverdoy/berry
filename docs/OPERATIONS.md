@@ -7,10 +7,17 @@
 
 | Сервис | Роль | Порт на хосте |
 |---|---|---|
-| `postgres` | состояние, event log, очередь | 5433 |
+| `postgres` | состояние, event log, очередь (`berry_app`/`berry_retention`) | 5433 |
 | `migrate` | применение миграций отдельным шагом | — |
-| `api` | REST + SSE, аутентификация, RBAC | 8000 |
-| `worker` | фоновые задачи и проекции | — |
+| `api` | REST + SSE, аутентификация, RBAC, разделённый реестр `/metrics` | 8000 |
+| `worker` | фоновые задачи, проекции, агентный рантайм, `/metrics` на `9000` | — |
+| `frontend` | production Nginx (`frontend/Dockerfile`, блокирует внешний `/metrics`) | 80/443 |
+| `egress-proxy` | контролируемый egress песочниц в `--internal` сети | — |
+
+В production стек запускается файлами `deploy/compose.base.yaml` + `deploy/compose.prod.yaml`
+с профилем `--profile rootless` или `--profile remote`. Статус проверок бэкап/рестор
+фиксируется в таблице `ops_backup_runs` и экспортируется в метрики Prometheus без чтения
+файлов `0600` между контейнерами.
 
 ```bash
 make up       # сборка и запуск; команда ждёт, пока сервисы станут healthy

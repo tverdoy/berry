@@ -1,3 +1,4 @@
+import { safeExternalUrl } from '../../domain/url';
 import type { Artifact } from '../../api/types';
 import { formatDateTime } from '../../app/format';
 import { Badge, Card } from '../../design/components';
@@ -26,16 +27,23 @@ export function TaskArtifactsCard({ artifacts }: TaskArtifactsCardProps) {
                 <span className="task-artifact__title">{artifact.title}</span>
                 <span className="task-artifact__date">{formatDateTime(artifact.created_at)}</span>
               </div>
-              {artifact.url ? (
-                <a
-                  className="task-artifact__url"
-                  href={artifact.url}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  {artifact.url}
-                </a>
-              ) : null}
+              {artifact.url
+                ? (() => {
+                    const safeUrl = safeExternalUrl(artifact.url);
+                    return safeUrl ? (
+                      <a
+                        className="task-artifact__url"
+                        href={safeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {artifact.url}
+                      </a>
+                    ) : (
+                      <span className="task-artifact__url bd-mono">{artifact.url}</span>
+                    );
+                  })()
+                : null}
               {artifact.content ? (
                 <pre className="task-artifact__content bd-mono">{artifact.content}</pre>
               ) : null}

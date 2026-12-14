@@ -309,6 +309,51 @@ def compose_evidence(
     return validate_evidence(evidence)
 
 
+def select_matching_series(
+    series: Sequence[MetricSeries],
+    *,
+    metric_key: str | None,
+    dimension: str | None,
+) -> list[MetricSeries]:
+    """Выбирает релевантные ряды метрики без двойного подсчёта (exact > aggregate)."""
+
+    if metric_key is None:
+        return []
+    same_key = [item for item in series if item.metric_key == metric_key]
+    if not same_key:
+        return []
+    if dimension and dimension != metric_key:
+        exact = [item for item in same_key if item.dimension == dimension]
+        if exact:
+            return exact
+    # Для агрегированных метрик (`""` / `human_wait` / `None`) не дублируем total + разрез.
+    totals = [item for item in same_key if item.dimension == ""]
+    if totals:
+        return totals
+    return same_key
+
+
+def extract_metric_value(
+    matched: Sequence[MetricSeries], *, metric_key: str | None
+) -> tuple[float | None, int]:
+    """Возвращает целевое значение метрики и число наблюдений по выбранным рядам."""
+
+    samples = sum(item.count for item in matched)
+    if metric_key == "failure_reason":
+        # Для кластера отказов метрика — количество отказов (0 после фикса = улучшение).
+        return float(samples), samples
+    if not matched:
+        return None, 0
+    first = matched[0]
+    if first.p90 is not None:
+        return first.p90, samples
+    if first.p50 is not None:
+        return first.p50, samples
+    if first.mean is not None:
+        return first.mean, samples
+    return None, samples
+
+
 def build_metric_snapshot(
     findings: Sequence[CooFinding],
     series: Sequence[MetricSeries] = (),
@@ -321,19 +366,13 @@ def build_metric_snapshot(
     metric_key = primary.metric_key if primary is not None else None
     dimension = primary.dimension if primary is not None else None
     observed = primary.observed_value if primary is not None else None
-    matched = [
-        item
-        for item in series
-        if metric_key is not None
-        and item.metric_key == metric_key
-        and (dimension is None or item.dimension in (dimension, ""))
-    ]
-    sample_count = sum(item.count for item in matched)
+    matched = select_matching_series(series, metric_key=metric_key, dimension=dimension)
+    extracted, sample_count = extract_metric_value(matched, metric_key=metric_key)
     p50 = matched[0].p50 if matched else None
     p90 = matched[0].p90 if matched else None
     mean = matched[0].mean if matched else None
-    if observed is None and matched:
-        observed = p90 if p90 is not None else (p50 if p50 is not None else mean)
+    if observed is None:
+        observed = extracted
     return {
         "captured_at": (captured_at or datetime.now(UTC)).isoformat(),
         "metric_key": metric_key,
