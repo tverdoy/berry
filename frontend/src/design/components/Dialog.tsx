@@ -2,6 +2,7 @@ import { useEffect, useId, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
+import { LiquidGlass } from '../liquid-gl/LiquidGlass';
 import { Glyph } from './Glyph';
 
 export interface DialogProps {
@@ -91,17 +92,18 @@ export function Dialog({
     return null;
   }
 
-  const classes = ['bd-dialog', `bd-dialog--${size}`, 'bd-glass', className ?? '']
-    .filter(Boolean)
-    .join(' ');
+  const classes = ['bd-dialog', `bd-dialog--${size}`, className ?? ''].filter(Boolean).join(' ');
 
   return createPortal(
     <div
       className="bd-overlay"
+      data-liquid-ignore=""
       onMouseDown={(event) => event.target === event.currentTarget && onClose()}
     >
-      <div
+      <LiquidGlass
         ref={panelRef}
+        preset="overlay"
+        zIndex={50}
         className={classes}
         role="dialog"
         aria-modal="true"
@@ -125,7 +127,7 @@ export function Dialog({
         ) : null}
         {children ? <div className="bd-dialog__body">{children}</div> : null}
         {footer ? <footer className="bd-dialog__footer">{footer}</footer> : null}
-      </div>
+      </LiquidGlass>
     </div>,
     document.body,
   );

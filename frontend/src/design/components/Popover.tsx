@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
+import { LiquidGlass } from '../liquid-gl/LiquidGlass';
+
 export interface PopoverProps {
   /** Содержимое кнопки-триггера. */
   trigger: ReactNode;
@@ -92,13 +94,14 @@ export function Popover({
         {trigger}
       </button>
       {open ? (
-        <div
+        <LiquidGlass
           id={panelId}
+          preset="popover"
+          zIndex={40}
           className={[
             'bd-popover__panel',
             `bd-popover__panel--${align}`,
             `bd-popover__panel--${side}`,
-            'bd-glass',
             panelClassName ?? '',
           ]
             .filter(Boolean)
@@ -106,7 +109,7 @@ export function Popover({
           data-testid={panelTestId}
         >
           {typeof children === 'function' ? children(close) : children}
-        </div>
+        </LiquidGlass>
       ) : null}
     </div>
   );

@@ -2,7 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { ThemeProvider } from '../../app/theme/ThemeProvider';
-import { ToastProvider } from '../components';
+import { LiquidGlassProvider, ToastProvider } from '../components';
 import { DesignSystemPreview } from './DesignSystemPreview';
 import '../fonts.css';
 import '../tokens.css';
@@ -18,9 +18,11 @@ if (!container) {
 createRoot(container).render(
   <StrictMode>
     <ThemeProvider>
-      <ToastProvider>
-        <DesignSystemPreview />
-      </ToastProvider>
+      <LiquidGlassProvider>
+        <ToastProvider>
+          <DesignSystemPreview />
+        </ToastProvider>
+      </LiquidGlassProvider>
     </ThemeProvider>
   </StrictMode>,
 );
