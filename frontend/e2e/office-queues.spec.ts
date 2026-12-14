@@ -4,10 +4,12 @@ import type { APIRequestContext, Page } from '@playwright/test';
 import {
   createApiContext,
   createProject,
+  createWorkflowVersion,
   ensureOwnerSession,
   getOwnerWorkspaceId,
   seedModelChain,
   signInOwner,
+  startStepSession,
   toolScenario,
   waitForIdleTurn,
 } from './helpers';
@@ -62,18 +64,7 @@ async function startStep(
   taskId: string,
   roleKey: string,
 ): Promise<string> {
-  const response = await api.post(`/api/tasks/${taskId}/steps`, {
-    headers: { 'X-CSRF-Token': csrf },
-    data: { role_key: roleKey },
-  });
-  if (!response.ok()) {
-    throw new Error(`Шаг не запущен (${response.status()}): ${await response.text()}`);
-  }
-  const body = (await response.json()) as { session_id?: string | null };
-  if (!body.session_id) {
-    throw new Error('У шага нет сессии хода');
-  }
-  return body.session_id;
+  return startStepSession(api, csrf, taskId, roleKey);
 }
 
 /** Сообщение со сценарием вызовов тулзов в сессию хода. */
@@ -206,13 +197,20 @@ test('очередь подтверждений: решение из очере�
       modelIds: ['fake-gpt'],
       supportsTools: true,
     });
-    // Приёмку запрашивает тестировщик: только его роль даёт тулз request_acceptance.
-    const sessionId = await startStep(api, csrf, taskId, 'tester');
-
-    // Роль просит приёмку: подтверждение ждёт решения в очереди.
-    await sendScenario(api, csrf, workspaceId, projectId, sessionId, [
-      { name: 'request_acceptance', arguments: { summary: 'Результат готов к проверке' } },
-    ]);
+    // В v2 приёмка создаётся безмодельным узлом `human_approval` прогона задачи.
+    await createWorkflowVersion(api, csrf, taskId, {
+      start: 'approve',
+      nodes: [
+        {
+          key: 'approve',
+          type: 'human_approval',
+          title: 'Приёмка',
+          summary: 'Результат готов к проверке',
+        },
+      ],
+      edges: [],
+      limits: {},
+    });
     await waitForQueueItem(api, workspaceId, 'approvals');
 
     await signInOwner(page);

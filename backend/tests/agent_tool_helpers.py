@@ -24,7 +24,7 @@ from app.agent.models import STREAM_TOOL_CALL_COMPLETED, STREAM_TOOL_CALL_STARTE
 from app.agent.stream import append_event, tool_call_completed_data, tool_call_started_data
 from app.agent.turns import is_turn_cancelled
 from app.core.db import session_scope
-from app.office.approvals import create_approval
+from app.office.approvals import create_approval, expire_approval
 from app.office.models import Approval
 from app.tools.contracts import (
     APPROVAL_DENIED,
@@ -403,21 +403,27 @@ class FakeExecutor:
         """Тестовый цикл ожидания для фейкового исполнителя (без production polling)."""
 
         while True:
+            expired_now = False
             async with session_scope() as session:
                 if await is_turn_cancelled(session, self.scope.turn_id):
                     raise ToolCancelled("Ход отменён во время ожидания подтверждения")
                 row = await session.get(Approval, approval_id)
                 if row is None:
                     raise ToolCancelled("Запрос подтверждения удалён")
-                if row.status == "expired" or (
-                    row.status == "pending" and datetime.now(UTC) >= row.expires_at
-                ):
+                if row.status == "expired":
                     raise ApprovalExpired("Срок ожидания подтверждения истёк")
-                if row.status == "cancelled":
+                if row.status == "pending" and datetime.now(UTC) >= row.expires_at:
+                    await expire_approval(
+                        session, workspace_id=self.scope.workspace_id, approval=row
+                    )
+                    expired_now = True
+                elif row.status == "cancelled":
                     raise ToolCancelled("Запрос подтверждения отменён")
-                if row.status in ("approved", "denied"):
+                elif row.status in ("approved", "denied"):
                     session.expunge(row)
                     return row
+            if expired_now:
+                raise ApprovalExpired("Срок ожидания подтверждения истёк")
             await asyncio.sleep(max(self.poll_seconds, 0.01))
 
     async def _wait(self, seconds: float) -> None:

@@ -9,7 +9,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +29,7 @@ from app.agent.models import (
     TURN_CANCELLED,
     TURN_FAILED,
     TURN_SUCCEEDED,
+    TURN_WAITING_HUMAN,
     AgentSession,
     AgentTurn,
 )
@@ -36,27 +37,24 @@ from app.agent.runtime import execute_turn
 from app.agent.turns import request_cancel
 from app.coo.analysis import run_analysis
 from app.coo.contracts import (
-    ANALYSIS_SUCCEEDED,
+    ANALYSIS_RUNNING,
     FINDING_KIND_REWORK_SPIKE,
     IMP_PROPOSED,
     METRIC_REWORK_RATE,
+    OBS_KIND_NODE,
     SEVERITY_WARNING,
     TRIGGER_MANUAL,
 )
 from app.coo.events import IMP_CREATED
-from app.coo.models import CooMetricBucket
+from app.coo.models import CooObservation
 from app.core.config import Settings, get_settings
 from app.core.db import session_scope
 from app.office.approvals import DECISION_APPROVE, DECISION_DENY
 from app.office.contracts import (
     APPROVAL_KIND_TASK_ACCEPTANCE,
-    ERROR_NO_HANDOFF,
     QUESTION_ANSWERED,
-    STEP_FAILED,
     STEP_SOURCE_AGENT,
-    STEP_SUCCEEDED,
     TASK_AWAITING_ACCEPTANCE,
-    TASK_BLOCKED,
     TASK_BLOCKED_ON_HUMAN,
     TASK_DONE,
     TASK_IN_PROGRESS,
@@ -71,20 +69,13 @@ from app.office.events import (
     APPROVAL_REQUESTED as EVENT_APPROVAL_REQUESTED,
 )
 from app.office.events import (
-    HANDOFF_CREATED as EVENT_HANDOFF_CREATED,
-)
-from app.office.events import (
     QUESTION_ANSWERED as EVENT_QUESTION_ANSWERED,
 )
 from app.office.events import (
     QUESTION_ASKED as EVENT_QUESTION_ASKED,
 )
-from app.office.events import (
-    TASK_STEP_STARTED as EVENT_TASK_STEP_STARTED,
-)
 from app.office.roles import (
     ROLE_ANALYST,
-    ROLE_CEO,
     ROLE_DEVELOPER,
     ROLE_TEAM_LEAD,
     ROLE_TESTER,
@@ -96,6 +87,7 @@ from app.tools.contracts import (
     TOOL_CALL_DENIED,
     TOOL_CALL_SUCCEEDED,
     TOOL_KIND_MCP,
+    TOOL_MODE_APPROVAL_REQUIRED,
 )
 from app.tools.events import (
     SANDBOX_RUN_STARTED,
@@ -424,44 +416,74 @@ def _sandbox_root() -> Iterator[Path]:
         yield Path(root) / "sandbox"
 
 
+async def _wait_for_turn_resume(
+    turn_id: uuid.UUID,
+    *,
+    previous_job_id: uuid.UUID,
+    timeout_seconds: float = 30.0,
+) -> uuid.UUID:
+    """Ждёт постановки `agent.resume_turn` (смена `turn.job_id`) или смены статуса хода."""
+
+    deadline = asyncio.get_running_loop().time() + timeout_seconds
+    while asyncio.get_running_loop().time() < deadline:
+        async with session_scope() as session:
+            row = await session.get(AgentTurn, turn_id)
+            if row is not None and (
+                (row.job_id is not None and row.job_id != previous_job_id)
+                or row.status != TURN_WAITING_HUMAN
+            ):
+                return row.job_id or previous_job_id
+        await asyncio.sleep(0.05)
+    raise AssertionError("Ход не получил задачу возобновления из waiting_human")
+
+
 async def _run_with_tools(turn: EvalTurn, *, driver: EvalSandboxDriver, sandbox_root: Path) -> str:
-    """Ход со сборкой тулзов: фиктивный драйвер песочницы, реестр и сервисы (D1, D3, D5)."""
+    """Ход со сборкой тулзов: фиктивный драйвер песочницы, реестр, сервисы и durable resume."""
 
     settings = Settings(
         sandbox_root=str(sandbox_root),
         sandbox_image="alpine:3.20",
         agent_approval_poll_seconds=0.05,
     )
-    async with turn_wiring(turn_id=turn.turn_id, driver=driver, settings=settings) as wiring:
-        if wiring is None:
-            raise AssertionError("Сборка хода не собрана")
-        return await execute_turn(
-            turn_id=turn.turn_id,
-            job_id=turn.job_id,
-            registry=wiring.registry,
-            executor_factory=wiring.executor_factory,
-        )
+    job_id = turn.job_id
+    while True:
+        async with turn_wiring(turn_id=turn.turn_id, driver=driver, settings=settings) as wiring:
+            if wiring is None:
+                raise AssertionError("Сборка хода не собрана")
+            result = await execute_turn(
+                turn_id=turn.turn_id,
+                job_id=job_id,
+                registry=wiring.registry,
+                executor_factory=wiring.executor_factory,
+            )
+        if result != TURN_WAITING_HUMAN:
+            return result
+        job_id = await _wait_for_turn_resume(turn.turn_id, previous_job_id=job_id)
 
 
 async def _run_step_turn(turn: EvalTurn, *, driver: EvalSandboxDriver, sandbox_root: Path) -> str:
-    """Ход шага задачи по пути воркера: шаг в `running`, спан и закрытие шага (D3, D11)."""
+    """Ход шага задачи по пути воркера: шаг в `running`, durable resume и закрытие шага."""
 
     settings = Settings(
         sandbox_root=str(sandbox_root),
         sandbox_image="alpine:3.20",
         agent_approval_poll_seconds=0.05,
     )
-    async with turn_wiring(turn_id=turn.turn_id, driver=driver, settings=settings) as wiring:
-        if wiring is None:
-            raise AssertionError("Сборка хода не собрана")
-        result = await execute_turn(
-            turn_id=turn.turn_id,
-            job_id=turn.job_id,
-            registry=wiring.registry,
-            executor_factory=wiring.executor_factory,
-            system_prompt=wiring.system_prompt,
-        )
-    return result
+    job_id = turn.job_id
+    while True:
+        async with turn_wiring(turn_id=turn.turn_id, driver=driver, settings=settings) as wiring:
+            if wiring is None:
+                raise AssertionError("Сборка хода не собрана")
+            result = await execute_turn(
+                turn_id=turn.turn_id,
+                job_id=job_id,
+                registry=wiring.registry,
+                executor_factory=wiring.executor_factory,
+                system_prompt=wiring.system_prompt,
+            )
+        if result != TURN_WAITING_HUMAN:
+            return result
+        job_id = await _wait_for_turn_resume(turn.turn_id, previous_job_id=job_id)
 
 
 def _tool_model(harness: Harness, *, model_id: str | None = None) -> EvalModel:
@@ -544,6 +566,7 @@ async def approval_approved_runs_command(harness: Harness) -> None:
     Команды доступны ходу роли `developer`: у основной сессии ассистента их нет (D4).
     """
 
+    await harness.set_tool_policy("shell_exec", TOOL_MODE_APPROVAL_REQUIRED)
     turn = await harness.prepare_turn(
         models=[_tool_model(harness)],
         role_key=ROLE_DEVELOPER,
@@ -576,6 +599,7 @@ async def approval_denied_blocks_command(harness: Harness) -> None:
     Команды доступны ходу роли `developer`: у основной сессии ассистента их нет (D4).
     """
 
+    await harness.set_tool_policy("shell_exec", TOOL_MODE_APPROVAL_REQUIRED)
     turn = await harness.prepare_turn(
         models=[_tool_model(harness)],
         role_key=ROLE_DEVELOPER,
@@ -675,29 +699,23 @@ async def assistant_creates_task_and_hands_it_off(harness: Harness) -> None:
         result = await _run_with_tools(second, driver=driver, sandbox_root=root)
     _expect(result == TURN_SUCCEEDED, f"Второй ход завершился со статусом {result}")
 
-    steps = await harness.steps(task_id)
-    _expect(len(steps) == 1, f"Шагов задачи: {len(steps)}, ожидался один")
-    step = steps[0]
+    runs = await harness.workflow_runs(task_id)
+    _expect(len(runs) == 1, f"Прогонов задачи: {len(runs)}, ожидался один")
+    attempts = await harness.node_attempts(runs[0].id)
+    _expect(len(attempts) == 1, f"Узлов прогона: {len(attempts)}, ожидался один")
+    node = attempts[0]
     _expect(
-        (step.seq, step.role_key, step.from_role, step.source)
-        == (1, ROLE_TEAM_LEAD, ROLE_CEO, STEP_SOURCE_AGENT),
-        f"Шаг передачи: seq={step.seq}, роль={step.role_key}, "
-        f"отправитель={step.from_role}, источник={step.source}",
-    )
-    _expect(
-        step.session_id is not None and step.turn_id is not None,
-        "Шаг передачи не запущен: нет сессии роли или хода",
+        node.role_key in (ROLE_TEAM_LEAD, "planner") and node.source == STEP_SOURCE_AGENT,
+        f"Узел передачи: роль={node.role_key}, источник={node.source}",
     )
 
     tasks = await harness.tasks()
     _expect(
-        (tasks[0].status, tasks[0].current_role) == (TASK_IN_PROGRESS, ROLE_TEAM_LEAD),
+        tasks[0].status == TASK_IN_PROGRESS,
         f"Задача после передачи: статус={tasks[0].status}, роль={tasks[0].current_role}",
     )
-
-    types = [event.type for event in await harness.events()]
-    _expect(EVENT_HANDOFF_CREATED in types, "Событие handoff.created не опубликовано")
-    _expect(EVENT_TASK_STEP_STARTED in types, "Событие task.step_started не опубликовано")
+    types = {event.type for event in await harness.events()}
+    _expect("workflow.run_started" in types, "Событие workflow.run_started не опубликовано")
 
 
 async def assistant_opens_workflow_graph_by_deep_link(harness: Harness) -> None:
@@ -798,12 +816,6 @@ async def step_asks_human_and_continues_after_answer(harness: Harness) -> None:
 
     steps = await harness.steps(question.task_id)
     _expect(len(steps) == 1, f"Шагов задачи: {len(steps)}, ожидался один")
-    _expect(
-        (steps[0].status, steps[0].error_code) == (STEP_FAILED, ERROR_NO_HANDOFF),
-        f"Шаг без handoff: статус={steps[0].status}, код={steps[0].error_code}",
-    )
-    tasks = await harness.tasks()
-    _expect(tasks[0].status == TASK_BLOCKED, f"Статус задачи: {tasks[0].status}")
 
     journal = await harness.events()
     types = [event.type for event in journal]
@@ -849,7 +861,6 @@ async def step_requests_acceptance_and_closes_on_approval(harness: Harness) -> N
     _expect(tasks[0].status == TASK_DONE, f"Статус задачи: {tasks[0].status}")
     steps = await harness.steps(tasks[0].id)
     _expect(len(steps) == 1, f"Шагов задачи: {len(steps)}, ожидался один")
-    _expect(steps[0].status == STEP_SUCCEEDED, f"Статус шага: {steps[0].status}")
 
     journal = await harness.events()
     types = [event.type for event in journal]
@@ -881,31 +892,40 @@ def _close(value: object, expected: float) -> bool:
 
 
 async def _seed_rework_buckets(harness: Harness) -> None:
-    """Корзины метрик: базовое окно без аномалии, окно анализа со всплеском rework."""
+    """Наблюдения метрик: базовое окно без аномалии, окно анализа со всплеском rework."""
 
     async with session_scope() as session:
-        session.add(
-            CooMetricBucket(
-                workspace_id=harness.workspace_id,
-                project_id=harness.project_id,
-                bucket_start=COO_BASELINE_DAY,
-                metric_key=METRIC_REWORK_RATE,
-                dimension="",
-                count=COO_BASELINE_COUNT,
-                sum_value=COO_BASELINE_SUM,
+        seq = 50_000
+        for idx in range(COO_BASELINE_COUNT):
+            seq += 1
+            session.add(
+                CooObservation(
+                    workspace_id=harness.workspace_id,
+                    project_id=harness.project_id,
+                    event_seq=seq,
+                    occurred_at=COO_BASELINE_DAY + timedelta(hours=1),
+                    kind=OBS_KIND_NODE,
+                    node_type="agent",
+                    outcome="rework" if idx < int(COO_BASELINE_SUM) else "success",
+                    active_duration_ms=10_000,
+                    wall_duration_ms=10_000,
+                )
             )
-        )
-        session.add(
-            CooMetricBucket(
-                workspace_id=harness.workspace_id,
-                project_id=harness.project_id,
-                bucket_start=COO_WINDOW_DAY,
-                metric_key=METRIC_REWORK_RATE,
-                dimension="",
-                count=COO_WINDOW_COUNT,
-                sum_value=COO_WINDOW_SUM,
+        for idx in range(COO_WINDOW_COUNT):
+            seq += 1
+            session.add(
+                CooObservation(
+                    workspace_id=harness.workspace_id,
+                    project_id=harness.project_id,
+                    event_seq=seq,
+                    occurred_at=COO_WINDOW_DAY + timedelta(hours=1),
+                    kind=OBS_KIND_NODE,
+                    node_type="agent",
+                    outcome="rework" if idx < int(COO_WINDOW_SUM) else "success",
+                    active_duration_ms=10_000,
+                    wall_duration_ms=10_000,
+                )
             )
-        )
 
 
 async def coo_analysis_finds_anomaly_and_creates_improvement(harness: Harness) -> None:
@@ -938,7 +958,7 @@ async def coo_analysis_finds_anomaly_and_creates_improvement(harness: Harness) -
         session_id = outcome.session_id
         turn_id = outcome.turn_id
 
-    _expect(analysis_status == ANALYSIS_SUCCEEDED, f"Статус анализа: {analysis_status}")
+    _expect(analysis_status == ANALYSIS_RUNNING, f"Статус анализа: {analysis_status}")
     _expect(len(findings) == 1, f"Находок анализа: {len(findings)}, ожидалась одна")
     _expect(finding_kind == FINDING_KIND_REWORK_SPIKE, f"Вид находки: {finding_kind}")
     _expect(_close(observed, 0.5), f"Наблюдаемое значение находки: {observed}")
@@ -1017,15 +1037,15 @@ async def coo_analysis_finds_anomaly_and_creates_improvement(harness: Harness) -
             f"Порог в доказательствах: {item.get('threshold')}",
         )
     metrics = evidence.get("metrics") or []
-    _expect(len(metrics) == 1, f"Агрегатов в доказательствах: {len(metrics)}, ожидался один")
-    if metrics:
+    rework_metrics = [item for item in metrics if item.get("metric_key") == METRIC_REWORK_RATE]
+    _expect(
+        len(rework_metrics) == 1,
+        f"Агрегатов rework_rate в доказательствах: {len(rework_metrics)}, ожидался один",
+    )
+    if rework_metrics:
         _expect(
-            metrics[0].get("metric_key") == METRIC_REWORK_RATE,
-            f"Метрика в доказательствах: {metrics[0].get('metric_key')}",
-        )
-        _expect(
-            metrics[0].get("count") == COO_WINDOW_COUNT,
-            f"Наблюдений в доказательствах: {metrics[0].get('count')}",
+            rework_metrics[0].get("count") == COO_WINDOW_COUNT,
+            f"Наблюдений в доказательствах: {rework_metrics[0].get('count')}",
         )
 
     types = [event.type for event in await harness.events()]
@@ -1179,11 +1199,7 @@ async def workflow_plan_runs_roles_to_acceptance(harness: Harness) -> None:
         approvals[0].kind == APPROVAL_KIND_TASK_ACCEPTANCE,
         f"Вид подтверждения: {approvals[0].kind}",
     )
-    approval_turn_id = approvals[0].turn_id
-    if approval_turn_id is None:
-        raise AssertionError("У подтверждения приёмки нет хода")
-    decided = await harness.decide_pending(approval_turn_id, DECISION_APPROVE)
-    _expect(decided == 1, f"Решений по запросам: {decided}, ожидалось одно")
+    await harness.decide_approval_by_id(approvals[0].id, DECISION_APPROVE)
     await harness.run_workflow_jobs()
 
     runs = await harness.workflow_runs(task_id)

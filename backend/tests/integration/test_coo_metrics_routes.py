@@ -7,7 +7,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from app.coo.models import CooMetricBucket
+from app.coo.contracts import OBS_KIND_NODE
+from app.coo.models import CooObservation
 from app.coo.projection import (
     DURATION_BOUNDS,
     bucket_start,
@@ -44,18 +45,21 @@ async def _create_project(team: Team, *, name: str = "Product") -> str:
 async def _seed_closed_bucket(
     db_session: AsyncSession, *, workspace_id: uuid.UUID, project_id: str
 ) -> None:
-    db_session.add(
-        CooMetricBucket(
-            workspace_id=workspace_id,
-            project_id=uuid.UUID(project_id),
-            bucket_start=bucket_start(datetime.now(UTC)) - timedelta(days=1),
-            metric_key="cycle_time",
-            dimension="agent",
-            count=3,
-            sum_value=60.0,
-            histogram=_histogram([10.0, 20.0, 30.0]),
+    moment = bucket_start(datetime.now(UTC)) - timedelta(days=1) + timedelta(hours=12)
+    for seq, duration_ms in enumerate((10_000, 20_000, 30_000), start=1):
+        db_session.add(
+            CooObservation(
+                workspace_id=workspace_id,
+                project_id=uuid.UUID(project_id),
+                event_seq=20_000 + seq,
+                occurred_at=moment,
+                kind=OBS_KIND_NODE,
+                node_type="agent",
+                outcome="success",
+                active_duration_ms=duration_ms,
+                wall_duration_ms=duration_ms,
+            )
         )
-    )
     await catch_up(db_session, coo_metrics_projection)
     await db_session.commit()
 
@@ -88,14 +92,15 @@ async def test_every_role_reads_metrics(
         assert body["lag_events"] == 0
         # Проекция догнала журнал: позиция проекции не нулевая, отставания нет.
         assert body["base_seq"] >= 1
-        assert len(body["series"]) == 1
-        series = body["series"][0]
+        cycle_series = [item for item in body["series"] if item["metric_key"] == "cycle_time"]
+        assert len(cycle_series) == 1
+        series = cycle_series[0]
         assert series["metric_key"] == "cycle_time"
         assert series["dimension"] == "agent"
         assert series["count"] == 3
         assert series["sum_value"] == pytest.approx(60.0)
-        assert series["p50"] == pytest.approx(18.75)
-        assert series["p90"] == pytest.approx(27.75)
+        assert series["p50"] == pytest.approx(20.0)
+        assert series["p90"] == pytest.approx(28.0)
 
 
 async def test_metrics_mark_eventual_when_projection_lags(

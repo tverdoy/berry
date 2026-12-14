@@ -12,6 +12,7 @@ from app.agent.models import TURN_SUCCEEDED
 from app.agent.runtime import execute_turn
 from app.core.config import Settings
 from app.observability.diagnostics import clear_span_buffer, span_records
+from app.observability.metrics import render_worker_metrics
 from app.observability.tracing import configure_tracing, start_span
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -80,8 +81,7 @@ async def test_model_call_metrics_and_span_do_not_leak_content(
         )
 
     assert result == TURN_SUCCEEDED
-    client = await client_factory()
-    body = (await client.get("/metrics")).text
+    body = render_worker_metrics()[0].decode("utf-8")
     for series in (
         "agent_model_calls_total",
         "agent_model_call_duration_seconds",
@@ -136,8 +136,7 @@ async def test_fallback_and_failed_call_are_counted(
         TURN_SUCCEEDED
     )
 
-    client = await client_factory()
-    body = (await client.get("/metrics")).text
+    body = render_worker_metrics()[0].decode("utf-8")
     assert "agent_fallbacks_total{" in body
     assert 'model="first"' in body
     assert 'result="error"' in body

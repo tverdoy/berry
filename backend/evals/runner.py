@@ -140,6 +140,7 @@ async def _run(profile: ProviderProfile, cases: Sequence[Case]) -> int:
 def main() -> int:
     """Разбор аргументов, запуск прогона и код возврата."""
 
+    from app.bootstrap import ensure_bootstrapped
     from app.core.config import get_settings
     from app.core.logging import configure_logging
 
@@ -155,6 +156,7 @@ def main() -> int:
 
     settings = get_settings()
     configure_logging(settings)
+    ensure_bootstrapped()
     if settings.master_key is None:
         print(
             "BERRY_MASTER_KEY не задан: без него ключи провайдеров не шифруются",

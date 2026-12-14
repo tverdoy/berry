@@ -9,7 +9,7 @@ from app.main import app
 
 from tests.helpers import ClientFactory, bootstrap_owner
 
-# Публичные маршруты: bootstrap, вход, регистрация по приглашению и его просмотр.
+# Публичные маршруты: bootstrap, вход, регистрация по приглашению, его просмотр и HMAC-вебхуки git.
 PUBLIC_PATHS = frozenset(
     {
         "/api/auth/bootstrap",
@@ -17,6 +17,7 @@ PUBLIC_PATHS = frozenset(
         "/api/auth/login",
         "/api/auth/register",
         "/api/auth/invites/{token}",
+        "/api/webhooks/git/{provider}",
     }
 )
 

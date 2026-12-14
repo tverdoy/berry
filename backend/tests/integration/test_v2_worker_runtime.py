@@ -820,7 +820,8 @@ async def test_db_protective_timeouts_fillfactor_and_hot_path_indexes(
             (
                 "ix_jobs_finished_at",
                 "EXPLAIN SELECT id FROM jobs "
-                "WHERE status IN ('done', 'failed', 'dead_letter') AND finished_at < now()",
+                "WHERE status IN ('done', 'failed', 'dead_letter') "
+                "AND finished_at < now() ORDER BY finished_at LIMIT 10",
             ),
             (
                 "ix_agent_turns_lease",

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 
 import { errorMessage } from '../../api/client';
@@ -23,6 +23,7 @@ import {
   canWriteTasks,
   canWriteWorkflow,
 } from '../../app/permissions';
+import { useWorkspaceStream } from '../../app/stream/workspace-stream-context';
 import { useWorkspaceRole } from '../../app/use-workspace-role';
 import {
   Alert,
@@ -114,6 +115,27 @@ export function TaskSurface({ params: routeParams }: SurfaceComponentProps) {
     sessionId: activeSessionId,
     onRefresh: refresh,
   });
+
+  // Общие доменные события workspace (безмодельные узлы human_approval/question,
+  // смена статуса задачи, переходы DAG) обновляют карточку даже при отсутствии активной сессии.
+  const workspaceStream = useWorkspaceStream();
+  useEffect(() => {
+    if (!workspaceStream || !taskId) {
+      return;
+    }
+    return workspaceStream.subscribe(
+      (event) => {
+        const payload = event.payload;
+        const matchesTask =
+          payload.task_id === taskId ||
+          (payload.entity_type === 'task' && payload.entity_id === taskId);
+        if (matchesTask) {
+          refresh();
+        }
+      },
+      { projectId: projectId || undefined, onGap: refresh },
+    );
+  }, [workspaceStream, taskId, projectId, refresh]);
 
   const cardArtifacts = useMemo(() => data?.artifacts ?? [], [data]);
   const artifacts = useTaskArtifacts(taskId, cardArtifacts);

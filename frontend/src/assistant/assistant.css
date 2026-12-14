@@ -326,6 +326,10 @@
   scroll-padding-bottom: var(--space-4);
 }
 
+.assistant-thread > * {
+  flex-shrink: 0;
+}
+
 .assistant-thread__notice,
 .assistant-thread__compaction {
   align-self: center;

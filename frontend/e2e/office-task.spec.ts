@@ -92,7 +92,7 @@ test('поверхность задачи: статус, шаги, коммен�
     await expect(surface(page)).toContainText(title);
     await expect(surface(page).getByTestId('task-status')).toBeVisible();
     await expect(surface(page).getByTestId('task-step')).toHaveCount(1);
-    await expect(surface(page).getByTestId('task-step').first()).toContainText('Аналитик');
+    await expect(surface(page).getByTestId('task-step').first()).toContainText('Планировщик');
 
     // Комментарий участника: текст появляется в карточке.
     await expect(surface(page).getByTestId('task-comments-empty')).toBeVisible();

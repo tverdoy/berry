@@ -14,8 +14,14 @@ export const HUMAN_WAIT_STATUSES: readonly TaskStatus[] = [
   'awaiting_acceptance',
 ];
 
-/** Названия встроенных ролей офиса: ключи каталога ролей. */
+/** Названия встроенных ролей офиса: канонические ключи v2 и legacy-алиасы. */
 const OFFICE_ROLE_LABELS: Record<string, string> = {
+  coordinator: 'Координатор',
+  planner: 'Планировщик',
+  engineer: 'Инженер',
+  reviewer: 'Ревьюер',
+  qa_e2e: 'QA / E2E',
+  ops: 'Engineering Ops',
   ceo: 'CEO',
   team_lead: 'Руководитель команды',
   analyst: 'Аналитик',

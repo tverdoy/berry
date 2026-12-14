@@ -9,8 +9,14 @@ import type { BadgeVariant } from '../../design/components';
  * определены здесь и не дублируют контракт API.
  */
 
-/** Роли каталога офиса: ключ из `app/office/roles.py`. */
+/** Роли каталога офиса: канонические ключи v2 и legacy-алиасы (`app/office/roles.py`). */
 export const ROLE_LABELS: Record<string, string> = {
+  coordinator: 'Координатор',
+  planner: 'Планировщик',
+  engineer: 'Инженер',
+  reviewer: 'Ревьюер',
+  qa_e2e: 'QA / E2E',
+  ops: 'Engineering Ops',
   ceo: 'CEO',
   team_lead: 'Руководитель команды',
   analyst: 'Аналитик',

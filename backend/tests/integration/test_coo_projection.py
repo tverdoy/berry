@@ -9,7 +9,8 @@ from typing import Any
 import app.coo
 import app.office
 import app.workflow  # noqa: F401 - регистрация типов событий движка
-from app.coo.models import CooMetricBucket
+from app.coo.metrics import MetricSeries, read_series
+from app.coo.models import CooObservation
 from app.coo.projection import coo_metrics_projection
 from app.events.projections import catch_up, rebuild
 from app.events.publisher import publish
@@ -143,9 +144,25 @@ def _approval(
     return payload
 
 
-async def _buckets(session: AsyncSession) -> dict[tuple[str, str], CooMetricBucket]:
-    rows = (await session.execute(select(CooMetricBucket))).scalars().all()
+async def _series_map(
+    session: AsyncSession, *, workspace_id: uuid.UUID, project_id: uuid.UUID
+) -> dict[tuple[str, str], MetricSeries]:
+    rows = await read_series(
+        session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        window_start=NOW - timedelta(days=1),
+        window_end=NOW + timedelta(days=1),
+    )
     return {(row.metric_key, row.dimension): row for row in rows}
+
+
+async def _observations(session: AsyncSession) -> list[CooObservation]:
+    return list(
+        (await session.execute(select(CooObservation).order_by(CooObservation.event_seq)))
+        .scalars()
+        .all()
+    )
 
 
 async def test_buckets_are_built_from_journal(
@@ -187,19 +204,19 @@ async def test_buckets_are_built_from_journal(
     assert await catch_up(db_session, PROJECTION) == 4
     await db_session.commit()
 
-    buckets = await _buckets(db_session)
-    cycle = buckets[("cycle_time", "agent")]
-    assert cycle.count == 2
-    assert cycle.sum_value == 24.0
-    assert sum(cycle.histogram["counts"]) == 2
-    rework = buckets[("rework_rate", "")]
-    assert rework.count == 2
+    series = await _series_map(db_session, workspace_id=workspace_id, project_id=project_id)
+    cycle = series[("cycle_time", "agent")]
+    # Два attempt_finished (по 12с) + один task.step_finished (30с) -> 3 наблюдения, 54с.
+    assert cycle.count == 3
+    assert cycle.sum_value == 54.0
+    rework = series[("rework_rate", "")]
+    assert rework.count == 3
     assert rework.sum_value == 1.0
-    cost = buckets[("task_cost", "")]
+    cost = series[("task_cost", "")]
     assert cost.count == 1
     assert cost.sum_value == 0.5
-    assert buckets[("step_cycle_time", "developer")].sum_value == 30.0
-    assert buckets[("failure_reason", "tool_failed")].count == 1
+    assert series[("step_cycle_time", "developer")].sum_value == 30.0
+    assert series[("failure_reason", "tool_failed")].count == 1
 
 
 async def test_human_wait_pairs_question_and_approval(
@@ -286,11 +303,11 @@ async def test_human_wait_pairs_question_and_approval(
     await catch_up(db_session, PROJECTION)
     await db_session.commit()
 
-    buckets = await _buckets(db_session)
-    assert buckets[("human_wait", "question")].sum_value == 60.0
-    assert buckets[("human_wait", "task_acceptance")].sum_value == 30.0
+    series = await _series_map(db_session, workspace_id=workspace_id, project_id=project_id)
+    assert series[("human_wait", "question")].sum_value == 60.0
+    assert series[("human_wait", "task_acceptance")].sum_value == 30.0
     # Ожидание подтверждения вызова тулза в метрике человека не учитывается (A8).
-    assert ("human_wait", "tool_call") not in buckets
+    assert ("human_wait", "tool_call") not in series
 
 
 async def test_project_is_resolved_by_task(
@@ -335,8 +352,10 @@ async def test_project_is_resolved_by_task(
     await catch_up(db_session, PROJECTION)
     await db_session.commit()
 
-    buckets = await _buckets(db_session)
-    assert buckets[("human_wait", "plan_change")].project_id == project_id
+    observations = await _observations(db_session)
+    wait_obs = [row for row in observations if row.wait_kind == "plan_change"]
+    assert len(wait_obs) == 1
+    assert wait_obs[0].project_id == project_id
 
 
 async def test_rebuild_from_scratch_gives_same_buckets(
@@ -362,16 +381,17 @@ async def test_rebuild_from_scratch_gives_same_buckets(
     )
     await catch_up(db_session, PROJECTION)
     await db_session.commit()
-    before = {
-        key: (row.count, row.sum_value, row.histogram)
-        for key, row in (await _buckets(db_session)).items()
-    }
+    before = [
+        (row.event_seq, row.kind, row.active_duration_ms, row.cost_usd)
+        for row in await _observations(db_session)
+    ]
 
     await rebuild(db_session, PROJECTION, use_snapshot=False)
     await db_session.commit()
-    after = {
-        key: (row.count, row.sum_value, row.histogram)
-        for key, row in (await _buckets(db_session)).items()
-    }
+    after = [
+        (row.event_seq, row.kind, row.active_duration_ms, row.cost_usd)
+        for row in await _observations(db_session)
+    ]
 
     assert after == before
+    assert len(after) == 2

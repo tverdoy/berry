@@ -21,8 +21,14 @@ from app.agent.models import (
 )
 from app.agent.turns import RUN_TURN_JOB
 from app.coo.analysis import run_analysis
-from app.coo.contracts import ANALYSIS_SUCCEEDED, TRIGGER_MANUAL, TRIGGER_PERIODIC
-from app.coo.models import CooAnalysis, CooFinding, CooMetricBucket
+from app.coo.contracts import (
+    ANALYSIS_RUNNING,
+    ANALYSIS_SUCCEEDED,
+    OBS_KIND_NODE,
+    TRIGGER_MANUAL,
+    TRIGGER_PERIODIC,
+)
+from app.coo.models import CooAnalysis, CooFinding, CooObservation
 from app.coo.projection import DURATION_BOUNDS, empty_histogram, observe
 from app.office.context import turn_system_prompt
 from app.office.contracts import QUESTION_PENDING, STEP_QUEUED, TASK_IN_PROGRESS, TASK_NEW
@@ -80,6 +86,7 @@ async def _stuck_task(
         title=PRIVATE_TASK_TITLE,
         description=PRIVATE_TASK_DESCRIPTION,
         status=TASK_IN_PROGRESS,
+        created_at=IDLE_SINCE,
         updated_at=IDLE_SINCE,
     )
     db_session.add(task)
@@ -156,20 +163,22 @@ async def _seed_bucket(
     workspace_id: uuid.UUID,
     project_id: uuid.UUID,
 ) -> None:
-    """Корзина метрик закрытых суток: агрегат попадает в контекст хода."""
+    """Наблюдения метрик закрытых суток: агрегат попадает в контекст хода."""
 
-    db_session.add(
-        CooMetricBucket(
-            workspace_id=workspace_id,
-            project_id=project_id,
-            bucket_start=CLOSED_DAY,
-            metric_key="cycle_time",
-            dimension="agent",
-            count=3,
-            sum_value=60.0,
-            histogram=_histogram([10.0, 20.0, 30.0]),
+    for seq, duration_ms in enumerate((10_000, 20_000, 30_000), start=1):
+        db_session.add(
+            CooObservation(
+                workspace_id=workspace_id,
+                project_id=project_id,
+                event_seq=10_000 + seq,
+                occurred_at=CLOSED_DAY + timedelta(hours=12),
+                kind=OBS_KIND_NODE,
+                node_type="agent",
+                outcome="success",
+                active_duration_ms=duration_ms,
+                wall_duration_ms=duration_ms,
+            )
         )
-    )
     await db_session.flush()
 
 
@@ -217,7 +226,8 @@ async def test_analysis_starts_turn_with_aggregates(
     await db_session.commit()
 
     assert outcome.created is True
-    assert outcome.analysis.status == ANALYSIS_SUCCEEDED
+    # В v2 при запуске хода COO анализ остаётся `running` до `finalize_analysis_by_turn`.
+    assert outcome.analysis.status == ANALYSIS_RUNNING
     assert outcome.analysis.findings_count == 1
     assert [finding.kind for finding in outcome.findings] == ["stuck"]
     assert outcome.analysis.trigger == TRIGGER_MANUAL
@@ -253,10 +263,9 @@ async def test_analysis_starts_turn_with_aggregates(
     assert "consistency=" in context
     assert "base_seq=" in context
 
-    # Журнал: анализ и находка опубликованы.
+    # Журнал: анализ и находка опубликованы; `analysis_finished` публикуется после завершения хода.
     assert len(await read_events(db_session, event_type="coo.analysis_started")) == 1
     assert len(await read_events(db_session, event_type="coo.finding_detected")) == 1
-    assert len(await read_events(db_session, event_type="coo.analysis_finished")) == 1
 
 
 async def test_turn_context_has_no_private_texts(

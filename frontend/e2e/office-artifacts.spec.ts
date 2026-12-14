@@ -8,6 +8,7 @@ import {
   getOwnerWorkspaceId,
   seedModelChain,
   signInOwner,
+  startStepSession,
   toolScenario,
   waitForIdleTurn,
 } from './helpers';
@@ -58,18 +59,7 @@ async function startStep(
   taskId: string,
   roleKey: string,
 ): Promise<string> {
-  const response = await api.post(`/api/tasks/${taskId}/steps`, {
-    headers: { 'X-CSRF-Token': csrf },
-    data: { role_key: roleKey },
-  });
-  if (!response.ok()) {
-    throw new Error(`Шаг не запущен (${response.status()}): ${await response.text()}`);
-  }
-  const body = (await response.json()) as { session_id?: string | null };
-  if (!body.session_id) {
-    throw new Error('У шага нет сессии хода');
-  }
-  return body.session_id;
+  return startStepSession(api, csrf, taskId, roleKey);
 }
 
 /** Сообщение со сценарием вызовов тулзов в сессию хода. */

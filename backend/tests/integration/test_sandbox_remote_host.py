@@ -49,7 +49,7 @@ class RemoteRunner:
     ) -> CommandResult:
         self.calls.append(list(args))
         self.envs.append(dict(env) if env is not None else None)
-        if "exec" in args:
+        if "exec" in args or ("volume" in args and "create" in args):
             return CommandResult(returncode=0 if self.workspace_available else 1)
         return CommandResult(returncode=0)
 

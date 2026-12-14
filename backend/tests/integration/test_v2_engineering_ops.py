@@ -64,6 +64,7 @@ async def _seed_project(session: AsyncSession) -> tuple[Workspace, Project]:
 
 async def test_coo_observations_projection_percentiles_and_project_lag(
     session_factory: async_sessionmaker[AsyncSession],
+    request_context: None,
 ) -> None:
     """8.1: Идемпотентная проекция, точные p50/p90 с 1-го дня, watermark-only и project lag."""
 
@@ -170,6 +171,7 @@ async def test_coo_observations_projection_percentiles_and_project_lag(
 
 async def test_board_health_monitor_excludes_waiting_human_and_comments(
     db_session: AsyncSession,
+    request_context: None,
 ) -> None:
     """8.2: Монитор здоровья исключает `waiting_human` и комментарии, не создавая LLM-вызовов."""
 
@@ -211,6 +213,24 @@ async def test_board_health_monitor_excludes_waiting_human_and_comments(
     db_session.add(ver)
     await db_session.flush()
 
+    task2 = Task(
+        workspace_id=ws.id,
+        project_id=proj.id,
+        title="Вторая задача с активным прогоном",
+        description="",
+        status=TASK_DONE,
+        created_at=old,
+        updated_at=old,
+    )
+    db_session.add(task2)
+    await db_session.flush()
+    plan2 = WorkflowPlan(workspace_id=ws.id, project_id=proj.id, task_id=task2.id)
+    db_session.add(plan2)
+    await db_session.flush()
+    ver2 = WorkflowVersion(plan_id=plan2.id, version=1, status="active", definition={})
+    db_session.add(ver2)
+    await db_session.flush()
+
     waiting_run = ExecutionRun(
         workspace_id=ws.id,
         project_id=proj.id,
@@ -224,9 +244,9 @@ async def test_board_health_monitor_excludes_waiting_human_and_comments(
     running_run = ExecutionRun(
         workspace_id=ws.id,
         project_id=proj.id,
-        task_id=task.id,
-        plan_id=plan.id,
-        version_id=ver.id,
+        task_id=task2.id,
+        plan_id=plan2.id,
+        version_id=ver2.id,
         status=RUN_RUNNING,
         started_at=old,
         updated_at=old,
@@ -243,6 +263,7 @@ async def test_board_health_monitor_excludes_waiting_human_and_comments(
 
 async def test_partial_unique_findings_cooldown_triage_and_closed_loop_impact(
     db_session: AsyncSession,
+    request_context: None,
 ) -> None:
     """8.2–8.4: Частичный индекс находок, cooldown, FOR UPDATE триаж и проверка эффекта."""
 
@@ -419,6 +440,7 @@ async def test_partial_unique_findings_cooldown_triage_and_closed_loop_impact(
 
 async def test_per_project_enqueue_and_async_analysis_finalize(
     db_session: AsyncSession,
+    request_context: None,
 ) -> None:
     """8.3: `enqueue_project_analyses` ставит per-project задачи, статус обновляется по ходу."""
 

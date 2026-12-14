@@ -67,13 +67,13 @@ test('сценарий Phase 4: задача ассистента, вопрос 
     const models = await seedOfficeModels(api, csrf, workspaceId, {
       providerName: uniqueName('Фиктивный провайдер сценария'),
       workspaceModel: 'fake-gpt',
-      officeModels: ['fake-office-handoff-tester', 'fake-office-ask-then-accept'],
+      officeModels: ['fake-office-handoff-success', 'fake-office-ask-then-handoff-success'],
     });
-    await assignRoleModels(api, csrf, projectId, 'team_lead', [
-      models.idsByName['fake-office-handoff-tester'],
+    await assignRoleModels(api, csrf, projectId, 'engineer', [
+      models.idsByName['fake-office-handoff-success'],
     ]);
-    await assignRoleModels(api, csrf, projectId, 'tester', [
-      models.idsByName['fake-office-ask-then-accept'],
+    await assignRoleModels(api, csrf, projectId, 'reviewer', [
+      models.idsByName['fake-office-ask-then-handoff-success'],
     ]);
 
     const boardUrl = `${BASE_URL}/workspaces/${workspaceId}/projects/${projectId}/board`;
@@ -95,8 +95,10 @@ test('сценарий Phase 4: задача ассистента, вопрос 
     const taskId = await findProjectTaskByTitle(api, projectId, title);
     await waitForMainSessionIdle(api, workspaceId, projectId);
 
-    // Ассистент передаёт задачу руководителю команды: handoff создаёт первый шаг.
-    await input.fill(`Передай задачу роли [office:handoff {"task_id": "${taskId}"}]`);
+    // Ассистент запускает задачу по плейбуку quick_fix: engineer -> reviewer -> human_approval.
+    await input.fill(
+      `Запусти задачу по плейбуку [office:handoff {"task_id": "${taskId}", "playbook_slug": "quick_fix"}]`,
+    );
     await assistantPanel(page).getByTestId('composer-send').click();
     await waitForMainSessionIdle(api, workspaceId, projectId);
 

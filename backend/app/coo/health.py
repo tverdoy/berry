@@ -252,7 +252,7 @@ async def check_board_health(
         .scalars()
         .all()
     )
-    task_cutoff = moment - timedelta(seconds=max(cfg.coo_stuck_task_seconds, 1) * 2)
+    task_cutoff = moment - timedelta(seconds=max(cfg.coo_stuck_task_seconds * 2, 86400))
     task_progress = await _last_task_real_progress(
         session,
         workspace_id=workspace_id,
@@ -299,7 +299,7 @@ async def check_board_health(
         .scalars()
         .all()
     )
-    run_cutoff = moment - timedelta(seconds=max(cfg.coo_stuck_run_seconds, 1) * 2)
+    run_cutoff = moment - timedelta(seconds=max(cfg.coo_stuck_run_seconds * 2, 86400))
     run_progress = await _last_run_real_progress(
         session,
         workspace_id=workspace_id,

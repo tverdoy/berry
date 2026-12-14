@@ -74,7 +74,7 @@ jobs:
 
   backend-tests:
     name: "Backend: unit и integration тесты"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
       run:
@@ -110,6 +110,11 @@ jobs:
           cache-dependency-glob: backend/uv.lock
       - name: Установить зависимости
         run: uv sync --frozen --dev
+      - name: Установить клиент Postgres 16
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-16
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
       - name: Применить миграции
         run: uv run alembic upgrade head
       - name: Сверить модели и миграции
@@ -568,7 +573,7 @@ jobs:
 
   backup-restore:
     name: "Backup: бэкап и проверенное восстановление"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
       postgres:
@@ -603,7 +608,8 @@ jobs:
       - name: Установить клиент Postgres
         run: |
           sudo apt-get update
-          sudo apt-get install -y postgresql-client-16 || sudo apt-get install -y postgresql-client
+          sudo apt-get install -y postgresql-client-16
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
       - name: Сгенерировать мастер-ключ
         run: |
           KEY="$(uv run python -c 'import os; print(os.urandom(32).hex())')"

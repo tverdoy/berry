@@ -105,10 +105,10 @@ services:
       BERRY_SANDBOX_UID: ${BERRY_SANDBOX_UID:?Укажите BERRY_SANDBOX_UID}
       BERRY_SANDBOX_GID: ${BERRY_SANDBOX_GID:?Укажите BERRY_SANDBOX_GID}
       BERRY_SANDBOX_DOCKER_MODE: remote
-      BERRY_SANDBOX_DOCKER_HOST: ${BERRY_SANDBOX_DOCKER_HOST:?Укажите tcp://... или https://...}
+      BERRY_SANDBOX_DOCKER_HOST: ${BERRY_SANDBOX_DOCKER_HOST:-}
       BERRY_SANDBOX_DOCKER_CERT_PATH: /etc/berry/certs
     volumes:
-      - ${BERRY_SANDBOX_CERT_DIR:?Укажите BERRY_SANDBOX_CERT_DIR}:/etc/berry/certs:ro
+      - ${BERRY_SANDBOX_CERT_DIR:-/etc/berry/certs}:/etc/berry/certs:ro
     depends_on:
       postgres:
         condition: service_healthy

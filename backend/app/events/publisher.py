@@ -8,13 +8,13 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select, text
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.context import Actor, get_actor, get_correlation_id
@@ -188,32 +188,79 @@ async def publish(
             session, retention_class=definition.retention_class, occurred_at=occurred
         )
 
-    workspace_key = workspace_id or GLOBAL_WORKSPACE_SENTINEL
-    event_id = uuid.uuid4()
-    event_seq = int(
-        (
-            await session.execute(text("SELECT nextval(pg_get_serial_sequence('events', 'seq'))"))
-        ).scalar_one()
+    resolved_project, resolved_task = await _resolve_scope_columns(
+        session,
+        payload=safe_payload,
+        project_id=project_id,
+        task_id=task_id,
     )
 
-    # Блокируем ровно один ключ идемпотентности в непартиционированной таблице.
-    idem_stmt = (
-        pg_insert(EventIdempotency)
-        .values(
-            workspace_key=workspace_key,
-            idempotency_key=idempotency_key,
-            event_id=event_id,
-            event_seq=event_seq,
-            retention_class=definition.retention_class,
-            occurred_at=occurred,
+    workspace_key = workspace_id or GLOBAL_WORKSPACE_SENTINEL
+    event_id = uuid.uuid4()
+    notify_payload = str(workspace_id) if workspace_id is not None else "global"
+    payload_json = json.dumps(safe_payload, ensure_ascii=False, default=str)
+
+    # Одна CTE-операция: nextval + блокировка ключа идемпотентности + вставка в events + pg_notify.
+    # При конфликте ключа идемпотентности INSERT в events и pg_notify не выполняются.
+    row = (
+        await session.execute(
+            text(
+                """
+                WITH seq_val AS (
+                    SELECT nextval('events_seq_seq'::regclass) AS seq
+                ),
+                idem AS (
+                    INSERT INTO event_idempotency (
+                        workspace_key, idempotency_key, event_id, event_seq,
+                        retention_class, occurred_at
+                    )
+                    SELECT
+                        :workspace_key, :idempotency_key, :event_id, seq_val.seq,
+                        :retention_class, :occurred_at
+                    FROM seq_val
+                    ON CONFLICT (workspace_key, idempotency_key) DO NOTHING
+                    RETURNING event_id, event_seq
+                ),
+                inserted AS (
+                    INSERT INTO events (
+                        id, seq, type, schema_version, workspace_id, project_id, task_id,
+                        actor_type, actor_id, correlation_id, idempotency_key,
+                        retention_class, payload, occurred_at
+                    )
+                    SELECT
+                        idem.event_id, idem.event_seq, :type, :schema_version,
+                        :workspace_id, :project_id, :task_id,
+                        :actor_type, :actor_id, :correlation_id, :idempotency_key,
+                        :retention_class, CAST(:payload AS jsonb), :occurred_at
+                    FROM idem
+                    RETURNING id, seq, txid, created_at
+                )
+                SELECT id, seq, txid, created_at, pg_notify(:channel, :notify_payload)
+                FROM inserted
+                """
+            ),
+            {
+                "workspace_key": workspace_key,
+                "idempotency_key": idempotency_key,
+                "event_id": event_id,
+                "retention_class": definition.retention_class,
+                "occurred_at": occurred,
+                "type": event_type,
+                "schema_version": definition.schema_version,
+                "workspace_id": workspace_id,
+                "project_id": resolved_project,
+                "task_id": resolved_task,
+                "actor_type": resolved_actor.type,
+                "actor_id": resolved_actor.id,
+                "correlation_id": resolved_correlation_id,
+                "payload": payload_json,
+                "channel": EVENT_NOTIFY_CHANNEL,
+                "notify_payload": notify_payload,
+            },
         )
-        .on_conflict_do_nothing(
-            index_elements=[EventIdempotency.workspace_key, EventIdempotency.idempotency_key]
-        )
-        .returning(EventIdempotency.event_id)
-    )
-    inserted_id = (await session.execute(idem_stmt)).scalar_one_or_none()
-    if inserted_id is None:
+    ).first()
+
+    if row is None:
         existing = await _load_existing_event(
             session, workspace_key=workspace_key, idempotency_key=idempotency_key
         )
@@ -229,16 +276,10 @@ async def publish(
         )
         return PublishResult(event=existing, duplicate=True, payload_mismatch=mismatch)
 
-    resolved_project, resolved_task = await _resolve_scope_columns(
-        session,
-        payload=safe_payload,
-        project_id=project_id,
-        task_id=task_id,
-    )
-
     event = Event(
-        id=event_id,
-        seq=event_seq,
+        id=row[0],
+        seq=int(row[1]),
+        txid=int(row[2]),
         type=event_type,
         schema_version=definition.schema_version,
         workspace_id=workspace_id,
@@ -251,15 +292,7 @@ async def publish(
         retention_class=definition.retention_class,
         payload=safe_payload,
         occurred_at=occurred,
-    )
-    session.add(event)
-    await session.flush()
-
-    # Компактный сигнал для EventFanout (только workspace_id или 'global', < 64 байт).
-    notify_payload = str(workspace_id) if workspace_id is not None else "global"
-    await session.execute(
-        text("SELECT pg_notify(:channel, :payload)"),
-        {"channel": EVENT_NOTIFY_CHANNEL, "payload": notify_payload},
+        created_at=row[3],
     )
 
     log.info(

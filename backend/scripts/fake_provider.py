@@ -203,9 +203,12 @@ COO_MODEL_SCENARIO = "fake-office-coo-imp"
 
 # Контекст хода COO: агрегаты метрик окна, сводки находок и положение проекции.
 _COO_HEADER = "Анализ COO по проекту"
+_COO_HEADERS = (_COO_HEADER, "Анализ Engineering Ops (COO) по проекту")
 _COO_AGGREGATES_HEADER = "Агрегаты метрик окна"
 _COO_FINDINGS_HEADER = "Находки ("
-_COO_PROJECT = re.compile(r"Анализ COO по проекту (?P<project_id>[^\s.]+)")
+_COO_PROJECT = re.compile(
+    r"Анализ (?:Engineering Ops \(COO\)|COO) по проекту (?P<project_id>[^\s.]+)"
+)
 _COO_PROJECTION = re.compile(
     r"consistency=(?P<consistency>[a-z_]+),\s*base_seq=(?P<base_seq>-?\d+),\s*"
     r"lag_events=(?P<lag_events>\d+)"
@@ -534,6 +537,15 @@ OFFICE_SCENARIOS: dict[str, tuple[ToolSpec, ...]] = {
             },
         ),
     ),
+    "handoff_success": (
+        ToolSpec(
+            name="handoff",
+            arguments={
+                "outcome": "success",
+                "summary": "Работа узла выполнена успешно.",
+            },
+        ),
+    ),
     # Handoff в прогоне: у пары «отправитель → получатель» свой исход работы.
     **_handoff_scenarios(),
 }
@@ -554,6 +566,10 @@ MODEL_OFFICE_SCENARIOS: dict[str, tuple[str, ...]] = {
     "fake-office-analyst-developer": ("handoff_analyst_developer",),
     # Работа разработчика: запись файла, коммит, pull request и передача тестировщику.
     "fake-office-developer-pr": ("developer_work", "handoff_developer_tester"),
+    # Граф-осознанные сценарии v2 (DAG-плейбуки без жёсткой привязки к to_role).
+    "fake-office-handoff-success": ("handoff_success",),
+    "fake-office-developer-pr-success": ("developer_work", "handoff_success"),
+    "fake-office-ask-then-handoff-success": ("ask_human", "handoff_success"),
     # Ход COO: контекст анализа собирает офис, меток в нём нет.
     COO_MODEL_SCENARIO: (COO_SCENARIO,),
     # Сценарии прогона: план роли team_lead и handoff с исходом.
@@ -752,7 +768,7 @@ def parse_coo_context(text: str) -> CooContext | None:
     None — текст не контекст COO: тогда сценарий провайдера остаётся прежним.
     """
 
-    if _COO_HEADER not in text:
+    if not any(header in text for header in _COO_HEADERS):
         return None
     aggregates: list[CooAggregate] = []
     findings: list[CooFinding] = []
