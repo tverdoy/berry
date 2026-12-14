@@ -23,6 +23,6 @@
 ## Чего категорически не делать
 
 - Не менять поведенческие требования продукта в обход OpenSpec change (`openspec/changes/`).
-- Не пушить напрямую в `trunk` и не мерджить PR в `trunk` без явного подтверждения человека (блокируется `PreToolUse`-гардом).
+- Не пушить напрямую в `trunk` (блокируется `PreToolUse`-гардом) и не мерджить PR в `trunk` в обход проверок (`make check-ai`, `make lint`, тесты) и ревью `office-reviewer`.
 - Не читать и не коммитить `.env` и секреты (для справки по переменным есть `deploy/.env.example` и `backend/app/core/config.py`).
 - Не превращать `activeContext.md` в дневник выполненных задач: история фаз принадлежит `docs/history/`, решения — `docs/adr/`, грабли — `memory-bank/lessons.md`, прогресс ветки — `memory-bank/streams/<slug>.md`.
