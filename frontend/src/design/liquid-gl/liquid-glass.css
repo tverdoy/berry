@@ -1,0 +1,55 @@
+/*
+ * Неразрушающий слой оптического преломления `liquidGL` (design.md, D2).
+ *
+ * Хост сохраняет базовый CSS-класс `.bd-glass*` до активации шейдера и в качестве
+ * мгновенного фолбэка при деградации. Сама линза привязана к неинтерактивному
+ * `.bd-liquid-lens` (`content: false`, `pointer-events: none`), а весь контент React
+ * остаётся сверху (`z-index: 3`) без потери кликов, выделения текста и фокуса.
+ *
+ * Использование `:where(.bd-liquid-host)` с нулевой специфичностью позволяет
+ * сохранить `position: absolute | fixed | sticky` и явный `z-index` у существующих
+ * оверлеев и кнопок.
+ */
+
+:where(.bd-liquid-host) {
+  position: relative;
+  z-index: 3;
+}
+
+.bd-liquid-lens {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.bd-liquid-host > :not(.bd-liquid-lens):not([data-liquid-ignore]) {
+  position: relative;
+  z-index: 3;
+}
+
+/*
+ * После активации WebGPU/WebGL-линзы снимаем собственное CSS-размытие, чтобы избежать
+ * двойного blur, и оставляем лёгкую токенизированную вуаль `--liquid-veil` + блик
+ * `--glass-sheen`: оптическое преломление и фаска просвечивают сквозь вуаль, а текст
+ * поверх плотного дизера в светлой и тёмной темах гарантированно держит контраст AA.
+ * Специфичность (0,4,0) перекрывает `.bd-glass.bd-glass` (0,2,0).
+ */
+.bd-liquid-host[data-liquid-state='active'].bd-liquid-host[data-liquid-state='active'] {
+  background-color: var(--liquid-veil);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.bd-liquid-host[data-liquid-preset='accent'][data-liquid-state='active'].bd-liquid-host[data-liquid-preset='accent'][data-liquid-state='active'] {
+  background-color: var(--liquid-veil-accent);
+  background-image: var(--glass-sheen-accent);
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-reduced-motion: reduce) {
+  .bd-liquid-lens {
+    display: none;
+  }
+}

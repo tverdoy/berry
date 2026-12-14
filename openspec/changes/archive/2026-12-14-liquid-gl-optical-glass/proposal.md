@@ -1,0 +1,45 @@
+# Proposal
+
+## Why
+
+Текущий дизайн-язык `berry` («Liquid Glass + Dither DNA») имитирует «Жидкое стекло» исключительно плоским CSS `backdrop-filter: blur() saturate()` и статичной рамкой, из-за чего парящие оверлеи, публичные hero-экраны и плавающие контролы выглядят как стандартный полупрозрачный frosted-glass без реального преломления света, объёмной фаски (bevel), бликов и тактильной глубины. Внедрение MIT-библиотеки [`naughtyduk/liquidGL`](https://github.com/naughtyduk/liquidGL) (`liquid-gl` v3.0.0 на WebGPU/WebGL2/WebGL1) в уместные точки интерфейса позволит получить настоящее оптическое преломление «жидкого стекла» в стиле Apple, не ломая читаемость плотных рабочих зон, доступность WCAG AA, бюджет начального бандла (`<= 150` КБ gzip) и плавность 60 fps при прокрутке и стриминге агентов.
+
+## What Changes
+
+- **Оптический слой «Жидкое стекло» (`liquid-gl` v3) поверх существующей CSS-системы (`design-language`).**
+  - Подключается npm-пакет `liquid-gl` (`^3.0.0`, MIT, без runtime-зависимостей) строго через ленивый динамический `import('liquid-gl')` в отдельный чанк, чтобы начальный JS-бандл оставался в пределах `<= 150` КБ gzip и первый рендер мгновенно показывал CSS-стекло `.bd-glass*` без FOUC.
+  - В `frontend/src/design/` вводится единый React-примитив `<LiquidGlass>` и провайдер `<LiquidGlassProvider>`: линза рендерится в выделенном неинтерактивном фоновом слое (`content: false`, `pointer-events: none`), а интерактивный контент React остаётся поверх на собственном слое с сохранённым focus-trap, клавиатурой, выделением текста и `data-testid`.
+  - Вводится автоматическая цепочка деградации `WebGPU → WebGL2 → WebGL1 → CSS backdrop-filter → непрозрачный мат` и строгие защитные условия: WebGPU/WebGL-линзы автоматически не активируются при `prefers-reduced-transparency: reduce`, `prefers-reduced-motion: reduce`, при отсутствии WebGPU/WebGL или при выборе пользователем режима «Упрощённое стекло (CSS)».
+  - Калибруются токенизированные оптические пресеты для светлой и тёмной тем (`hero`, `overlay`, `popover`, `pill`, `dock`) с привязкой `tint` к токенам `tokens.css` и гарантированным контрастом текста `>= 4.5:1`.
+  - Автоматический гейт `design-system-check.mjs` и браузерные проверки `design-system.spec.ts` расширяются контролем чистоты токенов, ленивого чанка и корректной деградации `liquidGL`.
+- **Точечное внедрение в каркас приложения, оверлеи и публичные экраны (`app-shell`).**
+  - **Публичные hero-экраны:** парящая плашка `.auth-art__caption` поверх живого Bayer 8×8 `DitherArt` на экранах входа, первичной установки и приглашения (`AuthShell` → `LoginPage`, `BootstrapForm`, `InvitePage`) с мягким преломлением, лёгкой дисперсией по фаске и вязкой реакцией на курсор (`interaction: 'fluid'` на fine pointer); консольная карточка `.nf-panel` поверх дизер-холста на странице `NotFoundPage` (404).
+  - **Парящие оверлеи в порталах и поверх контента:** `CommandPalette` (`⌘K`), все модальные диалоги `Dialog` / `ConfirmDialog` / `ShortcutsDialog` (создание задачи, отмена задачи, удаление проекта, отзыв сессии, справка `?`), панель уведомлений `NotificationsMenu`, поповеры `Popover` (включая `ThemeSwitcher`) и парящие тосты `Toast` (общий WebGL-канвас на один `zIndex`).
+  - **Компактные плавающие контролы оболочки:** кнопка разворачивания свёрнутого ассистента `.office-layout__expand` (`OfficeLayout`).
+  - **Переключатель оптики:** в меню темы боковой панели (`ThemeSwitcher`) и в палитре команд `⌘K` добавляется несекретная UI-настройка режима стекла («Оптическое стекло: Авто / CSS», ключ `berry:ui:liquid-glass`).
+  - **Осознанное исключение:** полновысотная боковая панель `.sidebar` (`100dvh`) остаётся на композиторном CSS `.bd-glass-subtle` (соблюдение ограничения Safari `< 50%` высоты вьюпорта для стабильности `liquidGL` и отсутствие пересекаемого контента за сеткой грида).
+- **Трёхуровневая матрица материалов по всем поверхностям и компонентам (`surface-presentation`).**
+  - **Уровень 1 — Оптическое `liquidGL` (WebGPU/WebGL):** все модальные диалоги и тосты поверхностей (автоматически через примитивы), плавающая панель управления масштабом графа воркфлоу `.react-flow__controls` (`WorkflowGraphSurface`, локальный `snapshot` на `.wf-graph__flow-stage` с переснимком по завершении pan/zoom `onMoveEnd`), и витрина оптических пресетов в `DesignSystemPreview`.
+  - **Уровень 2 — Композиторное CSS-стекло (`.bd-glass*`):** элементы внутри внутренних прокручиваемых и быстро обновляемых контейнеров (без WebGL-лагов снимка при скролле и стриминге LLM): шапка `.assistant-head`, баннер `.assistant-waitings`, композер `.assistant-composer` и HITL-карточки в чате (`QuestionCard`, `ApprovalCard`, `AcceptanceCard`, `PlanVersionCard`), липкий инспектор задачи `.task-inspector` и активные формы HITL в `TaskSurface`, нода `waiting_human` внутри трансформируемого `@xyflow/react`, карточки PR/ссылок в `ArtifactSurface`, тулбары и карточки очередей в `QueuesSurface`, тулбар окна в `CooSurface`, тулбар в `ImprovementsSurface`, липкая панель триажа в `ImprovementSurface`, форма `McpServerForm` в `ProjectSettingsSurface`/`ProjectToolsPage`.
+  - **Уровень 3 — Высококонтрастный матовый слой (без стекла):** плотные рабочие зоны чтения, ввода и сканирования — доска задач (`BoardSurface`, `TaskCard`), лента шагов/плана/логов/steering в `TaskSurface`, unified diff / Markdown / код / редактор спеки в `ArtifactSurface`, KPI-блоки, дизер-бары и находки в `CooSurface`, таблицы в `ImprovementsSurface`, `MembersPage`, `InvitesPage`, `SessionsPage`, `TokensPage`, сетки карточек в `WorkspacesPage`, `ProjectsPage`, `ModelProvidersPage`, вкладки и формы секретов в `ProjectSettingsSurface` и `ProjectToolsPage`, а также формы логина и приглашения в `LoginForm`, `BootstrapForm`, `InvitePage`.
+- Backend, HTTP API, SSE-протокол, RBAC, маршруты и семантические `data-testid` не изменяются.
+
+## Capabilities
+
+### New Capabilities
+<!-- Новые capabilities не вводятся: требования развивают существующие фронтенд-спеки design-language, app-shell и surface-presentation без дублирования. -->
+
+### Modified Capabilities
+- `design-language`: добавляется оптический уровень «Жидкое стекло» на WebGPU/WebGL (`liquid-gl`) с токенизированными пресетами, ленивой загрузкой без нарушения бюджета бандла, защитой контрастности WCAG AA и полной деградацией при `prefers-reduced-motion`, `prefers-reduced-transparency` или отсутствии GPU.
+- `app-shell`: оверлеи каркаса (`CommandPalette`, `Dialog`, `ConfirmDialog`, `ShortcutsDialog`, `Popover`, `NotificationsMenu`, `Toast`), кнопка возврата свёрнутого ассистента и брендированные публичные экраны (`AuthShell`, `NotFoundPage`) получают оптическое преломление `liquidGL`, а меню оформления — переключатель режима стекла.
+- `surface-presentation`: закрепляется трёхуровневое распределение материалов по всем 10 поверхностям, ассистенту и экранам workspace (оптическое `liquidGL` для плавающих контролов графа воркфлоу, оверлеев и витрины; композиторное CSS-стекло для прокручиваемых HITL-карточек, липких панелей и тулбаров; высококонтрастный мат для плотного чтения и форм).
+
+## Impact
+
+- **Зависимости:** добавляется `liquid-gl` (`^3.0.0`, MIT, 0 транзитивных зависимостей) в `frontend/package.json` и локальная декларация типов `frontend/src/design/liquid-gl/liquid-gl.d.ts` (пакет не поставляет `.d.ts`).
+- **Дизайн-система:** `frontend/src/design/tokens.css`, `frontend/src/design/glass.css`, новый модуль `frontend/src/design/liquid-gl/` (`LiquidGlassProvider.tsx`, `LiquidGlass.tsx`, `presets.ts`, `loader.ts`, `liquid-gl.d.ts`, `liquid-glass.css`), обновления в `frontend/src/design/components/{Dialog,Popover,Toast,index}.tsx`, `frontend/src/design/overlays.css`, витрина `frontend/src/design/preview/{DesignSystemPreview.tsx,preview.css}`.
+- **Каркас и публичные экраны:** `frontend/src/app/App.tsx`, `frontend/src/app/commands/CommandPalette.tsx`, `frontend/src/app/layout/{AppLayout,OfficeLayout,NotificationsMenu}.tsx`, `frontend/src/app/NotFoundPage.tsx`, `frontend/src/features/auth/{AuthShell.tsx,auth.css}`.
+- **Поверхности и ассистент:** `frontend/src/surfaces/workflow-graph/{WorkflowGraphSurface.tsx,workflow-graph.css}`, `frontend/src/surfaces/task/{TaskSurface.tsx,task.css}` (актуализация липкого инспектора), документация матрицы покрытия по всем поверхностям и экранам workspace.
+- **Сборка, линтеры и тесты:** `frontend/vite.config.ts` (выделение чанка `liquid-gl` и проверка бюджета начального бандла), `scripts/ai/check_arch.py` (разрешение UI-ключа `berry:ui:liquid-glass` для `LiquidGlassProvider` по `ARCH-FE-002` — уже покрыто префиксом `berry:ui:`), `frontend/e2e/design-system-check.mjs`, `frontend/e2e/design-system.spec.ts`, Vitest-тесты `frontend/src/design/liquid-gl/LiquidGlass.test.tsx`.
+- **Документация и ADR:** при реализации потребуется синхронизировать `frontend/AGENTS.md` и выпустить/обновить ADR по клиентскому рендерингу оптического стекла (опционально в рамках `docs/adr/`).
+- **Вне скоупа:** изменения backend, API, БД, RBAC, SSE, мобильных приложений и отказ от Dither/Bitmap ДНК.

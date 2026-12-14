@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 
 import { AssistantPage } from '../../assistant/AssistantPage';
-import { Glyph, PanelErrorBoundary, SplitPane } from '../../design/components';
+import { Glyph, LiquidGlass, PanelErrorBoundary, SplitPane } from '../../design/components';
 import { SurfaceRouter } from '../../surfaces/router';
 import { MOD_LABEL, useRegisterCommands } from '../commands/commands-context';
 import type { Command } from '../commands/commands-context';
@@ -77,16 +77,20 @@ export function OfficeLayout() {
         end={
           <>
             {collapsed ? (
-              <button
+              <LiquidGlass
+                as="button"
                 type="button"
-                className="office-layout__expand bd-glass"
+                preset="pill"
+                zIndex={10}
+                fluid
+                className="office-layout__expand"
                 onClick={toggle}
                 aria-label="Показать ассистента"
                 data-testid="assistant-expand"
                 data-tooltip={`Ассистент · ${MOD_LABEL}\\`}
               >
                 <Glyph name="agent" size="sm" />
-              </button>
+              </LiquidGlass>
             ) : null}
             <PanelErrorBoundary label="Поверхность" resetKey={location.pathname}>
               <SurfaceRouter />

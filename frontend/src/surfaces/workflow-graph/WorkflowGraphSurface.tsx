@@ -7,8 +7,16 @@
  */
 
 import '@xyflow/react/dist/style.css';
-import { Background, Controls, Handle, Position, ReactFlow, type NodeProps } from '@xyflow/react';
-import { useMemo, useState } from 'react';
+import {
+  Background,
+  Handle,
+  Position,
+  ReactFlow,
+  ReactFlowProvider,
+  useReactFlow,
+  type NodeProps,
+} from '@xyflow/react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 
 import type { WorkflowRunStatus } from '../../api/types';
@@ -16,7 +24,15 @@ import { WORKFLOW_RUN_STATUS_LABELS } from '../../api/types';
 import { formatCost, formatTokens } from '../../app/format';
 import { canReadArtifacts, canReadWorkflow } from '../../app/permissions';
 import { useWorkspaceRole } from '../../app/use-workspace-role';
-import { Badge, Card, Glyph, StatusGlyph, SurfaceHeader } from '../../design/components';
+import {
+  Badge,
+  Card,
+  Glyph,
+  LiquidGlass,
+  StatusGlyph,
+  SurfaceHeader,
+  useLiquidGlass,
+} from '../../design/components';
 import type { BadgeVariant } from '../../design/components';
 import { statusGlyph } from '../../design/status';
 import type { SurfaceComponentProps } from '../registry';
@@ -88,6 +104,60 @@ function BerryFlowNode({ data }: NodeProps) {
 
 const NODE_TYPES = { berryNode: BerryFlowNode };
 
+/**
+ * Плавающая оптическая панель управления масштабом графа поверх холста `@xyflow/react`.
+ *
+ * Рендерится соседом `<ReactFlow>` под общим `<ReactFlowProvider>`, чтобы inline
+ * `z-index: 0` контейнера `.react-flow` изолировал внутренние ноды (`z-index: 1000`),
+ * но не зажимал панель управления ниже `<canvas>` оптической линзы (`z-index: 9 < 10`).
+ */
+function WorkflowControlsDock() {
+  const { zoomIn, zoomOut, fitView } = useReactFlow();
+  const { requestRecapture } = useLiquidGlass();
+
+  const recapture = () => requestRecapture('.wf-graph__flow-stage');
+
+  return (
+    <LiquidGlass
+      preset="dock"
+      snapshot=".wf-graph__flow-stage"
+      zIndex={10}
+      className="wf-graph__controls"
+      role="group"
+      aria-label="Управление масштабом графа"
+      data-testid="workflow-graph-controls"
+    >
+      <button
+        type="button"
+        className="wf-graph__controls-btn"
+        aria-label="Увеличить масштаб"
+        title="Увеличить"
+        onClick={() => void zoomIn().then(recapture)}
+      >
+        +
+      </button>
+      <button
+        type="button"
+        className="wf-graph__controls-btn"
+        aria-label="Уменьшить масштаб"
+        title="Уменьшить"
+        onClick={() => void zoomOut().then(recapture)}
+      >
+        −
+      </button>
+      <button
+        type="button"
+        className="wf-graph__controls-btn"
+        aria-label="По размеру холста"
+        title="По размеру холста"
+        onClick={() => void fitView().then(recapture)}
+      >
+        ⊡
+      </button>
+    </LiquidGlass>
+  );
+}
+
 export function WorkflowGraphSurface({ params: routeParams }: SurfaceComponentProps) {
   const params = useParams<{ workspaceId: string; projectId: string }>();
   const workspaceId = params.workspaceId ?? '';
@@ -100,6 +170,7 @@ export function WorkflowGraphSurface({ params: routeParams }: SurfaceComponentPr
 
   const graph = useWorkflowGraph({ taskId, workspaceId, projectId });
   const artifacts = useTaskArtifacts(taskId, []);
+  const { requestRecapture } = useLiquidGlass();
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
 
   const definition = graph.plan?.active_version?.definition ?? null;
@@ -125,6 +196,13 @@ export function WorkflowGraphSurface({ params: routeParams }: SurfaceComponentPr
     () => buildDagreFlowGraph(definition, nodeStates, edgeStates, currentNodeKey, selectedKey),
     [definition, nodeStates, edgeStates, currentNodeKey, selectedKey],
   );
+
+  // Синхронизируем оптический снимок контролов графа после обновления нод и статусов.
+  useEffect(() => {
+    if (definition) {
+      requestRecapture('.wf-graph__flow-stage');
+    }
+  }, [definition, flowGraph, requestRecapture]);
 
   const taskPath = `/workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}`;
 
@@ -322,27 +400,30 @@ export function WorkflowGraphSurface({ params: routeParams }: SurfaceComponentPr
           description="Клик по ноде открывает инспектор её попыток."
           className="wf-graph__board-card"
         >
-          <div
-            className="wf-graph__flow-stage"
-            role="group"
-            aria-label="Граф воркфлоу"
-            data-testid="workflow-graph-canvas"
-          >
-            <ReactFlow
-              nodes={flowGraph.nodes}
-              edges={flowGraph.edges}
-              nodeTypes={NODE_TYPES}
-              onNodeClick={(_event, node) => setSelectedKey(node.id)}
-              fitView
-              nodesDraggable={false}
-              nodesConnectable={false}
-              elementsSelectable={true}
-              proOptions={{ hideAttribution: true }}
+          <ReactFlowProvider>
+            <div
+              className="wf-graph__flow-stage"
+              role="group"
+              aria-label="Граф воркфлоу"
+              data-testid="workflow-graph-canvas"
             >
-              <Background />
-              <Controls showInteractive={false} />
-            </ReactFlow>
-          </div>
+              <ReactFlow
+                nodes={flowGraph.nodes}
+                edges={flowGraph.edges}
+                nodeTypes={NODE_TYPES}
+                onNodeClick={(_event, node) => setSelectedKey(node.id)}
+                onMoveEnd={() => requestRecapture('.wf-graph__flow-stage')}
+                fitView
+                nodesDraggable={false}
+                nodesConnectable={false}
+                elementsSelectable={true}
+                proOptions={{ hideAttribution: true }}
+              >
+                <Background />
+              </ReactFlow>
+              <WorkflowControlsDock />
+            </div>
+          </ReactFlowProvider>
         </Card>
 
         {selected ? (

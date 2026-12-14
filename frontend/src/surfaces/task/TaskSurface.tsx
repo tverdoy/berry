@@ -526,7 +526,7 @@ export function TaskSurface({ params: routeParams }: SurfaceComponentProps) {
           ) : null}
         </div>
 
-        <aside className="task-inspector" aria-label="Сводка задачи">
+        <aside className="task-inspector bd-glass-subtle" aria-label="Сводка задачи">
           <section className="task-inspector__block">
             <h2 className="task-inspector__label">Статус</h2>
             <StatusGlyph status={task.status} label={TASK_STATUS_LABELS[task.status]} size="md" />

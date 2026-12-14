@@ -13,7 +13,7 @@ import {
 } from '../../api/office';
 import { NOTIFICATION_KIND_LABELS } from '../../api/types';
 import type { Notification, NotificationList, Role, UnreadCount } from '../../api/types';
-import { Badge, Button, Glyph } from '../../design/components';
+import { Badge, Button, Glyph, LiquidGlass } from '../../design/components';
 import { notificationPath } from '../../domain/navigation';
 import { formatDateTime, formatRelative } from '../format';
 import { canReadNotifications, canWriteNotifications } from '../permissions';
@@ -225,8 +225,10 @@ export function NotificationsMenu({ role }: NotificationsMenuProps) {
       </Button>
 
       {open ? (
-        <div
-          className="notifications__panel bd-glass"
+        <LiquidGlass
+          preset="popover"
+          zIndex={40}
+          className="notifications__panel"
           data-testid="notifications-panel"
           role="dialog"
           aria-label="Уведомления"
@@ -289,7 +291,7 @@ export function NotificationsMenu({ role }: NotificationsMenuProps) {
               </li>
             ))}
           </ul>
-        </div>
+        </LiquidGlass>
       ) : null}
     </div>
   );

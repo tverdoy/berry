@@ -118,10 +118,8 @@
   gap: var(--space-3);
   min-width: 0;
   padding: var(--space-4);
-  border: var(--border-width) solid var(--color-border);
+  border: var(--border-width) solid var(--glass-border);
   border-radius: var(--radius-lg);
-  background: var(--color-surface-raised);
-  box-shadow: var(--shadow-xs);
 }
 
 .task-inspector__block {

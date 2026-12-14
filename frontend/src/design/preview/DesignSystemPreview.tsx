@@ -13,6 +13,8 @@ import {
   ErrorState,
   Glyph,
   Kbd,
+  LIQUID_GLASS_LABELS,
+  LiquidGlass,
   List,
   PanelErrorBoundary,
   PixelProgress,
@@ -26,8 +28,10 @@ import {
   Table,
   Tabs,
   TextField,
+  useLiquidGlass,
   useToast,
 } from '../components';
+import type { LiquidGlassPreference } from '../components';
 import { GLYPHS } from '../glyphs';
 import type { GlyphName } from '../glyphs';
 
@@ -53,6 +57,7 @@ export function DesignSystemPreview() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [broken, setBroken] = useState(false);
   const { mode, setMode } = useTheme();
+  const { preference, effectiveMode, backend, setPreference } = useLiquidGlass();
   const toast = useToast();
 
   return (
@@ -152,6 +157,91 @@ export function DesignSystemPreview() {
           <span className="bd-preview__glass-title">Уровень 3 · Emerald HITL</span>
           <span className="bd-preview__glass-meta">Вопросы, подтверждения, триаж и PR</span>
         </div>
+      </div>
+
+      <SectionHeading title="Оптическое стекло (liquidGL)" />
+      <div className="bd-preview__liquid-controls">
+        <div className="bd-row bd-row--tight">
+          <span data-testid="liquid-backend">
+            <Badge variant="accent">бэкенд: {backend}</Badge>
+          </span>
+          <span data-testid="liquid-effective-mode">
+            <Badge variant="neutral">режим: {effectiveMode}</Badge>
+          </span>
+        </div>
+        <div className="bd-row bd-row--tight" role="group" aria-label="Режим оптического стекла">
+          {(['auto', 'css'] as LiquidGlassPreference[]).map((item) => (
+            <Button
+              key={item}
+              variant={preference === item ? 'primary' : 'secondary'}
+              size="sm"
+              data-testid={`preview-liquid-${item}`}
+              onClick={() => setPreference(item)}
+            >
+              {LIQUID_GLASS_LABELS[item]}
+            </Button>
+          ))}
+        </div>
+      </div>
+      <div className="bd-preview__liquid-stage" data-testid="liquid-gl-stage">
+        <div className="bd-preview__liquid-bg bd-dither bd-dither--12" aria-hidden="true" />
+        <LiquidGlass
+          preset="hero"
+          snapshot=".bd-preview__liquid-stage"
+          fluid
+          className="bd-preview__glass-card"
+          data-testid="liquid-preset-hero"
+        >
+          <span className="bd-preview__glass-title">Пресет · Hero</span>
+          <span className="bd-preview__glass-meta">AuthShell и 404 поверх дизера (fluid)</span>
+        </LiquidGlass>
+        <LiquidGlass
+          preset="overlay"
+          snapshot=".bd-preview__liquid-stage"
+          className="bd-preview__glass-card"
+          data-testid="liquid-preset-overlay"
+        >
+          <span className="bd-preview__glass-title">Пресет · Overlay</span>
+          <span className="bd-preview__glass-meta">Диалоги, ConfirmDialog и палитра ⌘K</span>
+        </LiquidGlass>
+        <LiquidGlass
+          preset="popover"
+          snapshot=".bd-preview__liquid-stage"
+          className="bd-preview__glass-card"
+          data-testid="liquid-preset-popover"
+        >
+          <span className="bd-preview__glass-title">Пресет · Popover</span>
+          <span className="bd-preview__glass-meta">Меню темы и панель уведомлений</span>
+        </LiquidGlass>
+        <LiquidGlass
+          preset="pill"
+          snapshot=".bd-preview__liquid-stage"
+          fluid
+          className="bd-preview__glass-card"
+          data-testid="liquid-preset-pill"
+        >
+          <span className="bd-preview__glass-title">Пресет · Pill</span>
+          <span className="bd-preview__glass-meta">Тосты и кнопка возврата ассистента</span>
+        </LiquidGlass>
+        <LiquidGlass
+          preset="dock"
+          snapshot=".bd-preview__liquid-stage"
+          className="bd-preview__glass-card"
+          data-testid="liquid-preset-dock"
+        >
+          <span className="bd-preview__glass-title">Пресет · Dock</span>
+          <span className="bd-preview__glass-meta">Плавающие контролы графа воркфлоу</span>
+        </LiquidGlass>
+        <LiquidGlass
+          preset="accent"
+          snapshot=".bd-preview__liquid-stage"
+          fluid
+          className="bd-preview__glass-card"
+          data-testid="liquid-preset-accent"
+        >
+          <span className="bd-preview__glass-title">Пресет · Emerald Accent</span>
+          <span className="bd-preview__glass-meta">Изумрудное оптическое стекло</span>
+        </LiquidGlass>
       </div>
 
       <SectionHeading title="Дизер-примитивы" />
