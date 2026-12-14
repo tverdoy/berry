@@ -35,7 +35,7 @@ from app.agent.adapters import (
 from app.agent.assignments import ResolvedModel
 from app.agent.errors import ModelNotConfiguredError, ProviderError, ProviderErrorCode
 from app.agent.models import ProviderModel
-from app.agent.providers import provider_api_key
+from app.agent.providers import provider_api_key, provider_proxy_url
 from app.agent.tools import EMPTY_TOOL_REGISTRY, ToolRegistry
 from app.agent.usage import calculate_cost
 from app.core.config import get_settings
@@ -109,6 +109,7 @@ def build_adapter(
         base_url=resolved.provider.base_url,
         api_key=provider_api_key(resolved.provider),
         timeout_seconds=timeout,
+        proxy_url=provider_proxy_url(resolved.provider),
         connect_timeout_seconds=settings.agent_provider_connect_timeout_seconds,
         write_timeout_seconds=settings.agent_provider_write_timeout_seconds,
         max_retries=settings.agent_provider_max_retries,

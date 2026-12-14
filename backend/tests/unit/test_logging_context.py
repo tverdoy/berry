@@ -104,3 +104,24 @@ def test_value_that_looks_like_a_secret_is_masked() -> None:
     (record,) = log_records("corr-value")
     assert record["note"] == MASK
     assert record["other"] == "обычный текст"
+
+
+@pytest.mark.parametrize(
+    "proxy_url",
+    [
+        "http://proxy-user:proxy-secret-pass@proxy.example.com:8080",
+        "https://proxy-user:proxy-secret-pass@proxy.example.com:8443",
+        "socks5://proxy-user:proxy-secret-pass@127.0.0.1:1080",
+        "socks5h://proxy-user:proxy-secret-pass@10.0.0.2:1080",
+    ],
+)
+def test_proxy_url_credentials_are_masked_in_logs(proxy_url: str) -> None:
+    log = get_logger("test.redaction")
+
+    with context_scope(correlation_id="corr-proxy"):
+        log.warning("proxy_failed", detail=f"cannot connect via {proxy_url}")
+
+    (record,) = log_records("corr-proxy")
+    assert "proxy-secret-pass" not in str(record)
+    assert "proxy-user" not in str(record)
+    assert MASK in str(record["detail"])

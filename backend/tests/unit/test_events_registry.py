@@ -140,6 +140,44 @@ def test_provider_event_drops_the_key_from_payload() -> None:
     assert "sk-live-secret-value" not in str(payload)
 
 
+def test_provider_event_carries_has_proxy_and_drops_proxy_url() -> None:
+    _, created_payload = validate_event(
+        event_type="provider.created",
+        payload={
+            "entity_id": str(uuid.uuid4()),
+            "name": "OpenAI",
+            "type": "openai_compatible",
+            "base_url": "https://api.openai.com/v1",
+            "enabled": True,
+            "has_proxy": True,
+            "proxy_url": "socks5://alice:top-secret-pass@127.0.0.1:1080",
+        },
+        workspace_id=uuid.uuid4(),
+    )
+    _, updated_payload = validate_event(
+        event_type="provider.updated",
+        payload={
+            "entity_id": str(uuid.uuid4()),
+            "name": "OpenAI",
+            "type": "openai_compatible",
+            "base_url": "https://api.openai.com/v1",
+            "enabled": True,
+            "has_proxy": False,
+            "changed_fields": ["proxy_url"],
+            "proxy_url": "http://bob:another-secret@127.0.0.1:8080",
+        },
+        workspace_id=uuid.uuid4(),
+    )
+
+    assert created_payload["has_proxy"] is True
+    assert "proxy_url" not in created_payload
+    assert "top-secret-pass" not in str(created_payload)
+    assert updated_payload["has_proxy"] is False
+    assert updated_payload["changed_fields"] == ["proxy_url"]
+    assert "proxy_url" not in updated_payload
+    assert "another-secret" not in str(updated_payload)
+
+
 def test_assignment_event_keeps_previous_and_new_chain() -> None:
     _, payload = validate_event(
         event_type="model.assignment_updated",

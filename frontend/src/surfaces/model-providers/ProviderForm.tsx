@@ -27,17 +27,20 @@ export interface ProviderFormProps {
 }
 
 /**
- * Форма провайдера: название, тип, адрес и ключ.
+ * Форма провайдера: название, тип, адрес, ключ и опциональный Proxy URL.
  *
- * Ключ вводится один раз: сервер возвращает только маску, а пустое поле при изменении
- * означает «не менять» — в запрос ключ не попадает.
+ * Ключ и пароль прокси вводятся однократно (write-only): сервер возвращает только маски,
+ * а пустое поле при изменении означает «не менять» — в PATCH-запрос поле не попадает.
  */
 export function ProviderForm({ workspaceId, provider, onSaved, onCancel }: ProviderFormProps) {
   const isEdit = provider !== null;
+  const currentProxyMask = provider?.proxy_url_mask ?? null;
   const [name, setName] = useState(provider?.name ?? '');
   const [type, setType] = useState<ProviderType>(provider?.type ?? 'openai_compatible');
   const [baseUrl, setBaseUrl] = useState(provider?.base_url ?? '');
   const [apiKey, setApiKey] = useState('');
+  const [proxyUrl, setProxyUrl] = useState('');
+  const [clearProxy, setClearProxy] = useState(false);
   const [enabled, setEnabled] = useState(provider?.enabled ?? true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -49,13 +52,26 @@ export function ProviderForm({ workspaceId, provider, onSaved, onCancel }: Provi
     formRef.current?.focus();
   }, [provider?.id]);
 
+  const handleProxyChange = (value: string) => {
+    setProxyUrl(value);
+    if (value.trim()) {
+      setClearProxy(false);
+    }
+  };
+
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setSubmitting(true);
     setError(null);
     setFieldErrors({});
     try {
+      const trimmedProxy = proxyUrl.trim();
       if (provider) {
+        const proxyPatch = trimmedProxy
+          ? { proxy_url: trimmedProxy }
+          : clearProxy
+            ? { proxy_url: null }
+            : {};
         await updateProvider(workspaceId, provider.id, {
           name,
           type,
@@ -63,6 +79,7 @@ export function ProviderForm({ workspaceId, provider, onSaved, onCancel }: Provi
           enabled,
           // Пустое поле ключа означает «не менять»: ключ не отправляется вовсе.
           ...(apiKey ? { api_key: apiKey } : {}),
+          ...proxyPatch,
         });
       } else {
         await createProvider(workspaceId, {
@@ -70,10 +87,13 @@ export function ProviderForm({ workspaceId, provider, onSaved, onCancel }: Provi
           type,
           base_url: baseUrl,
           api_key: apiKey,
+          ...(trimmedProxy ? { proxy_url: trimmedProxy } : {}),
           enabled,
         });
       }
       setApiKey('');
+      setProxyUrl('');
+      setClearProxy(false);
       await onSaved();
     } catch (cause) {
       setError(errorMessage(cause));
@@ -82,6 +102,7 @@ export function ProviderForm({ workspaceId, provider, onSaved, onCancel }: Provi
         type: apiFieldError(cause, 'type'),
         base_url: apiFieldError(cause, 'base_url'),
         api_key: apiFieldError(cause, 'api_key'),
+        proxy_url: apiFieldError(cause, 'proxy_url'),
       });
     } finally {
       setSubmitting(false);
@@ -96,8 +117,8 @@ export function ProviderForm({ workspaceId, provider, onSaved, onCancel }: Provi
         </h2>
         <p className="mp-form-desc">
           {isEdit
-            ? 'Ключ показан только маской. Оставьте поле ключа пустым, чтобы не менять его.'
-            : 'Ключ сохраняется в зашифрованном виде и обратно не читается.'}
+            ? 'Ключ и прокси показаны только масками. Оставьте поля пустыми, чтобы не менять их.'
+            : 'Ключ и учётные данные прокси сохраняются в зашифрованном виде и обратно не читаются.'}
         </p>
       </div>
 
@@ -155,6 +176,61 @@ export function ProviderForm({ workspaceId, provider, onSaved, onCancel }: Provi
             autoComplete="off"
             name={isEdit ? undefined : 'provider-api-key-new'}
           />
+        </div>
+
+        <div className="mp-proxy-field">
+          <TextField
+            id="provider-proxy-url"
+            label="Proxy URL (необязательно)"
+            value={proxyUrl}
+            onChange={handleProxyChange}
+            error={fieldErrors['proxy_url'] ?? null}
+            hint={
+              isEdit && currentProxyMask
+                ? 'Оставьте пустым, чтобы сохранить текущий прокси, или введите новый (http://, https://, socks5://).'
+                : 'Поддерживаются http://, https:// и socks5://. Пароль шифруется и обратно не показывается.'
+            }
+            placeholder={
+              isEdit && currentProxyMask
+                ? 'Оставьте пустым, чтобы не менять'
+                : 'socks5://user:password@127.0.0.1:1080'
+            }
+            autoComplete="off"
+            name="provider-proxy-url"
+          />
+          {isEdit && currentProxyMask ? (
+            <div className="mp-proxy-status" data-testid="provider-proxy-current">
+              {clearProxy ? (
+                <>
+                  <span className="mp-muted">
+                    Прокси будет сброшен при сохранении (переход на прямое подключение).
+                  </span>
+                  <Button variant="ghost" size="sm" onClick={() => setClearProxy(false)}>
+                    Отменить сброс
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <span className="mp-muted">
+                    Текущий прокси:{' '}
+                    <span className="bd-mono" data-testid="provider-form-proxy-mask">
+                      {currentProxyMask}
+                    </span>
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setProxyUrl('');
+                      setClearProxy(true);
+                    }}
+                  >
+                    Сбросить прокси
+                  </Button>
+                </>
+              )}
+            </div>
+          ) : null}
         </div>
 
         <div className="mp-cap-grid">

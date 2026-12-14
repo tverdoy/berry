@@ -1,0 +1,31 @@
+# Tasks
+
+## 1. Зависимость SOCKS5, схема БД, шифрование и редакция учётных данных прокси (D1, D4)
+
+- [x] 1.1 Заменить зависимость `httpx>=0.28.0` на `httpx[socks]>=0.28.0` в `backend/pyproject.toml` и обновить `backend/uv.lock`; проверить успешный импорт транспорта SOCKS5 командой `cd backend && uv run python -c "import socksio, httpcore._async.socks_proxy"`
+- [x] 1.2 Добавить nullable-колонки `encrypted_proxy_url` (`Text`) и `proxy_url_mask` (`String(512)`) в `ModelProvider` (`backend/app/agent/models.py`) и создать обратимую expand-миграцию `backend/migrations/versions/0027_provider_proxy.py` (`down_revision = "0026_v2_engineering_ops"`); проверить единственность головы и обратимость командами `cd backend && uv run alembic heads`, `uv run alembic upgrade head`, `uv run alembic downgrade -1`, `uv run alembic upgrade head` и `uv run alembic check`
+- [x] 1.3 Расширить `_URL_CREDENTIALS_PATTERN` в `backend/app/core/redaction.py` на схемы `socks5` и `socks5h`, добавить перешифрование `ModelProvider.encrypted_proxy_url` (с отдельным AAD `entity_type="model_provider_proxy"`) в `backend/app/cli/crypto.py` (`berry crypto rewrap`) и покрыть тестами редакции, ротации ключей и отсутствия открытых кредов прокси в бэкапе (`backend/tests/unit/test_logging_context.py`, `backend/tests/unit/test_crypto.py`, `backend/tests/integration/test_backup_secrets.py`); проверить `cd backend && uv run pytest tests/unit/test_logging_context.py tests/unit/test_crypto.py`
+
+## 2. Валидация URL прокси и сетевой транспорт `PinnedSSRFTransport` для `http`, `https` и `socks5` (D2, D3)
+
+- [x] 2.1 Реализовать в `backend/app/agent/urls.py` функции `is_blocked_proxy_address`, `resolve_and_validate_proxy_host`, `validate_provider_proxy_url` и `mask_proxy_url` (белый список схем `http`/`https`/`socks5`, разрешение публичных, RFC1918, CGNAT/Tailscale и loopback-адресов, блокировка link-local, cloud metadata `169.254.0.0/16`, `fe80::/10`, `100.100.100.200`, `fd00:ec2::254`, site-local, multicast, unspecified и `240.0.0.0/4`, маскирование пароля и токена-логина) и покрыть табличными unit-тестами в `backend/tests/unit/test_provider_urls.py`; проверить `cd backend && uv run pytest tests/unit/test_provider_urls.py`
+- [x] 2.2 Расширить `PinnedSSRFTransport` в `backend/app/agent/urls.py` поддержкой `proxy_url` через `_PinnedProxyNetworkBackend` и `_PinnedTLSStream` поверх `httpcore.AsyncHTTPProxy` и `httpcore.AsyncSOCKSProxy` (локальный DNS-pinning целевого `base_url` для IPv4/IPv6, DNS-pinning и защита от DNS rebinding хоста прокси, разделение `server_hostname` между TLS-соединением к `https://`-прокси и туннельным TLS-соединением к целевому провайдеру) и покрыть unit-тестами для `http`, `https` и `socks5` прокси в `backend/tests/unit/test_provider_urls.py`; проверить `cd backend && uv run pytest tests/unit/test_provider_urls.py`
+
+## 3. Доменный сервис провайдеров, адаптеры LLM, проверка подключения и REST API (D1, D4)
+
+- [x] 3.1 Обновить `backend/app/agent/providers.py` и `backend/app/agent/events.py`: добавить `provider_proxy_v2_aad` и `provider_proxy_url`, сохранение, тройственную семантику частичного обновления (не передано — сохранить, `null`/`""` — очистить, строка — заменить) и маскирование `proxy_url` в `create_provider`/`update_provider`, а также поле `has_proxy: bool` в событиях `provider.created` и `provider.updated`; покрыть тестами в `backend/tests/unit/test_events_registry.py` и `backend/tests/integration/test_providers.py` и проверить `cd backend && uv run pytest tests/unit/test_events_registry.py tests/integration/test_providers.py`
+- [x] 3.2 Пробросить `proxy_url` в `AdapterConfig`, `create_adapter`, ограниченный LRU-пул `_SHARED_CLIENTS` с SHA-256 отпечатком прокси (`backend/app/agent/adapters/base.py`, `backend/app/agent/adapters/__init__.py`), `build_adapter` (`backend/app/agent/loop.py`) и `check_connection` (`backend/app/agent/connection.py`), обеспечив трансляцию отказов/ошибок авторизации прокси в `ProviderErrorCode.UNAVAILABLE` без утечки учётных данных и переход к следующей модели в fallback-цепочке; покрыть тестами в `backend/tests/unit/test_provider_connection.py` и `backend/tests/unit/test_adapter_errors.py`, обновить `docs/AGENT_RUNTIME.md` и `docs/SECURITY.md` и проверить `cd backend && uv run pytest tests/unit/test_provider_connection.py tests/unit/test_adapter_errors.py && uv run python scripts/check_docs.py --only security`
+- [x] 3.3 Обновить схемы и обработчики `backend/app/api/routes/providers.py` (`ProviderRequest.proxy_url`, `ProviderUpdateRequest.proxy_url` с учётом `model_fields_set`, `ProviderResponse.proxy_url_mask`, проброс `proxy_url` в `POST /{provider_id}/check`) и покрыть integration-тестами создания, маскирования, сохранения при частичном `PATCH`, очистки, отклонения link-local/metadata адресов и работы через локальный HTTP/SOCKS5 прокси в `backend/tests/integration/test_providers_api.py`; проверить `cd backend && uv run pytest tests/integration/test_providers_api.py`
+
+## 4. Управление и отображение прокси на поверхности `/providers` (D5)
+
+- [x] 4.1 Расширить типы и клиент поверхности провайдеров (`frontend/src/api/types.ts`, `frontend/src/surfaces/model-providers/api.ts`), добавить write-only поле `Proxy URL`, показ текущего `proxy_url_mask` и действие «Сбросить прокси» (`proxy_url: null`) в `frontend/src/surfaces/model-providers/ProviderForm.tsx`, а также строку `Прокси` в карточку провайдера `frontend/src/surfaces/model-providers/ModelProvidersPage.tsx`; покрыть Vitest-тестами создания с прокси, редактирования без повторного ввода пароля, сброса прокси и рендера маски в карточке и проверить `cd frontend && pnpm test -- --run && pnpm build`
+
+## 5. Сквозная верификация изменения
+
+- [x] 5.1 Выполнить сквозную проверку контура ИИ, линтеров, типизации, тестов и спецификаций: `make check-ai`, `make lint`, `make test-unit` и `openspec validate provider-proxy-support --strict`
+
+## Workflow follow-up
+
+- После реализации задач 1.1–5.1, ревью человека и слияния ветки в `trunk` удалить рабочий файл потока `memory-bank/streams/provider-proxy-support.md` и заархивировать change командой `openspec archive provider-proxy-support`.
+- Проверить сведённые главные спецификации командой `openspec validate --specs --strict`.
