@@ -102,6 +102,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
+        with:
+          version: "12.16.1"
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -114,7 +116,8 @@ jobs:
           pnpm lint
           pnpm format
           pnpm typecheck
-          pnpm test
+          pnpm test:unit
+          pnpm check
           pnpm build
 
   docker-compose-validate:

@@ -3,7 +3,7 @@
 # для локальных заглушек и 100% статический musl-бинарник `berry-sandbox-agent`.
 
 # Этап 1: сборка 100% статического musl-бинарника `berry-sandbox-agent` для любых песочниц (Alpine/Debian/distroless).
-FROM rust:1.88-alpine AS sandbox-agent-builder
+FROM rust:1-alpine AS sandbox-agent-builder
 RUN apk add --no-cache musl-dev
 WORKDIR /src
 
@@ -23,7 +23,7 @@ RUN ARCH="$(uname -m)" \
     && chmod 0555 "/out/sandbox-agent/berry-sandbox-agent-linux-${TARGET_ARCH}"
 
 # Этап 2: сборка production-бинарника `berry` БЕЗ `berry-fake-servers` (`--no-default-features`).
-FROM rust:1.88-slim-bookworm AS builder
+FROM rust:1-slim-bookworm AS builder
 RUN apt-get update \
     && apt-get install -y --no-install-recommends pkg-config libssl-dev ca-certificates \
     && rm -rf /var/lib/apt/lists/*
