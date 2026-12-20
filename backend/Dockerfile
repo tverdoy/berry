@@ -69,8 +69,9 @@ CMD ["berry", "egress-proxy"]
 # Target `worker`: воркер с tini (сбор зомби и SIGTERM), git, docker-cli и статическим musl `berry-sandbox-agent`.
 FROM runtime-base AS worker
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tini git docker-cli \
+    && apt-get install -y --no-install-recommends tini git \
     && rm -rf /var/lib/apt/lists/*
+COPY --from=docker:27-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=sandbox-agent-builder /out/sandbox-agent /opt/berry/sandbox-agent
 RUN chown -R berry:berry /app /opt/berry/sandbox-agent
 ENV BERRY_SANDBOX_AGENT_BIN_DIR=/opt/berry/sandbox-agent
