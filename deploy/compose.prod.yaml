@@ -29,6 +29,7 @@ x-prod-env: &prod-env
   BERRY_GIT_ALLOW_LOCAL_REPOS: "false"
   BERRY_SANDBOX_EGRESS_PROXY_URL: http://egress-proxy:3128
   BERRY_SANDBOX_EGRESS_NETWORK: berry-egress-net
+  BERRY_EGRESS_PROXY_POLICY_SECRET: ${BERRY_EGRESS_PROXY_POLICY_SECRET:?Укажите BERRY_EGRESS_PROXY_POLICY_SECRET}
 
 services:
   postgres:
@@ -41,6 +42,12 @@ services:
     environment:
       <<: *prod-env
       BERRY_DATABASE_URL: ${BERRY_MIGRATION_DATABASE_URL:-${BERRY_DATABASE_URL:?Укажите BERRY_DATABASE_URL}}
+
+  egress-proxy:
+    environment:
+      BERRY_ENVIRONMENT: production
+      BERRY_EGRESS_PROXY_POLICY_SECRET: ${BERRY_EGRESS_PROXY_POLICY_SECRET:?Укажите BERRY_EGRESS_PROXY_POLICY_SECRET}
+      BERRY_EGRESS_PROXY_REQUIRE_POLICY_AUTH: "true"
 
   frontend:
     build:
@@ -68,10 +75,11 @@ services:
   worker-rootless:
     profiles: ["rootless"]
     <<: *worker-build
-    command: ["python", "-m", "app.worker"]
+    command: ["berry", "worker"]
     user: "${BERRY_SANDBOX_UID:?Укажите BERRY_SANDBOX_UID}:${BERRY_SANDBOX_GID:?Укажите BERRY_SANDBOX_GID}"
     environment:
       <<: *prod-env
+      BERRY_RETENTION_DATABASE_URL: ${BERRY_RETENTION_DATABASE_URL:-}
       BERRY_OTEL_SERVICE_NAME: berry-worker
       BERRY_SANDBOX_ROOT: ${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
       BERRY_SANDBOX_IMAGE: ${BERRY_SANDBOX_IMAGE:?Укажите BERRY_SANDBOX_IMAGE}
@@ -96,9 +104,10 @@ services:
   worker-remote:
     profiles: ["remote"]
     <<: *worker-build
-    command: ["python", "-m", "app.worker"]
+    command: ["berry", "worker"]
     environment:
       <<: *prod-env
+      BERRY_RETENTION_DATABASE_URL: ${BERRY_RETENTION_DATABASE_URL:-}
       BERRY_OTEL_SERVICE_NAME: berry-worker
       BERRY_SANDBOX_ROOT: ${BERRY_SANDBOX_ROOT:-/var/lib/berry/sandbox}
       BERRY_SANDBOX_IMAGE: ${BERRY_SANDBOX_IMAGE:?Укажите BERRY_SANDBOX_IMAGE}

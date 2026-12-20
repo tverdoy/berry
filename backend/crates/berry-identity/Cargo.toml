@@ -1,0 +1,26 @@
+[package]
+name = "berry-identity"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+berry-core.workspace = true
+berry-events.workspace = true
+tokio.workspace = true
+sqlx.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+argon2.workspace = true
+sha2.workspace = true
+rand.workspace = true
+base64.workspace = true
+hex.workspace = true
+subtle.workspace = true
+regex.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

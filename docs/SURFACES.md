@@ -39,7 +39,7 @@
 ## Surface registry
 
 Реестр поверхностей — единственный список поверхностей для backend и frontend.
-Backend-реестр живёт в `backend/app/office/surfaces.py`, клиентский повторяет его
+Backend-реестр живёт в `backend/crates/berry-office/src/surfaces.rs`, клиентский повторяет его
 в `frontend/src/surfaces/registry.ts`: ключи, маршруты и права нельзя разводить.
 
 Маршрут `GET /projects/{project_id}/surfaces` отдаёт реестр проекта: ключ, область,
@@ -122,7 +122,7 @@ deep-link поверхности текущего проекта, и права�
 
 Очередь человека — одна загрузка двух очередей workspace: ожидающих вопросов и
 ожидающих подтверждений. Отдельной сущности нет: сервис
-`backend/app/office/queues.py` читает таблицы `questions` и `approvals` и ничего
+`backend/crates/berry-office/src/queues.rs` читает таблицы `questions` и `approvals` и ничего
 не пишет.
 
 Маршрут `GET /workspaces/{workspace_id}/queues` отдаёт `questions[]`, `approvals[]`

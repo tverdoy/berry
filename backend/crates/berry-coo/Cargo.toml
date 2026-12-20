@@ -1,0 +1,29 @@
+[package]
+name = "berry-coo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+berry-core.workspace = true
+berry-events.workspace = true
+berry-observability.workspace = true
+berry-worker.workspace = true
+berry-agent.workspace = true
+berry-tools.workspace = true
+berry-office.workspace = true
+berry-workflow.workspace = true
+sqlx.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+jsonschema.workspace = true
+
+[lints]
+workspace = true

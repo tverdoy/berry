@@ -4,20 +4,20 @@
 мастер-ключа, запуск стека, bootstrap первого пользователя, проверки готовности,
 режим песочницы, расписание бэкапа и порядок обновления.
 
-Каждый шаг проверяется машинно: процедура `backend/scripts/verify_install.py`
-проверяет базу, ревизию миграций, демон песочницы, мастер-ключ и вход первого
-пользователя, а CI-задание `install-clean-server` выполняет установку на чистом
-раннере. Эксплуатационные процедуры — в [docs/OPERATIONS.md](OPERATIONS.md).
+Каждый шаг проверяется машинно: `GET /health/live` и `GET /health/ready` проверяют
+доступность API, базы и актуальность миграций, `berry migrate` идемпотентно применяет
+встроенную SQL-схему, а `berry eval --provider fake` и CI-задания (`rust-integration-and-eval`,
+`docker-compose-validate`) подтверждают готовность стека. Эксплуатационные процедуры — в
+[docs/OPERATIONS.md](OPERATIONS.md).
 
 ## Требования
 
 | Что | Версия | Зачем |
 |---|---|---|
-| Python | 3.12 | backend и скрипты эксплуатации |
-| uv | 0.5.9 и новее | зависимости backend (`uv sync`) |
-| Docker | с плагином Compose v2 | стек сервисов из `deploy/compose.yaml` |
-| Node.js | 22 | frontend (сборка и e2e) |
-| pnpm | 12.16.1 и новее | зависимости frontend |
+| Docker | с плагином Compose v2 | сборка и запуск стека из `deploy/compose.base.yaml` + `deploy/compose.prod.yaml` |
+| Rust (`cargo`) | 1.85+ (edition 2024) | опционально на хосте для локальной сборки бинарников `berry` и `berry-sandbox-agent` |
+| Node.js | 22 | опционально на хосте для локальной сборки frontend и e2e |
+| pnpm | 12.16.1 и новее | опционально на хосте для зависимостей frontend |
 | Postgres | 16 | состояние, журнал событий, очередь |
 | Диск | от 20 ГБ | образы, тома Postgres, каталог песочниц |
 
@@ -36,8 +36,9 @@
 | Переменная | Назначение | Обязательна |
 |---|---|---|
 | `BERRY_ENVIRONMENT` | режим работы: `development`, `test`, `production` | да |
-| `BERRY_DATABASE_URL` | подключение к Postgres | да |
-| `BERRY_MASTER_KEY` | ключ шифрования секретов провайдеров и репозиториев | да |
+| `BERRY_DATABASE_URL` | подключение к Postgres (роль `berry_app`) | да |
+| `BERRY_RETENTION_DATABASE_URL` | отдельное подключение к Postgres с ролью `berry_retention` для `DETACH PARTITION CONCURRENTLY` | в production (рекомендуется) |
+| `BERRY_MASTER_KEY` | ключ шифрования секретов провайдеров и репозиториев (или `BERRY_MASTER_KEYS`) | да |
 | `BERRY_SESSION_COOKIE_SECURE` | `true` в production: cookie только по HTTPS | в production |
 | `BERRY_TRUST_PROXY_HEADERS` | доверять `X-Forwarded-For` за обратным прокси | нет |
 | `BERRY_API_HOST`, `BERRY_API_PORT` | адрес API на хосте | нет |
@@ -58,18 +59,21 @@
 
 ## Генерация мастер-ключа
 
-Мастер-ключ шифрует ключи провайдеров и токены репозиториев. Он не попадает в
-бэкап и хранится отдельно от него: копия базы без ключа бесполезна.
+Мастер-ключ шифрует ключи провайдеров, URL прокси провайдеров, MCP-секреты и токены
+репозиториев. Он не попадает в бэкап и хранится отдельно от него: копия базы без ключа
+бесполезна.
 
 ```bash
-python -c "import secrets; print(secrets.token_hex(32))"
+# Через бинарник berry (локально или внутри контейнера api):
+berry crypto keygen
+# либо через docker compose:
+docker compose -f deploy/compose.yaml run --rm --no-deps api berry crypto keygen
 ```
 
-Полученное значение записывается в `.env` как `BERRY_MASTER_KEY`. Ключ
-хранится в менеджере паролей или в хранилище секретов хоста, файл с ключом
-создаётся с правами `0600` и не попадает в репозиторий. При смене ключа
-зашифрованные секреты перестают читаться: ключ не ротируется без перешифрования
-секретов.
+Полученное значение записывается в `.env` как `BERRY_MASTER_KEY` (или в `BERRY_MASTER_KEYS=k1:<ключ>`).
+Ключ хранится в менеджере паролей или в хранилище секретов хоста, файл с ключом создаётся с
+правами `0600` и не попадает в репозиторий. Бесшовная ротация выполняется через `BERRY_MASTER_KEYS`
+и команду `berry crypto rewrap` (см. `docs/OPERATIONS.md`).
 
 ## Запуск стека
 
@@ -120,16 +124,16 @@ curl -sS -X POST http://localhost:8000/api/auth/bootstrap \
 ## Проверки готовности
 
 ```bash
-curl -s localhost:8000/health/live
-curl -s localhost:8000/health/ready
-cd backend && uv run python scripts/verify_install.py --username owner --password-stdin < password.txt
+curl -fsS http://localhost:8000/health/live
+curl -fsS http://localhost:8000/health/ready
+docker compose -f deploy/compose.yaml ps
 ```
 
 `/health/ready` отвечает `503`, пока база недоступна или схема отстаёт от
-текущего релиза: `make migrate` приводит схему к актуальной ревизии.
-Процедура `verify_install.py` проверяет базу, ревизию миграций, демон
-песочницы, мастер-ключ и вход первого пользователя; любое нарушение даёт
-ненулевой код возврата.
+текущего релиза: `docker compose -f deploy/compose.yaml run --rm migrate` (или `make migrate`,
+вызывающий `berry migrate`) приводит схему к актуальной версии. После bootstrap проверьте вход
+первого пользователя (`POST /api/auth/login`), статус демона песочницы в логах `worker`
+(`worker.sandbox_daemon_ready`) и метрики `sandbox_daemon_reachable == 1` на `/metrics` воркера.
 
 ## Режим песочницы
 
@@ -151,31 +155,32 @@ cd backend && uv run python scripts/verify_install.py --username owner --passwor
 
 ## Расписание бэкапа
 
-Бэкап снимается процедурой `backend/scripts/backup_restore.py`. Файл дампа
-создаётся с правами `0600` вне репозитория, мастер-ключа в дампе нет.
+Бэкап снимается стандартной утилитой `pg_dump -Fc` с правами файла `0600` (`umask 077`) в
+каталог `0700` вне репозитория; мастер-ключа в дампе нет.
 
 ```bash
-cd backend && uv run python scripts/backup_restore.py backup --output /var/backups/berry/berry.dump
+install -d -m 0700 /var/backups/berry
+umask 077
+docker compose -f deploy/compose.yaml exec -T postgres \
+  pg_dump -U berry -d berry -Fc > /var/backups/berry/berry-$(date -u +%Y%m%dT%H%M%SZ).dump
 ```
 
 Ежедневное снятие дампа и ежемесячная проверка восстановления оформляются
-cron-задачей или таймером systemd; расписание и порядок восстановления описаны
-в разделе «Резервное копирование» файла `docs/OPERATIONS.md`. Проверка
-восстановления разворачивает дамп в чистую базу, сверяет счётчики состояния и
-контрольную сумму журнала событий и возвращает ненулевой код при расхождении.
+cron-задачей или таймером systemd; расписание и порядок восстановления через `pg_restore` и
+`berry migrate` описаны в разделе «Резервное копирование и ротация ключей» файла
+`docs/OPERATIONS.md`.
 
-Состояние бэкапа процедура пишет в файл `BERRY_BACKUP_STATE_PATH`, а API и воркер читают
-его перед отдачей `/metrics`. Без этой настройки метрики бэкапа остаются нулевыми и алерты
-`BackupStale` и `RestoreCheckFailed` не срабатывают. Каталог файла должен быть доступен
-процедуре на запись, а API и воркеру — на чтение.
+Состояние проверок бэкапа фиксируется в таблице `ops_backup_runs` (и при необходимости в
+файле `BERRY_BACKUP_STATE_PATH`), откуда API и воркер экспортируют метрики для алертов
+`BackupStale` и `RestoreCheckFailed`.
 
 ## Порядок обновления
 
-1. Снять бэкап: `scripts/backup_restore.py backup`.
-2. Остановить запись: `make` — остановить сервисы `api` и `worker`.
-3. Применить миграции: `make migrate`.
-4. Запустить сервисы и проверить готовность: `make up`, `/health/ready`.
-5. Проверить установку: `scripts/verify_install.py`.
+1. Снять бэкап: `pg_dump -Fc` (см. раздел «Расписание бэкапа»).
+2. Остановить запись: `docker compose -f deploy/compose.yaml stop api worker`.
+3. Применить встроенные SQL-миграции: `docker compose -f deploy/compose.yaml run --rm migrate` (выполняет `berry migrate`).
+4. Запустить сервисы: `docker compose -f deploy/compose.yaml up -d`.
+5. Проверить готовность: `curl -fsS http://localhost:8000/health/ready` и `docker compose -f deploy/compose.yaml ps`.
 
 Подробный порядок с командами и правилом отката — в разделе «Обновление
 установки и откат» файла `docs/OPERATIONS.md`.

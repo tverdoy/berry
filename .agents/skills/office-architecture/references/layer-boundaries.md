@@ -2,22 +2,23 @@
 
 Полный архитектурный справочник — `docs/ARCHITECTURE.md`, механический контроль — `scripts/ai/check_arch.py`.
 
-## Серверные пакеты (`backend/`)
+## Серверные Cargo-крейты (`backend/crates/`)
 
-| Пакет | Ответственность | Что запрещено (`check_arch.py`) |
+| Крейт | Ответственность | Что запрещено (`rustc` / `check_arch.py`) |
 | :--- | :--- | :--- |
-| `backend/app/core/` | Конфиг `BERRY_*`, контекст, логирование, редакция секретов, криптография, сессия БД | Импортировать любые другие пакеты `app.*` |
-| `backend/app/events/` | Реестр типов событий, публикация, партиционированный журнал и идемпотентность | Импортировать что-либо из `app.*`, кроме `app.core` |
-| `backend/app/identity/` | Auth, сессии, приглашения, PAT, `is_superadmin`, `policy.py` | Импортировать `app.api.routes` |
-| `backend/app/observability/` | Метрики Prometheus (раздельно API/worker), OTel-трейсинг, состояние бэкапов | Импортировать `app.api.routes` |
-| `backend/app/tools/` | Контракты и `ToolProvider`-плагины, политики доверия, драйвер песочницы, `Berry Egress Proxy`, Git, MCP | Выполнять файловые операции рабочей копии на хосте воркера; импортировать `app.api.routes` |
-| `backend/app/tools/sandbox/` (`sandbox_agent` в `v2`) | Автономное исполнение внутри контейнера песочницы (`fs_*`, `glob`, `grep`, `shell`, локальный `git`) | Зависеть от ORM/FastAPI/секретов основного сервера |
-| `backend/app/agent/` | Сессии, структурированный транскрипт, адаптеры LLM, компактизация, саб-агенты | Держать транзакцию БД открытой во время стриминга LLM |
-| `backend/app/workflow/` | Единый DAG-движок (`WorkflowPlan`, `ExecutionRun`, `NodeExecution`, `command_gate`, `handoff`) | Писать системные промпты ролей вручную вне профилей |
-| `backend/app/office/` | Задачи доски, профили/плейбуки, вопросы, единые подтверждения, артефакты, уведомления, реестр поверхностей | Прямые вызовы LLM в обход `agent` / `workflow` |
-| `backend/app/coo/` | Операционные наблюдения `coo_observations`, детектор застреваний, диагностический анализ и IMP | Считать метрики из мутабельных таблиц в обход событий/наблюдений |
-| `backend/app/worker/` | Очередь задач с fenced lease, heartbeat, DLQ и DB-расписанием `periodic_schedules` | Удерживать соединение БД во время внешнего I/O |
-| `backend/app/api/routes/` | Тонкие HTTP и SSE обработчики, `TransactionalRoute`, валидация входных DTO | Проверять `.role` напрямую в обход `identity/policy.py`; содержать бизнес-логику |
+| `backend/crates/berry-core/` | Конфиг `BERRY_*`, контекст, логирование, редакция секретов, AES-256-GCM, пул БД и раннер миграций | Зависеть от любых других крейтов `berry-*` (`ARCH-BE-001`) |
+| `backend/crates/berry-events/` | Реестр типов событий, single-CTE публикация, партиционированный журнал, `LISTEN/NOTIFY` fanout и идемпотентность | Зависеть от любых крейтов `berry-*`, кроме `berry-core` (`ARCH-BE-001`) |
+| `backend/crates/berry-identity/` | Auth, Argon2id, сессии/CSRF, приглашения, PAT `ber_pat_`, `is_superadmin`, `policy.rs` | Зависеть от `berry-api` |
+| `backend/crates/berry-observability/` | Метрики Prometheus (раздельно `api`/`worker`), `/proc` RSS/CPU/FD, буфер спанов, состояние бэкапов | Зависеть от `berry-api` |
+| `backend/crates/berry-tools/` | Контракты и каталог тулзов, политики доверия, драйвер песочницы (`sandbox/`), `Berry Egress Proxy`, Git, MCP | Выполнять файловые операции рабочей копии на хосте воркера; зависеть от `berry-api` |
+| `backend/crates/berry-sandbox-agent/` | Статический Rust-агент внутри контейнера песочницы (`fs_*`, `glob`, `grep`, `shell`, локальный `git`) | Зависеть от любых крейтов `berry-*` и секретов основного сервера (`ARCH-BE-001`) |
+| `backend/crates/berry-agent/` | Сессии, структурированный транскрипт, адаптеры LLM (OpenAI/Anthropic SSE), компактизация, саб-агенты | Держать транзакцию БД открытой во время стриминга LLM; зависеть от `berry-api` |
+| `backend/crates/berry-workflow/` | Единый DAG-движок (`WorkflowPlan`, `ExecutionRun`, `NodeExecution`, `command_gate`, `handoff`) | Зависеть от `berry-api` или `berry-identity`; писать системные промпты ролей вне профилей |
+| `backend/crates/berry-office/` | Задачи доски, профили/плейбуки, вопросы, единые подтверждения, артефакты, уведомления, реестр поверхностей | Зависеть от `berry-api` или `berry-identity`; вызывать LLM в обход `berry-agent` / `berry-workflow` |
+| `backend/crates/berry-coo/` | Операционные наблюдения `coo_observations`, SQL p50/p90, детектор аномалий, диагностический анализ и IMP | Зависеть от `berry-api` или `berry-identity`; считать метрики в обход событий/наблюдений |
+| `backend/crates/berry-worker/` | 3-очередной `SKIP LOCKED` воркер с fenced lease, heartbeat, DLQ, `periodic_schedules` и `:9000` metrics | Удерживать соединение БД во время внешнего I/O; зависеть от `berry-api` |
+| `backend/crates/berry-api/src/routes/` | Тонкие Axum 0.8 HTTP/SSE обработчики, `ApiJson`/`ApiQuery`/`ApiPath`, валидация входных DTO | Проверять `.role ==` напрямую в обход `berry-identity/src/policy.rs` (`ARCH-BE-002`); содержать бизнес-логику |
+| `backend/crates/berry-bin/` и `backend/crates/berry-fake-servers/` | Единый CLI-бинарник `berry` (композиционный корень, `eval`) и нативные mock-серверы (`fake-provider`, `fake-git-host`, `fake-mcp`) | Импортировать `berry-bin` из библиотечных крейтов |
 
 ## Клиентские пакеты (`frontend/src/`)
 

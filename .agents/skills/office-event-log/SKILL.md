@@ -14,18 +14,18 @@ description: >-
 
 ## Procedure
 1. Сверься с `openspec/specs/event-log/spec.md` и `docs/adr/0001-postgres-ssot-and-transactional-event-log.md`.
-2. Назови тип события `<domain>.<action>`, зафиксируй `schema_version` и строгую Pydantic-модель `payload_model` в `events.py` соответствующего домена.
+2. Назови тип события `<domain>.<action>`, зафиксируй `schema_version` и определение `EventDefinition` в `backend/crates/berry-events/src/registry.rs` со строгим валидируемым payload.
    Причина: журнал append-only; невалидный payload навсегда ломает пересборку проекций.
 3. Назначь корректный `retention_class`: `audit` для событий безопасности и решений подтверждений (`365` дней), `metrics` для событий операционной телеметрии COO, `default` для остальных.
 4. Публикуй событие **в той же транзакции БД**, что и изменение бизнес-состояния, передавая детерминированный `idempotency_key`, `workspace_id`, `project_id` (если событие проектное), `actor` и `correlation_id`.
    Причина: без `project_id` невозможна быстрая фильтрация закрытых (`restricted`) проектов в журнале и SSE-потоке.
 5. Убедись, что в payload никогда не попадают открытые секреты, токены приглашений и ключи провайдеров.
 6. Если событие питает проекцию, обеспечь идемпотентность обработчика по композитному курсору, пометку `consistency: eventual` при отставании и тест полной пересборки проекции с начала журнала.
-7. Зарегистрируй новый тип события в `docs/EVENT_LOG.md` (проверяется автоматически в `backend/scripts/check_docs.py`).
+7. Зарегистрируй новый тип события в `docs/EVENT_LOG.md` (проверяется автоматически в `scripts/ai/check_docs.py`).
 
 ## Output contract
 - Определение `EventDefinition` с валидируемой схемой, классом удержания и публикацией в одной транзакции с состоянием.
-- Запись в `docs/EVENT_LOG.md` (`cd backend && uv run python scripts/check_docs.py --only event_log` возвращает `0`).
+- Запись в `docs/EVENT_LOG.md` (`python3 scripts/ai/check_docs.py --only event_log` возвращает `0`).
 - Тесты: валидная публикация, отказ на битом payload, защита от дубля по `idempotency_key`, изоляция `restricted`-проекта и пересборка проекции.
 
 ## Failure handling

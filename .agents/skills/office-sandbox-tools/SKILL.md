@@ -2,14 +2,14 @@
 name: office-sandbox-tools
 description: >-
   Безопасность контейнерной песочницы, файловых/git/shell тулзов, Berry Egress Proxy и MCP-серверов
-  в berry. Используй при любой правке backend/app/tools/, backend/sandbox_agent/, политик доверия
-  тулзов, git-доставки и запуска Docker-контейнеров.
+  в berry. Используй при любой правке backend/crates/berry-tools/, backend/crates/berry-sandbox-agent/,
+  политик доверия тулзов, git-доставки и запуска Docker-контейнеров.
 ---
 
 # Office Sandbox & Tools
 
 ## Inputs to collect
-- Какой инструмент или компонент изоляции меняется: встроенный тулз (`ToolProvider`), `backend/app/tools/sandbox/` (`sandbox_agent`), драйвер Docker, `Berry Egress Proxy`, Git-доставка или MCP (`stdio` / `HTTP`).
+- Какой инструмент или компонент изоляции меняется: встроенный тулз (`backend/crates/berry-tools/`), `backend/crates/berry-tools/src/sandbox/`, контейнерный агент `backend/crates/berry-sandbox-agent/`, драйвер Docker, `Berry Egress Proxy`, Git-доставка или MCP (`stdio` / `HTTP`).
 - Какой уровень политики доверия (`disabled`, `allowed`, `approval_required`) и какие внешние сети затрагиваются.
 
 ## Procedure

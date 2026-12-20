@@ -631,8 +631,9 @@ def _ensure_postgres_databases(
         if not url:
             continue
         env = dict(os.environ, BERRY_DATABASE_URL=url)
+        cargo_bin = shutil.which("cargo") or str(Path.home() / ".cargo" / "bin" / "cargo")
         subprocess.run(
-            ["uv", "run", "alembic", "upgrade", "head"],  # noqa: S607
+            [cargo_bin, "run", "--bin", "berry", "--", "migrate"],  # noqa: S607
             cwd=str(backend_dir),
             env=env,
             check=True,
@@ -719,19 +720,23 @@ def bootstrap_dependencies(
     results: dict[str, str] = {"backend": "skipped", "frontend": "skipped"}
 
     backend_dir = worktree_dir / "backend"
-    if (backend_dir / "pyproject.toml").is_file():
-        uv_bin = which_fn("uv")
-        if uv_bin is None:
-            results["backend"] = "skipped (uv не найден)"
+    if (backend_dir / "Cargo.toml").is_file():
+        cargo_bin = which_fn("cargo") or (
+            str(Path.home() / ".cargo" / "bin" / "cargo")
+            if (Path.home() / ".cargo" / "bin" / "cargo").is_file()
+            else None
+        )
+        if cargo_bin is None:
+            results["backend"] = "skipped (cargo не найден)"
             if strict:
-                raise RuntimeError("uv не найден в PATH для бутстрапа backend/.venv")
+                raise RuntimeError("cargo не найден в PATH для бутстрапа Rust backend")
         else:
             ok = False
-            for uv_args in (
-                [uv_bin, "sync", "--frozen", "--offline"],
-                [uv_bin, "sync", "--frozen"],
+            for cargo_args in (
+                [cargo_bin, "fetch", "--locked", "--offline"],
+                [cargo_bin, "fetch", "--locked"],
             ):
-                proc = run_fn(uv_args, cwd=str(backend_dir), capture_output=True, text=True)
+                proc = run_fn(cargo_args, cwd=str(backend_dir), capture_output=True, text=True)
                 if proc.returncode == 0:
                     ok = True
                     break
@@ -740,7 +745,7 @@ def bootstrap_dependencies(
             else:
                 results["backend"] = "failed"
                 if strict:
-                    raise RuntimeError("Не удалось выполнить uv sync в новом worktree")
+                    raise RuntimeError("Не удалось выполнить cargo fetch в новом worktree")
 
     frontend_dir = worktree_dir / "frontend"
     if (frontend_dir / "package.json").is_file():
@@ -1238,8 +1243,9 @@ def cmd_ensure_eval_db(
         )
 
     env = dict(os.environ, BERRY_DATABASE_URL=eval_url)
+    cargo_bin = shutil.which("cargo") or str(Path.home() / ".cargo" / "bin" / "cargo")
     proc = run_fn(
-        ["uv", "run", "alembic", "upgrade", "head"],
+        [cargo_bin, "run", "--bin", "berry", "--", "migrate"],
         cwd=str(repo_root / "backend"),
         env=env,
         check=False,
@@ -1263,7 +1269,8 @@ def cmd_run_eval(
         )
         return 2
 
-    cmd = ["uv", "run", "python", "-m", "evals.runner", "--provider", args.provider]
+    cargo_bin = shutil.which("cargo") or str(Path.home() / ".cargo" / "bin" / "cargo")
+    cmd = [cargo_bin, "run", "--bin", "berry", "--", "eval", "--provider", args.provider]
     if args.case:
         if not SAFE_CASE_RE.fullmatch(args.case):
             print("Ошибка: некорректное имя сценария --case.", file=sys.stderr)

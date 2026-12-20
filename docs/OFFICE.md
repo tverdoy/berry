@@ -6,34 +6,32 @@
 поверхности. Нормативные требования — в `openspec/specs/` и дельтах change
 `berry-v2-architecture`, архитектурные решения — D1, D3 в `design.md`.
 
-Слой `app/office/` не импортирует `app.workflow`, `app.coo` и `app.identity` (права проверяет
-policy-слой, а оркестрацией управляет `app/workflow/`). Взаимодействие с оркестратором идёт
-через узкий протокол сигналов `app/office/workflow_signals.py` и сборку зависимостей в
-`app/bootstrap.py`.
+Крейт `backend/crates/berry-office/` не зависит от `berry-workflow`, `berry-coo` и `berry-identity`
+(граница проверяется `scripts/ai/check_arch.py`; права проверяет policy-слой `berry-identity`, а
+оркестрацией управляет `backend/crates/berry-workflow/`). Взаимодействие с оркестратором идёт через
+узкий протокол сигналов `backend/crates/berry-office/src/workflow_signals.rs` и сборку зависимостей
+в `backend/crates/berry-bin/src/wiring.rs`.
 
 ## Модули слоя
 
 | Модуль | Ответственность |
 |---|---|
-| `app/office/contracts.py` | статусы задач/вопросов/подтверждений, виды артефактов, коды ошибок (`OfficeError`) |
-| `app/office/models.py` | `agent_profiles`, `project_skills`, `tasks`, `task_comments`, `questions`, `artifacts`, `artifact_revisions`, `approvals`, `notifications` |
-| `app/office/events.py` | типы событий журнала офиса (без пользовательских текстов и секретов) |
-| `app/office/roles.py` | стартовый комплект встроенных профилей, группы тулзов и алиасы ролей (`ceo` → `coordinator`) |
-| `app/office/profiles.py` | БД-реестр `AgentProfile` и `ProjectSkill`, разрешение `project → workspace → builtin`, CRUD |
-| `app/office/context.py` | автоинъекция `AGENTS.md`, `CLAUDE.md`, `.berry/rules.md` и навыков с редакцией секретов |
-| `app/office/prompts.py` | системный промпт профиля, режима `Coordinator`/`Direct Pair Mode` и контекста узла DAG |
-| `app/office/tasks.py` | задачи, статусы, комментарии, карточка с таймлайном `NodeExecution`, отмена |
-| `app/office/artifacts.py` | артефакты задачи, строгая валидация URL (`http:`/`https:`), редактирование `spec` и ревизии |
-| `app/office/questions.py` | вопросы человеку (без polling-циклов; durable suspend/resume и безмодельные узлы) |
-| `app/office/approvals.py` | единые подтверждения (`tool_call`, `task_acceptance`, `plan_change`) с `FOR UPDATE` |
-| `app/office/queues.py` | единая очередь ожиданий проекта (`LEFT OUTER JOIN AgentSession`, поддержка `session_id IS NULL`) |
-| `app/office/notifications.py` | уведомления участникам проекта с `project_id` в событиях |
-| `app/office/surfaces.py` | построение URL поверхностей (`open_surface`, включая `settings` с `section`) |
-| `app/office/tools/` | `OfficeToolProvider` (`task_*`, `artifact_*`, `ask_human`, `request_acceptance`, `open_surface`) |
+| `backend/crates/berry-office/src/contracts.rs` | статусы задач/вопросов/подтверждений, виды артефактов, константы и типы событий офиса |
+| `backend/crates/berry-office/src/models.rs` | `agent_profiles`, `project_skills`, `tasks`, `task_comments`, `questions`, `artifacts`, `artifact_revisions`, `approvals`, `notifications` |
+| `backend/crates/berry-office/src/roles.rs` | стартовый комплект встроенных профилей, группы тулзов и алиасы ролей (`ceo` → `coordinator`) |
+| `backend/crates/berry-office/src/profiles.rs` | БД-реестр `AgentProfile` и `ProjectSkill`, разрешение `project → workspace → builtin`, CRUD, автоинъекция `AGENTS.md`/`CLAUDE.md`/`.berry/rules.md` и сборка системного промпта (`build_system_prompt`) с редакцией секретов |
+| `backend/crates/berry-office/src/tasks.rs` | задачи, статусы, комментарии, карточка с таймлайном `NodeExecution`, отмена |
+| `backend/crates/berry-office/src/artifacts.rs` | артефакты задачи, строгая валидация URL (`http:`/`https:`), редактирование `spec` и ревизии |
+| `backend/crates/berry-office/src/questions.rs` | вопросы человеку (без polling-циклов; durable suspend/resume и безмодельные узлы) |
+| `backend/crates/berry-office/src/approvals.rs` | единые подтверждения (`tool_call`, `task_acceptance`, `plan_change`) с `FOR UPDATE` |
+| `backend/crates/berry-office/src/queues.rs` | единая очередь ожиданий проекта (`LEFT OUTER JOIN agent_sessions`, поддержка `session_id IS NULL`) |
+| `backend/crates/berry-office/src/notifications.rs` | уведомления участникам проекта с `project_id` в событиях |
+| `backend/crates/berry-office/src/surfaces.rs` | построение URL поверхностей (`open_surface`, включая `settings` с `section`) |
+| `backend/crates/berry-office/src/tools.rs` | `OfficeToolProvider` (`task_*`, `artifact_*`, `ask_human`, `request_acceptance`, `open_surface`) |
+| `backend/crates/berry-office/src/workflow_signals.rs` | узкий протокол сигналов оркестратору без зависимости от `berry-workflow` |
 
-> Legacy-модули `app/office/runner.py`, `app/office/handoff.py` и `app/office/recover.py`
-> удалены в v2: всё исполнение задач, графовый `handoff` и восстановление консолидированы
-> в единый DAG-движок `app/workflow/`.
+> В v2 всё исполнение задач, графовый `handoff` и восстановление консолидированы
+> в единый DAG-движок `backend/crates/berry-workflow/`.
 
 ## Профили агентов и навыки проекта
 
@@ -49,9 +47,9 @@ policy-слой, а оркестрацией управляет `app/workflow/`)
   и опциональные явные `tool_names` + `allow_mcp` + `skill_ids`.
 - **Навыки (`ProjectSkill`)**: переиспользуемые фрагменты инструкций (`slug`, `name`,
   `content`), привязываемые к профилям проекта и инъектируемые в системный промпт.
-- **Контекст репозитория (`app/office/context.py`)**: из корневого рабочего дерева читаются
+- **Контекст репозитория (`backend/crates/berry-office/src/profiles.rs`)**: из корневого рабочего дерева читаются
   `AGENTS.md`, `CLAUDE.md` и `.berry/rules.md` (с лимитом размера и обязательной редакцией
-  секретов `redact_text`) и добавляются в промпт профиля.
+  секретов `redact_str`) и добавляются в промпт профиля.
 
 ### Маршруты профилей и навыков
 
@@ -132,8 +130,8 @@ GET   /api/artifacts/{artifact_id}/revisions  # право artifact.read
 - **Безмодельные узлы DAG (`question`, `human_approval`)**: движок создаёт `Question` или
   `Approval` напрямую с `session_id = NULL`, `turn_id = NULL`, `execution_run_id` и
   `node_execution_id` — фиктивные ходы больше не создаются.
-- **Очереди workspace (`app/office/queues.py`)**: объединяют вопросы, подтверждения
-  (`tool_call`, `task_acceptance`, `plan_change`) через `LEFT OUTER JOIN AgentSession`,
+- **Очереди workspace (`backend/crates/berry-office/src/queues.rs`)**: объединяют вопросы, подтверждения
+  (`tool_call`, `task_acceptance`, `plan_change`) через `LEFT OUTER JOIN agent_sessions`,
   поэтому безмодельные ожидания всегда видны в `GET /api/workspaces/{workspace_id}/queues`.
 - **Уведомления и `task_id`**: подтверждения `tool_call` внутри узла задачи привязываются
   к `task_id` и `node_execution_id`, рассылая уведомления участникам с правом решения.
@@ -148,4 +146,4 @@ GET   /api/artifacts/{artifact_id}/revisions  # право artifact.read
 `queues`, `settings`, `coo`, `improvements`). Для поверхности `settings` поддерживается
 необязательный параметр `section` (`general`, `roles`, `playbooks`, `tools`, `environments`,
 `repository`, `members`), формирующий URL `/projects/{project_id}/settings?section=<section>`
-без импорта `app.coo` в слой `app.office`.
+без зависимости `berry-office` от `berry-coo`.

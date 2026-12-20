@@ -1,6 +1,12 @@
-# Профиль локальной разработки и E2E: тестовые учётные данные, local_rootful воркер и заглушки.
+# Профиль локальной разработки и E2E (Rust): тестовые учётные данные, local_rootful воркер и заглушки.
 # Запуск: docker compose -f deploy/compose.base.yaml -f deploy/compose.dev.yaml up -d
 # Не использовать в production.
+
+x-dev-tools-build: &dev-tools-build
+  build:
+    context: ../backend
+    dockerfile: Dockerfile
+    target: dev-tools
 
 x-worker-build: &worker-build
   build:
@@ -12,7 +18,7 @@ x-dev-env: &dev-env
   BERRY_ENVIRONMENT: development
   BERRY_LOG_FORMAT: json
   BERRY_LOG_LEVEL: INFO
-  BERRY_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-berry}:${POSTGRES_PASSWORD:-berry}@postgres:5432/${POSTGRES_DB:-berry}
+  BERRY_DATABASE_URL: postgresql://${POSTGRES_USER:-berry}:${POSTGRES_PASSWORD:-berry}@postgres:5432/${POSTGRES_DB:-berry}
   BERRY_CORS_ORIGINS: '${BERRY_CORS_ORIGINS:-["http://localhost:5173"]}'
   BERRY_SESSION_COOKIE_SECURE: "false"
   BERRY_OTEL_ENABLED: "true"
@@ -23,6 +29,7 @@ x-dev-env: &dev-env
   BERRY_GIT_ALLOW_LOCAL_REPOS: "true"
   BERRY_SANDBOX_EGRESS_PROXY_URL: http://egress-proxy:3128
   BERRY_SANDBOX_EGRESS_NETWORK: ${BERRY_SANDBOX_EGRESS_NETWORK:-berry-egress-net}
+  BERRY_EGRESS_PROXY_POLICY_SECRET: ${BERRY_EGRESS_PROXY_POLICY_SECRET:-berry-dev-egress-policy-secret}
 
 services:
   postgres:
@@ -37,6 +44,12 @@ services:
 
   migrate:
     environment: *dev-env
+
+  egress-proxy:
+    environment:
+      BERRY_ENVIRONMENT: development
+      BERRY_EGRESS_PROXY_POLICY_SECRET: ${BERRY_EGRESS_PROXY_POLICY_SECRET:-berry-dev-egress-policy-secret}
+      BERRY_EGRESS_PROXY_REQUIRE_POLICY_AUTH: "true"
 
   api:
     environment:
@@ -58,7 +71,7 @@ services:
 
   worker:
     <<: *worker-build
-    command: ["python", "-m", "app.worker"]
+    command: ["berry", "worker"]
     environment:
       <<: *dev-env
       BERRY_OTEL_SERVICE_NAME: berry-worker
@@ -80,15 +93,14 @@ services:
         condition: service_completed_successfully
       sandbox-init:
         condition: service_completed_successfully
-    # Воркер НЕ подключён к berry-egress-net: недоверенные песочницы не должны видеть порт воркера.
     networks:
       - berry-internal
       - berry-external
     restart: unless-stopped
 
   fake-provider:
-    <<: *worker-build
-    command: ["python", "-m", "scripts.fake_provider", "--host", "0.0.0.0", "--port", "8001"]
+    <<: *dev-tools-build
+    command: ["berry", "fake-provider", "--host", "0.0.0.0", "--port", "8001"]
     environment:
       <<: *dev-env
       BERRY_OTEL_SERVICE_NAME: berry-fake-provider
@@ -99,8 +111,8 @@ services:
     restart: unless-stopped
 
   fake-git-host:
-    <<: *worker-build
-    command: ["python", "-m", "scripts.fake_git_host", "--host", "0.0.0.0", "--port", "8002"]
+    <<: *dev-tools-build
+    command: ["berry", "fake-git-host", "--host", "0.0.0.0", "--port", "8002"]
     environment:
       <<: *dev-env
       BERRY_OTEL_SERVICE_NAME: berry-fake-git-host
@@ -111,25 +123,19 @@ services:
     restart: unless-stopped
 
   fake-mcp:
-    <<: *worker-build
-    command: ["python", "-m", "scripts.fake_mcp_server", "--host", "0.0.0.0", "--port", "8003"]
+    <<: *dev-tools-build
+    command: ["berry", "fake-mcp", "--host", "0.0.0.0", "--port", "8003"]
     environment:
       <<: *dev-env
       BERRY_OTEL_SERVICE_NAME: berry-fake-mcp
     ports:
       - "${BERRY_FAKE_MCP_PORT:-8003}:8003"
     healthcheck:
-      test:
-        [
-          "CMD",
-          "python",
-          "-c",
-          "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8003/health', timeout=3).status == 200 else 1)",
-        ]
+      test: ["CMD", "curl", "-fsS", "--max-time", "3", "http://127.0.0.1:8003/health"]
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 10s
+      start_period: 5s
     networks:
       - berry-internal
     restart: unless-stopped

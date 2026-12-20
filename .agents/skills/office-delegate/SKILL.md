@@ -27,12 +27,12 @@ description: |
    Причина: модель не знает контекста проекта, и односрочная формулировка даёт выдуманный результат.
 4. Запусти обёртку:
    ```
-   & .agents/skills/office-delegate/scripts/delegate.ps1 -Mode review -TaskFile .delegate/task.md -Files 'backend/app/office/contracts.py'
+   & .agents/skills/office-delegate/scripts/delegate.ps1 -Mode review -TaskFile .delegate/task.md -Files 'backend/crates/berry-office/src/contracts.rs'
    ```
    Для `worker`, если работа идёт параллельно с твоими правками, добавь `-Worktree`.
 5. Читай только отчёт обёртки. Полный журнал — в `.delegate/<run>/events.json`, открывай его только если ответа не хватило.
    Причина: журнал событий большой, а в контексте MiniMax должен остаться только вывод.
-6. Прими результат: для `worker` посмотри `git diff`, прогони проверки проекта (`uv run ruff check`, `uv run mypy app`, `uv run pytest` из `backend/`; `pnpm typecheck`, `pnpm lint` из `frontend/`) и реши — принять, откатить или переделать.
+6. Прими результат: для `worker` посмотри `git diff`, прогони проверки проекта (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --lib` из `backend/`; `pnpm typecheck`, `pnpm lint` из `frontend/`) и реши — принять, откатить или переделать.
    Причина: отчёт модели не является доказательством.
 7. Всё, что модель вернула в `unknowns`, проверь сам и не переноси в вывод без проверки.
 

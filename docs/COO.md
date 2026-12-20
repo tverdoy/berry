@@ -1,6 +1,6 @@
 # Engineering Ops (COO) v2
 
-Слой Engineering Ops / COO (`backend/app/coo/`): точная телеметрия разработки с первого дня на таблице фактов `coo_observations`, детерминированный монитор здоровья доски без LLM и диагностический ретроспективный агент с замкнутым циклом проверки эффекта внедрённых улучшений (IMP).
+Слой Engineering Ops / COO (`backend/crates/berry-coo/`): точная телеметрия разработки с первого дня на таблице фактов `coo_observations`, детерминированный монитор здоровья доски без LLM и диагностический ретроспективный агент с замкнутым циклом проверки эффекта внедрённых улучшений (IMP).
 
 Нормативная спецификация: `openspec/changes/berry-v2-architecture/specs/engineering-ops/spec.md` (после архивации — `openspec/specs/engineering-ops/spec.md`), решение `D12`.
 

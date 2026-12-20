@@ -35,7 +35,7 @@ make down     # остановка
 | `GET /health/live` | 200 `{"status":"ok"}` | — |
 | `GET /health/ready` | 200 `{"status":"ready","checks":{"database":"ok","migrations":"ok"},"revision":"..."}` | 503 `{"status":"not_ready","checks":{...}}` |
 
-Readiness проверяет доступность БД (`SELECT 1`) и совпадение применённой ревизии Alembic с head.
+Readiness проверяет доступность БД (`SELECT 1`) и совпадение применённой версии схемы миграций в `berry_schema_migrations` (или совместимой legacy-ревизии `alembic_version`) с актуальной версией бинарника `berry`.
 При недоступной БД readiness отвечает 503, а liveness остаётся успешной. Пока readiness неуспешен,
 трафик на API подавать нельзя.
 
@@ -63,7 +63,7 @@ curl -s localhost:8000/health/ready
 Пример записи:
 
 ```json
-{"timestamp": "2026-12-04T20:15:54.789538Z", "level": "info", "logger": "app.api.middleware",
+{"timestamp": "2026-12-04T20:15:54.789538Z", "level": "info", "logger": "berry_api::middleware",
  "event": "http.request", "method": "POST", "path": "/api/workspaces/.../projects", "status": 201,
  "duration_ms": 12.4, "correlation_id": "0f2c...", "workspace_id": "9b1e...", "actor_type": "user",
  "actor_id": "5a7d...", "trace_id": "8f3a..."}
@@ -77,17 +77,17 @@ docker compose -f deploy/compose.yaml logs api | grep "<correlation_id>"
 
 ## Трассировка
 
-- Инструментированы: HTTP-запросы (`FastAPIInstrumentor`), SQL-запросы (`SQLAlchemyInstrumentor`),
-  внешние вызовы (`HTTPXClientInstrumentor`), фоновые задачи (спан `job <type>`).
+- Инструментированы через `tracing` и `berry-observability`: HTTP-запросы (`berry-api` middleware),
+  фоновые задачи (`berry-worker`, спан `job <type>`), исполнение нод workflow (`workflow.node`),
+  анализ COO (`coo.analysis`) и доставка потока поверхностей (`surface.stream`).
 - На каждый вызов модели создаётся span `model.call` внутри span задачи: атрибуты — тип
   провайдера, идентификатор модели, токены, стоимость и результат. Текст сообщений, ключи
   и идентификаторы пользователей в атрибуты не попадают.
 - Переменные: `BERRY_OTEL_ENABLED`, `BERRY_OTEL_SERVICE_NAME`, `BERRY_OTEL_EXPORTER_OTLP_ENDPOINT`.
 - Контекст трассировки передаётся в фоновую задачу через `jobs.traceparent`: span задачи —
   дочерний к span запроса, поэтому запрос и его задача видны в одном трейсе.
-- Спаны складываются в буфер процесса (2000 последних) для диагностики.
-- Нативная телеметрия FastAPI отключена намеренно: она несовместима с `opentelemetry-api 1.46`
-  (вызов `_logs.get_logger` с позиционными аргументами) и дублировала бы явную инструментацию.
+- Спаны складываются в кольцевой буфер процесса (2000 последних) для диагностики через
+  `GET /api/diagnostics/<correlation_id>`.
 
 ## Метрики
 
@@ -192,9 +192,7 @@ rate(agent_model_calls_total{result="error"}[5m])
 
 Правила поставляются вместе с продуктом: `deploy/prometheus/alerts.yml` — правила,
 `deploy/prometheus/prometheus.yml` — сбор метрик. Каждое правило ссылается на метрику,
-которую приложение экспортирует; сверка правил с реестром метрик проверяется тестом
-`backend/tests/unit/test_alert_rules.py`: неизвестная метрика — падение теста с названием
-правила и метрики.
+которую приложение экспортирует из реестра `backend/crates/berry-observability/src/metrics.rs`.
 
 | Правило | Признак | Порог |
 |---|---|---|
@@ -221,8 +219,9 @@ docker run --rm -p 9090:9090 \
 
 ## Нагрузочные критерии
 
-Нагрузочный прогон офиса (`backend/scripts/load_test.py`) проверяет профиль очереди под
-нагрузкой: задачи создаются, ходы исполняются, вопросы и подтверждения отвечаются.
+Оценочный прогон (`berry eval --provider fake` / `make eval`) и профилирование очереди под
+нагрузкой проверяют инварианты рантайма и офиса: задачи создаются, ходы исполняются, вопросы
+и подтверждения закрываются без деградации задержки.
 
 | Критерий | Порог |
 |---|---|
@@ -231,10 +230,12 @@ docker run --rm -p 9090:9090 \
 | Ожидания человека | вопросы и подтверждения закрыты, висящих ожиданий нет |
 
 ```bash
-cd backend && uv run python scripts/load_test.py --profile office
+make eval
+# или напрямую бинарником Rust:
+berry eval --provider fake
 ```
 
-Невыполнение порога — код выхода 1: прогон красный, а не предупреждение в отчёте.
+Невыполнение сценария или порога — код выхода 1: прогон красный, а не предупреждение в отчёте.
 
 ## Диагностика по correlation_id
 
@@ -251,7 +252,7 @@ curl -s -b cookies.txt localhost:8000/api/diagnostics/<correlation_id>
 
 ## Фоновые задачи и гигиена Postgres
 
-- Воркер: `python -m app.worker`; очередь в Postgres (`SELECT ... FOR UPDATE SKIP LOCKED`),
+- Воркер: `berry worker` (контейнер `worker` или `cargo run --bin berry -- worker`); очередь в Postgres (`SELECT ... FOR UPDATE SKIP LOCKED`),
   уникальный per-process `worker_id` (`{hostname}-{pid}-{rand8}`, если `BERRY_WORKER_ID` не задан),
   lease `BERRY_WORKER_LEASE_SECONDS` (60 с), heartbeat `BERRY_WORKER_HEARTBEAT_SECONDS` (15 с),
   до `max_attempts` попыток с backoff (`BERRY_WORKER_RETRY_BACKOFF_SECONDS`). Интервал опроса —
@@ -261,12 +262,12 @@ curl -s -b cookies.txt localhost:8000/api/diagnostics/<correlation_id>
      `attempts >= max_attempts` переводятся в `dead_letter`, инкрементируется
      `worker_dead_letter_jobs_total{type}`, и вызывается dead-letter хук финализации осиротевших
      `agent_turns` / `node_executions`).
-  2. Изолированное выполнение обработчика: при ошибке БД сессия гарантированно откатывается
-     (`rollback()`), а внешний HTTP/Docker/MCP I/O (`providers:check`, `mcp-servers:check`,
+  2. Изолированное выполнение обработчика: при ошибке БД транзакция гарантированно откатывается,
+     а внешний HTTP/Docker/MCP I/O (`providers:check`, `mcp-servers:check`,
      `mcp.discover`, `sandbox.cleanup`, `sandbox.daemon_check`) выполняется вне транзакций БД.
-  3. Fenced-финализация в свежей транзакции строго `WHERE id = :id AND lease_owner = :worker_id AND status = 'running'`
+  3. Fenced-финализация в свежей транзакции строго `WHERE id = $1 AND lease_owner = $2 AND status = 'running'`
      — устаревший воркер после перехвата lease не может перезаписать статус задачи.
-- Защищённый `_heartbeat_loop` продлевает `lease_expires_at` в `jobs` и `agent_turns` и немедленно
+- Защищённый heartbeat-цикл (`berry-worker`) продлевает `lease_expires_at` в `jobs` и `agent_turns` и немедленно
   отменяет выполняемую задачу при потере lease или 3 подряд ошибках БД.
 - Раздельные квоты очередей в одном процессе: `default` (`BERRY_WORKER_DEFAULT_CONCURRENCY`, по
   умолчанию 2), `workflow` (`BERRY_WORKER_WORKFLOW_CONCURRENCY`, по умолчанию 4) и `agent`
@@ -307,12 +308,12 @@ curl -s -b cookies.txt localhost:8000/api/diagnostics/<correlation_id>
 - Остановка (`SIGTERM`/`SIGINT`): все циклы (`default`, `workflow`, `agent`) прекращают брать
   новые задачи и дожидаются текущих не дольше `BERRY_WORKER_SHUTDOWN_TIMEOUT_SECONDS` (30 с),
   после чего оставшиеся задачи отменяются и возвращаются в очередь по истечении lease.
-- Защитные таймауты и гигиена Postgres (`app/core/db.py`): `pool_recycle`
-  (`BERRY_DB_POOL_RECYCLE_SECONDS`, 1800 с), `command_timeout`
-  (`BERRY_DB_COMMAND_TIMEOUT_SECONDS`, 60 с), серверные `statement_timeout`
+- Защитные таймауты и гигиена Postgres (`backend/crates/berry-core/src/db.rs`): `pool_recycle`
+  (`BERRY_DB_POOL_RECYCLE_SECONDS`, 1800 с), `acquire_timeout`
+  (`BERRY_DB_COMMAND_TIMEOUT_SECONDS`, 30 с), серверные `statement_timeout`
   (`BERRY_DB_STATEMENT_TIMEOUT_MS`, 30000 мс), `lock_timeout` (`BERRY_DB_LOCK_TIMEOUT_MS`,
   5000 мс) и `idle_in_transaction_session_timeout` (`BERRY_DB_IDLE_IN_TRANSACTION_TIMEOUT_MS`,
-  30000 мс). Для HOT-обновлений `agent_sessions` и `personal_access_tokens` задан `fillfactor=80`,
+  15000 мс). Для HOT-обновлений `agent_sessions` и `personal_access_tokens` задан `fillfactor=80`,
   а индексы горячих путей (`jobs`, `agent_turns`, `tasks`, `notifications`, `approvals`,
   `questions`) создаются без блокировки записи через `CREATE INDEX CONCURRENTLY`.
 
@@ -322,22 +323,18 @@ curl -s -b cookies.txt localhost:8000/api/diagnostics/<correlation_id>
 - `BERRY_AUDIT_RETENTION_DAYS` (365) — события класса `audit`.
 - `BERRY_COO_EVENT_RETENTION_DAYS` (365) — события класса `metrics`: из них строится
   проекция метрик COO, поэтому срок у них свой, независимый от класса `default`.
-- Перед удалением активные проекции снимают снапшоты; удаляются только события не выше
-  минимального `base_seq` снапшотов, поэтому пересборка проекций не ломается.
+- Перед удалением активные проекции снимают снапшоты; отсоединяются (`DETACH PARTITION CONCURRENTLY`
+  + `DROP TABLE`) только истёкшие месячные партиции, все события которых не выше минимальной
+  границы `(base_txid, base_seq)` снапшотов, поэтому пересборка проекций не ломается.
+- В production задача `event_log.apply_retention` использует отдельную роль БД `berry_retention`
+  (`BERRY_RETENTION_DATABASE_URL`), тогда как `berry api` и `berry worker` работают под ролью
+  `berry_app` (`BERRY_DATABASE_URL`).
 
-Ручной запуск:
+Внеочередной запуск (постановка немедленной задачи в очередь воркера):
 
 ```bash
-docker compose -f deploy/compose.yaml exec -T api python -c "
-import asyncio
-from app.core.db import session_scope
-from app.events.retention import apply_retention
-
-async def main() -> None:
-    async with session_scope() as session:
-        print(await apply_retention(session))
-
-asyncio.run(main())
+docker compose -f deploy/compose.yaml exec -T postgres psql -U berry -d berry -c "
+  UPDATE periodic_schedules SET next_run_at = now() WHERE job_type = 'event_log.apply_retention';
 "
 ```
 
@@ -411,16 +408,19 @@ workspace участника, а пути заданы без префикса w
 
 | Операция | Команда | Где выполняется |
 |---|---|---|
-| Бэкап | `scripts/backup_restore.py backup` | на хосте или в контейнере с Postgres |
-| Проверенное восстановление | `scripts/backup_restore.py restore` | на хосте |
-| Проверка готовности установки | `scripts/verify_install.py` | на хосте |
-| Проверка пути обновления | `scripts/upgrade_check.py` | на хосте |
-| Миграции | `alembic upgrade head` | сервис `migrate` в compose |
+| Запуск API / воркера / egress-прокси | `berry api`, `berry worker`, `berry egress-proxy` | контейнеры Compose |
+| Миграции | `berry migrate` | сервис `migrate` в compose |
+| Ротация мастер-ключей шифрования | `berry crypto keygen`, `berry crypto rewrap` | контейнер `api` или хост |
+| Бэкап БД | `pg_dump -Fc` | на хосте или в контейнере `postgres` |
+| Проверенное восстановление | `pg_restore` + `berry migrate` | на хосте / в контейнере `postgres` |
+| Проверка готовности установки | `curl -fsS http://localhost:8000/health/ready` | на хосте |
+| Проверка рантайма (eval) | `berry eval --provider fake` | на хосте или в CI |
+| Статическая проверка миграций | `python3 scripts/ai/check_migrations.py` | на хосте или в CI |
 
 Доступ к этим операциям даёт доступ к хосту и к контейнерам, а не роль в системе: прав на
 операции обслуживания в `docs/ACCESS.md` нет. Это проверяется тестами
-`backend/tests/unit/test_policy.py`, `backend/tests/unit/test_access_doc.py` и
-`backend/tests/integration/test_api_security.py`.
+`backend/crates/berry-identity/src/policy.rs`, `scripts/ai/check_docs.py` и
+`backend/crates/berry-api/tests/postgres_integration.rs`.
 
 ## Поток поверхностей (Phase 6)
 
@@ -479,32 +479,48 @@ sum by (type) (rate(surface_stream_events_total[15m]))
 `consistency: eventual` и содержит `lag_events` и `base_seq`,
 если проекция отстаёт от журнала. Подробности — в `docs/COO.md`.
 
-## Резервное копирование
+## Резервное копирование и ротация ключей
 
-Бэкап снимает процедура `backend/scripts/backup_restore.py`. Дамп делается в собственном
-формате Postgres (`pg_dump -Fc`): файл создаётся с правами `0600`, каталог бэкапа — с
-правами `0700`, целевой путь внутри репозитория запрещён (процедура завершается ненулевым
-кодом и файл не создаётся).
+Бэкап снимается стандартным `pg_dump -Fc` в каталог вне репозитория (права каталога `0700`,
+файла дампа `0600`). Никогда не сохраняйте дампы БД внутри дерева git-репозитория.
 
 ```bash
-# Дамп
-cd backend && uv run python scripts/backup_restore.py backup --output /var/backups/berry/berry.dump
-# Восстановление в чистую БД и сверка с исходной
-cd backend && uv run python scripts/backup_restore.py restore \
-  --backup /var/backups/berry/berry.dump \
-  --source-database-url postgresql+asyncpg://berry:berry@localhost:5433/berry \
-  --target-database-url postgresql+asyncpg://berry:berry@localhost:5433/berry_restore
+# Подготовка каталога бэкапов вне репозитория
+install -d -m 0700 /var/backups/berry
+
+# Дамп (через контейнер postgres или локальный pg_dump)
+umask 077
+docker compose -f deploy/compose.yaml exec -T postgres \
+  pg_dump -U berry -d berry -Fc > /var/backups/berry/berry-$(date -u +%Y%m%dT%H%M%SZ).dump
+
+# Восстановление в чистую БД и применение миграций
+docker compose -f deploy/compose.yaml exec -T postgres \
+  psql -U berry -d postgres -c "DROP DATABASE IF EXISTS berry_restore; CREATE DATABASE berry_restore;"
+docker compose -f deploy/compose.yaml exec -T postgres \
+  pg_restore -U berry -d berry_restore --no-owner --no-privileges < /var/backups/berry/berry.dump
+BERRY_DATABASE_URL="postgresql://berry:berry@localhost:5433/berry_restore" berry migrate
 ```
 
-Если утилит Postgres нет на хосте, указывается контейнер с сервером: `--pg-container berry-postgres-1`
-или переменная `BERRY_PG_CONTAINER` — тогда утилиты выполняются через `docker exec`.
+### Ротация мастер-ключей шифрования (`berry crypto`)
+
+Для бесшовной ротации мастер-ключей используйте `BERRY_MASTER_KEYS` в формате `new_kid:new_key,old_kid:old_key`:
+
+```bash
+# 1. Сгенерировать новый 32-байтовый ключ (url-safe base64)
+berry crypto keygen
+
+# 2. Добавить новый ключ первым в BERRY_MASTER_KEYS (сохранив старый вторым) и перезапустить API/worker.
+# 3. Перешифровать все секреты БД (провайдеры, прокси провайдеров, git-токены, MCP-секреты) на новый kid:
+docker compose -f deploy/compose.yaml exec -T api berry crypto rewrap
+
+# 4. После успешного завершения убрать старый ключ из BERRY_MASTER_KEYS и перезапустить сервисы.
+```
 
 ### Что попадает в бэкап
 
-В дампе только база. Мастер-ключ шифрования секретов в дамп не входит: процедура ищет его
-по байтам архива и по распакованному SQL и удаляет файл, если ключ найден. Значение ключа
-в отчёт и в текст ошибки не попадает. Ключи провайдеров и токены репозиториев остаются в
-дампе зашифрованными.
+В дампе только база. Мастер-ключ шифрования секретов (`BERRY_MASTER_KEY` / `BERRY_MASTER_KEYS`)
+в БД не хранится и в дамп не входит. Ключи провайдеров, URL прокси провайдеров, MCP-секреты и
+токены репозиториев остаются в дампе зашифрованными (AES-256-GCM с контекстным AAD).
 
 ### Отдельное хранение мастер-ключа
 
@@ -514,96 +530,68 @@ cd backend && uv run python scripts/backup_restore.py restore \
 
 ### Порядок восстановления
 
-1. Остановить запись: сервисы `api` и `worker`.
-2. Восстановить дамп в чистую базу: `scripts/backup_restore.py restore` (процедура сама
-   создаёт чистую базу, применяет к ней `alembic upgrade head` и сверяет счётчики
-   состояния и контрольную сумму журнала событий с исходной базой).
-3. Передать мастер-ключ в окружение: `BERRY_MASTER_KEY`. Без ключа секреты остаются
+1. Остановить запись: `docker compose -f deploy/compose.yaml stop api worker`.
+2. Восстановить дамп в чистую базу через `pg_restore` и убедиться в актуальности схемы
+   командой `berry migrate`, сверив счётчики ключевых таблиц и `MAX(seq)` таблицы `events`.
+3. Передать мастер-ключ в окружение: `BERRY_MASTER_KEY` или `BERRY_MASTER_KEYS`. Без ключа секреты остаются
    зашифрованными, операция с ними завершается ошибкой `secret_decryption_failed`, а
    значение ключа в тексте ошибки не раскрывается.
-4. Проверить готовность: `GET /health/ready` и `scripts/verify_install.py`.
-5. Запустить запись и убедиться, что проекции догнали журнал.
+4. Запустить сервисы и проверить готовность: `curl -fsS http://localhost:8000/health/ready`.
+5. Убедиться, что воркер запущен (`berry worker`) и проекции догнали журнал.
 
 ### Регламент регулярной проверки восстановления
 
 | Что | Как часто | Что делаем |
 |---|---|---|
-| Дамп | ежедневно | `scripts/backup_restore.py backup` в каталог вне репозитория |
-| Проверка восстановления | не реже одного раза в месяц | `scripts/backup_restore.py restore` в чистую базу и сверка |
+| Дамп | ежедневно | `pg_dump -Fc` с `umask 077` в каталог `0700` вне репозитория |
+| Проверка восстановления | не реже одного раза в месяц | `pg_restore` в чистую БД, `berry migrate` и сверка счётчиков |
 | Ротация копий | по политике оператора | старые дампы удаляются, актуальный и предыдущий хранятся |
 
 Проверка восстановления идёт по расписанию cron или таймером systemd. Результат фиксируется
+в таблице `ops_backup_runs` (и при необходимости в файле `BERRY_BACKUP_STATE_PATH`) и экспортируется
 в метриках: `backup_last_success_timestamp_seconds` и `backup_last_duration_seconds` — после
 успешного бэкапа, `restore_check_last_success_timestamp_seconds` — после успешной проверки
 восстановления, `restore_check_failures_total` растёт при неудаче. Пропущенная проверка
 поднимает алерт `BackupStale` (бэкап старше суток) или `RestoreCheckFailed` (рост счётчика
 отказов).
 
-Процедура выполняется отдельным процессом, поэтому метрики она не выставляет напрямую: она
-пишет состояние в файл `BERRY_BACKUP_STATE_PATH`, а API и воркер читают его перед отдачей
-`/metrics`. Без настройки метрики бэкапа остаются нулевыми, и алерты `BackupStale` и
-`RestoreCheckFailed` не срабатывают никогда. В файле только числа: время последнего
-успешного бэкапа, длительность операции, число отказов проверки восстановления и время
-последней успешной проверки; файл создаётся с правами `0600`, секретов и путей в нём нет.
-Каталог состояния должен быть доступен процедуре на запись, а API и воркеру — на чтение.
+Если внешняя cron-процедура пишет состояние в `BERRY_BACKUP_STATE_PATH`, API и воркер читают
+его перед отдачей `/metrics`. В файле только числа: время последнего успешного бэкапа,
+длительность операции, число отказов проверки восстановления и время последней успешной
+проверки; файл создаётся с правами `0600`, секретов и путей в нём нет. Каталог состояния
+должен быть доступен процедуре на запись, а API и воркеру — на чтение.
 
 Перед деплоем делайте бэкап: миграции обратно совместимы (expand/contract), но состояние и
 event log — единственный источник истины.
 
-## Обновление установки и откат (Phase 8)
+## Обновление установки и откат
 
-### Шаги CI-задания проверки апгрейда
+### Автоматическая проверка миграций и апгрейда
 
-Задание `upgrade-path` в `.github/workflows/ci.yml` повторяет путь «предыдущий релиз →
-текущий» на снимке базы предыдущего релиза: состояние предыдущего релиза собирается его
-миграциями и версионированной SQL-фикстурой `backend/tests/fixtures/previous_release/`,
-затем применяются миграции текущего кода. Ключ шага в таблице — тот же, что в имени шага
-CI-задания: расхождение ключей ломает сверку `tests/unit/test_upgrade_procedure.py`.
-
-| Ключ шага | Что делаем |
-|---|---|
-| `previous-tag` | Найти предыдущий тег релиза. Без тега проверка пропускается с сообщением, а при подготовке релиза — падает |
-| `skip` | Пропустить проверку с сообщением: предыдущего тега релиза нет |
-| `release-required` | Упасть с ошибкой: предыдущего тега релиза нет, а сборка готовит релиз |
-| `previous-state` | Собрать состояние предыдущего релиза: его миграции и версионированная SQL-фикстура |
-| `upgrade-path` | Проверить путь обновления: статическая проверка миграций, `alembic upgrade head`, `alembic check`, сверка данных и полный e2e-сценарий на обновлённой базе |
-| `report` | Сохранить отчёт проверки артефактом сборки |
-| `scenario-log` | Сохранить журнал полного сценария артефактом сборки при падении |
-
-Локально те же шаги выполняются одной командой:
-
-```bash
-cd backend && uv run python scripts/upgrade_check.py upgrade-path
-```
-
-Код возврата 1 означает расхождение: несовместимую миграцию, расхождение моделей и
-миграций, потерю данных или упавший e2e-сценарий.
-
-Полный e2e-сценарий запускается по требованию: `upgrade-path --require-e2e`. Его зовёт раннер
-`backend/scripts/e2e_scenario.py`: он готовит владельца установки на обновлённой базе,
-поднимает сервисы стека, которых нет, и прогоняет браузерный сценарий
-`frontend/e2e/office-scenario.spec.ts`. Раннеру нужен Docker: код агента работает в
-песочнице. Базу, миграции, зависимости фронтенда и браузер Playwright раннер готовит
-сам, поэтому ручных шагов нет. Сборка требует сценарий всегда: задание `upgrade-path`
-передаёт `--require-e2e` на каждой сборке с предыдущим тегом. Без требования шаг
-сценария пропускается — так проверка апгрейда идёт без браузера.
+Безопасность SQL-миграций в `backend/sql_migrations/` проверяется статическим линтером
+`python3 scripts/ai/check_migrations.py` (входит в `make check-ai`): блокируются psql
+метакоманды, удаление триггера `events_append_only`, а также неаннотированные `DROP COLUMN`,
+`RENAME COLUMN`, `SET NOT NULL` без expand/contract `CHECK ... NOT VALID` + `VALIDATE CONSTRAINT`
+и `CREATE INDEX` без `CONCURRENTLY` на существующих непартиционированных таблицах.
+Интеграционные тесты `make test-integration` и нативный eval-набор `berry eval --provider fake`
+подтверждают работоспособность схемы на PostgreSQL 16 (включая апгрейд со схемы legacy Alembic
+`0028_v2_ops_backup_runs`).
 
 ### Порядок обновления оператора
 
 | Шаг | Что делаем | Команда |
 |---|---|---|
-| `backup` | Сделать бэкап до обновления | `cd backend && uv run python scripts/backup_restore.py backup --output /var/backups/berry/berry.dump` |
-| `current-version` | Проверить текущую версию и ревизию миграций: ревизия должна совпадать с релизом | `cd backend && uv run alembic current` |
+| `backup` | Сделать бэкап до обновления | `docker compose -f deploy/compose.yaml exec -T postgres pg_dump -U berry -d berry -Fc > /var/backups/berry/berry.dump` |
+| `current-version` | Проверить текущую версию и статус миграций | `curl -fsS http://localhost:8000/health/ready` |
 | `stop-writes` | Остановить запись: API и воркеры | `docker compose -f deploy/compose.yaml stop api worker` |
-| `apply-migrations` | Применить миграции отдельным шагом (тот же ключ `upgrade-path`, что и в CI) | `cd backend && uv run alembic upgrade head` |
-| `start-services` | Запустить API и воркеров | `docker compose -f deploy/compose.yaml up -d api worker` |
-| `readiness` | Проверить готовность сервисов и ревизию миграций | `GET /health/ready` и `cd backend && uv run alembic current` |
-| `rollback` | Откат: восстановить базу из бэкапа и сверить данные со снимком до обновления | `cd backend && uv run python scripts/backup_restore.py restore` из раздела «Резервное копирование», затем сверка счётчиков состояния и журнала событий |
+| `apply-migrations` | Применить встроенные SQL-миграции отдельным шагом | `docker compose -f deploy/compose.yaml run --rm migrate` (выполняет `berry migrate`) |
+| `start-services` | Запустить API, воркеры и egress-прокси | `docker compose -f deploy/compose.yaml up -d api worker egress-proxy` |
+| `readiness` | Проверить готовность сервисов и версию схемы | `curl -fsS http://localhost:8000/health/ready` |
+| `rollback` | Откат: восстановить базу из бэкапа и сверить данные со снимком до обновления | `pg_restore` из раздела «Резервное копирование», затем проверка `GET /health/ready` и счётчиков состояния / `events` |
 
 Откат выполняется восстановлением из бэкапа: миграции следуют expand/contract, поэтому
-откат схемы командой `alembic downgrade` не отменяет уже записанные данные. Сверка после
-восстановления — та же, что и в CI-задании: счётчики состояния и журнала событий должны
-совпасть со снимком до обновления.
+откат схемы без восстановления дампа не отменяет уже записанные данные. После восстановления
+счётчики ключевых таблиц и журнала событий должны совпасть со снимком до обновления.
 
 ## Пороги производительности
 
@@ -614,20 +602,15 @@ cd backend && uv run python scripts/upgrade_check.py upgrade-path
 | Очередь: задержка взятия задачи | не более 2 с (порог применяется к p95) |
 | Доля ошибок профиля офиса | не более 1 % |
 
-Проверка:
+Базовая верификация сквозного прогона на фиктивном провайдере:
 
 ```bash
-cd backend && uv run python scripts/load_test.py --profile both
+make eval                 # нативный Rust eval-набор (`berry eval --provider fake`)
+make test-integration     # Postgres integration-тесты API, event log, воркера и workflow
 ```
 
-Скрипт — единая точка входа нагрузки. Профиль `journal` публикует события восемью
-параллельными издателями и читает их диапазоном. Профиль `office` проводит параллельные
-задачи через шаг роли с фиктивным провайдером, включая ожидание ответа человека и запрос
-приёмки, и измеряет задержку взятия задачи из очереди и долю ошибок. Разгон — 2 минуты,
-прогон — 10 минут (параметры `--warmup-seconds` и `--duration-seconds`). Скрипт печатает
-измеренные значения, сравнивает их с порогами и удаляет свои события. Невыполнение порога —
-код выхода 1 с перечнем расхождений. CI выполняет оба профиля и сохраняет отчёт артефактом
-сборки (задание `load-test`).
+Пороги латентности и пропускной способности отслеживаются в эксплуатационных метриках
+Prometheus (`/metrics` на `api:8000` и `worker:9000`) и алертах `deploy/prometheus/alerts.yml`.
 
 ## Ограничения, о которых стоит знать
 
@@ -640,13 +623,15 @@ cd backend && uv run python scripts/load_test.py --profile both
   выполняется до любых мутаций и публикации доменных событий.
 - Отзыв сессии участника публикуется глобальным событием без `workspace_id`: его видят
   суперадмины установки и субъект действия, участники workspace (включая viewer) — нет.
-- CI сверяет модели и миграции (`alembic check`): расхождение ломает сборку.
+- CI статически проверяет безопасность SQL-миграций (`python3 scripts/ai/check_migrations.py`),
+  границы Cargo-крейтов (`python3 scripts/ai/check_arch.py`) и применяет миграции в
+  интеграционных тестах (`make test-integration`).
 
 ## Типовые инциденты
 
 | Симптом | Что проверить |
 |---|---|
-| `/health/ready` = 503 | `checks.database` (БД недоступна) или `checks.migrations` (отстала схема: `make migrate`) |
+| `/health/ready` = 503 | `checks.database` (БД недоступна) или `checks.migrations` (отстала схема: `berry migrate` / `make migrate`) |
 | Проекции отстают | `background_jobs_total{type="projection.catch_up"}`, логи воркера, `projection_checkpoints` |
 | Песочницы не убираются | `background_jobs_total{type="sandbox.cleanup"}`, лог `sandbox.cleanup_job`, доступ воркера к Docker и каталогу песочниц |
 | Много `identity.login_blocked` | перебор паролей: проверить источник, при необходимости усилить rate limit |
@@ -654,11 +639,11 @@ cd backend && uv run python scripts/load_test.py --profile both
 | Очередь растёт / poison-pill | `background_jobs_total{result="retry"}`, `worker_dead_letter_jobs_total`, `last_error` в `jobs` (`status='dead_letter'`), состояние воркера |
 
 
-## Типовые инциденты Phase 8
+## Типовые инциденты эксплуатации
 
 | Симптом | Что проверить | Что делать |
 |---|---|---|
 | Демон песочницы недоступен (`SandboxDaemonUnavailable`) | `sandbox_daemon_reachable`, `sandbox_daemon_info{mode}`, лог воркера `sandbox.daemon_check` | проверьте демон и режим доступа (`BERRY_SANDBOX_DOCKER_MODE`); до этого тулзы песочницы отвечают `sandbox_unavailable` |
 | Пул ожидания насыщен (`WorkerWaitingPoolSaturated`) | `worker_waiting_pool_saturated_total`, `worker_waiting_turns`, `worker_turn_wait_seconds` | разберите очередь подтверждений; если люди отвечают долго, поднимите `BERRY_AGENT_MAX_CONCURRENT_WAITING_TURNS` |
-| Бэкап отстал (`BackupStale`) | `backup_last_success_timestamp_seconds`, `backup_last_duration_seconds`, `restore_check_failures_total` | запустите бэкап вручную и проверьте восстановление в чистую базу; бэкап старше суток означает, что отката у установки нет |
-| Апгрейд не удался (`DatabaseMigrationsBehind`) | `db_migrations_pending`, вывод `scripts/upgrade_check.py upgrade-path` | вернитесь на предыдущий релиз, сохранив состояние и event log, и разберитесь с миграциями до повторной попытки |
+| Бэкап отстал (`BackupStale`) | `backup_last_success_timestamp_seconds`, `backup_last_duration_seconds`, `restore_check_failures_total` | запустите `pg_dump -Fc` вручную и проверьте восстановление через `pg_restore` в чистую базу; бэкап старше суток означает, что отката у установки нет |
+| Апгрейд не удался (`DatabaseMigrationsBehind`) | `db_migrations_pending`, вывод `berry migrate` и `python3 scripts/ai/check_migrations.py` | вернитесь на предыдущий релиз, сохранив состояние и event log, и разберитесь с миграциями до повторной попытки |

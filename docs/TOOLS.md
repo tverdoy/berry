@@ -8,38 +8,39 @@
 
 ## Архитектура и инверсия зависимостей (`ToolProvider`)
 
-Слой `app/tools/` не импортирует `app/office/`, `app/workflow/`, `app/coo/` и `app/bootstrap.py`
-(граница проверяется AST-тестом `tests/unit/test_v2_coding_tools.py`).
+Крейт `backend/crates/berry-tools/` не зависит от `berry-office`, `berry-workflow`, `berry-coo` и
+`berry-bin` (границы Cargo-крейтов проверяются `scripts/ai/check_arch.py` в составе `make check-ai`).
 
 ```
-                       app/bootstrap.py (composition root)
+               backend/crates/berry-bin/src/wiring.rs (composition root)
           +------------------+-------------------+------------------+
           |                  |                   |                  |
    CoreToolProvider   OfficeToolProvider  WorkflowToolProvider  CooToolProvider
-    (app/tools/)        (app/office/)       (app/workflow/)       (app/coo/)
+    (berry-tools)       (berry-office)      (berry-workflow)      (berry-coo)
           |                  |                   |                  |
           +------------------+-------------------+------------------+
                                      |
                                      v
-             app/tools/hooks.py  ->  registry.py  ->  executor.py
-             (ToolProvider,          (1 SQL batch     (Draft202012Validator,
-              ApprovalBackend,        effective_       cached policies &
-              TaskGitHook,            policies)        project secrets,
-              TurnContextResolver)                     redaction, truncation)
+       berry-tools/src/contracts.rs -> policy.rs -> executor.rs
+       (ToolProvider,                  (1 SQL batch  (jsonschema Draft 2020-12,
+        ApprovalBackend,                effective_    cached policies &
+        TaskGitHook)                    policies)     project secrets,
+                                                      redaction, truncation)
 ```
 
 Порядок исполнения вызова тулза:
 
-1. Реестр хода (`app/tools/registry.py`) отдаёт привязку (`ToolBinding`) и кэшированную
-   политику (`ToolPolicyDecision`) из одного пакетного SQL-запроса на старт хода.
-2. Исполнитель (`app/tools/executor.py`) проверяет эффективный режим (включая regex-правила
-   `command_rules` для `shell_exec`) и валидирует аргументы полным валидатором JSON Schema
-   `jsonschema.Draft202012Validator`, возвращая ВСЕ ошибочные поля за один раз.
+1. Реестр и политики хода (`backend/crates/berry-tools/src/policy.rs`, `catalog.rs`) отдают привязку
+   (`ToolBinding`) и кэшированную политику (`ToolPolicyDecision`) из одного пакетного SQL-запроса на
+   старт хода.
+2. Исполнитель (`backend/crates/berry-tools/src/executor.rs`) проверяет эффективный режим (включая
+   regex-правила `command_rules` для `shell_exec`) и валидирует аргументы полным валидатором JSON
+   Schema (`jsonschema::draft202012`), возвращая ВСЕ ошибочные поля за один раз.
 3. При необходимости запрашивается подтверждение человека через `ApprovalBackend`.
 4. Тулз исполняется в контейнере через `berry-sandbox-agent` (или через сервис git/MCP/домена).
 5. Результат и потоковые чанки (`STREAM_TOOL_OUTPUT_CHUNK`) проходят точное маскирование
-   секретов текущего проекта и многострочную редакцию `app/core/redaction.py`, а при
-   превышении `BERRY_TOOL_RESULT_MAX_BYTES` выгружаются в ограниченный spill-файл с явным
+   секретов текущего проекта и многострочную редакцию `backend/crates/berry-core/src/redaction.rs`,
+   а при превышении `BERRY_TOOL_RESULT_MAX_BYTES` выгружаются в ограниченный spill-файл с явным
    маркером усечения (и сохранением head+tail для команд).
 
 ## Каталог инструментов кодирования и базовых тулзов (`CoreToolProvider`)
@@ -105,12 +106,13 @@ PUT /api/workspaces/{workspace_id}/projects/{project_id}/tools/{tool_name}
 - Сбор секретов (`collect_project_secrets`) ограничен текущим проектом (токен и webhook-секрет
   репозитория, секреты MCP-серверов проекта) без массовой расшифровки ключей `ModelProvider`
   всего workspace; поверх точного маскирования всегда применяется многострочная шаблонная
-  редакция `app.core.redaction.redact()`.
+  редакция `backend/crates/berry-core/src/redaction.rs` (`redact_str` / `redact_str_with_secrets`).
 
 ## Песочница, `berry-sandbox-agent`, Git и изолированные MCP-серверы
 
 - Файловые и командные операции внутри реального Docker-контейнера выполняются статическим
-  бинарником `berry-sandbox-agent` (`linux/amd64` + `linux/arm64`, `CGO_ENABLED=0`),
+  Rust-бинарником `berry-sandbox-agent` (`backend/crates/berry-sandbox-agent/`, `linux/amd64` +
+  `linux/arm64`, статическая сборка musl),
   смонтированным через read-only daemon-local том `berry-agent-<sha>-<arch>:/opt/berry:ro`.
 - Контейнеры запускаются с `--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges`,
   `--ipc=private`, `--ulimit nofile`, `--tmpfs /tmp:rw,noexec,nosuid,size=256m`, метками
@@ -129,7 +131,7 @@ PUT /api/workspaces/{workspace_id}/projects/{project_id}/tools/{tool_name}
 |---|---|
 | `tool_not_found` | тулза нет в реестре хода |
 | `tool_disabled` | режим тулза в проекте — `disabled` (или команда попала в `deny_patterns`) |
-| `invalid_arguments` | аргументы не проходят JSON Schema (`Draft202012Validator`, перечисляются все ошибки) |
+| `invalid_arguments` | аргументы не проходят JSON Schema (`jsonschema::draft202012`, перечисляются все ошибки) |
 | `invalid_json_arguments` | модель передала невалидный JSON аргументов |
 | `approval_denied` | человек отклонил вызов |
 | `approval_timeout` | истёк срок ожидания подтверждения (ход отказывает) |

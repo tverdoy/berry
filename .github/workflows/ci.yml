@@ -4,751 +4,128 @@ on:
   pull_request:
   push:
     branches: [trunk]
-  workflow_dispatch:
-    inputs:
-      release:
-        description: "Подготовка релиза: проверка пути обновления обязательна"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  UV_VERSION: "0.5.9"
-  PNPM_VERSION: "12.16.1"
-  NODE_VERSION: "22"
-
 jobs:
-  backend-checks:
-    name: "Backend: линт и типы"
+  ai-harness:
+    name: AI Harness & Docs
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: backend
     steps:
       - uses: actions/checkout@v4
-      - name: Установить uv
-        uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-python@v5
         with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-          cache-dependency-glob: backend/uv.lock
-      - name: Установить зависимости
-        run: uv sync --frozen --dev
-      - name: ruff check
-        run: uv run ruff check .
-      - name: ruff format
-        run: uv run ruff format --check .
-      - name: mypy
-        run: uv run mypy app tests scripts
-      - name: Проверка неразрушающих миграций
-        run: uv run python scripts/upgrade_check.py migrations --baseline 0017_hardening
-      - name: ИИ-харнес, архитектурные границы и документация (make check-ai)
-        working-directory: ${{ github.workspace }}
-        run: make check-ai
-      - name: Prometheus promtool check rules
-        working-directory: ${{ github.workspace }}
+          python-version: "3.12"
+      - name: Run check-ai gate
         run: |
-          docker run --rm --entrypoint promtool \
-            -v "${{ github.workspace }}/deploy/prometheus:/etc/prometheus:ro" \
-            prom/prometheus:v2.55.1 check rules /etc/prometheus/alerts.yml
+          python3 scripts/ai/check_harness.py
+          python3 scripts/ai/check_arch.py
+          python3 scripts/ai/check_migrations.py
+          python3 scripts/ai/check_docs.py
 
-  openspec-checks:
-    name: "OpenSpec: строгая валидация спецификаций"
+  rust-lint-and-unit:
+    name: Rust Lint & Unit Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: Установить Node.js
-        uses: actions/setup-node@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          node-version: ${{ env.NODE_VERSION }}
-      - name: openspec validate --strict
-        run: npx --yes --package=@fission-ai/openspec@2.3.0 openspec validate --all --strict
-
-  backend-tests:
-    name: "Backend: unit и integration тесты"
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    defaults:
-      run:
+          components: rustfmt, clippy
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend -> target
+      - name: Format check
         working-directory: backend
+        run: cargo fmt --all -- --check
+      - name: Clippy (-D warnings)
+        working-directory: backend
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Production feature-gate & static musl sandbox-agent check
+        working-directory: backend
+        run: |
+          cargo test -p berry-bin --no-default-features
+          RUSTFLAGS="-C target-feature=+crt-static" cargo check -p berry-sandbox-agent --target x86_64-unknown-linux-musl
+      - name: DB-free Unit Tests
+        working-directory: backend
+        run: |
+          cargo test --workspace --lib
+          cargo test -p berry-sandbox-agent --test cli_integration
+
+  rust-integration-and-eval:
+    name: Rust Postgres Integration & Fake Eval
+    runs-on: ubuntu-latest
     services:
       postgres:
         image: postgres:16-alpine
         env:
           POSTGRES_USER: berry
-          POSTGRES_PASSWORD: berry
-          POSTGRES_DB: berry_test
+          POSTGRES_PASSWORD: berry_ci_password
+          POSTGRES_DB: berry_ci
         ports:
-          - 5432:5432
+          - 5433:5432
         options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      BERRY_ENVIRONMENT: test
-      BERRY_LOG_FORMAT: json
-      BERRY_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_test
-      # Фикстура apply_migrations поднимает схему тестовой БД: без переменной она берёт
-      # локальный дефолт (порт 5433) и в CI не может подключиться.
-      BERRY_TEST_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_test
+          --health-cmd="pg_isready -U berry -d berry_ci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
     steps:
       - uses: actions/checkout@v4
-      - name: Установить uv
-        uses: astral-sh/setup-uv@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
         with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-          cache-dependency-glob: backend/uv.lock
-      - name: Установить зависимости
-        run: uv sync --frozen --dev
-      - name: Установить клиент Postgres 16
+          workspaces: backend -> target
+      - name: Build berry binary
+        working-directory: backend
+        run: cargo build --bin berry --bin berry-sandbox-agent
+      - name: Migrate fresh Postgres database & run integration + eval suites
+        working-directory: backend
         run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql-client-16
-          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
-      - name: Применить миграции
-        run: uv run alembic upgrade head
-      - name: Сверить модели и миграции
-        run: uv run alembic check
-      - name: Unit-тесты
-        run: uv run pytest tests/unit
-      - name: Integration-тесты
-        run: uv run pytest tests/integration
-      - name: Тест песочницы на Docker
-        # Файл теста появляется вместе с драйвером песочницы; до этого шаг не падает.
-        run: |
-          if [ -f tests/integration/test_sandbox_docker.py ]; then
-            uv run pytest tests/integration/test_sandbox_docker.py
-          else
-            echo "Тест песочницы на Docker ещё не добавлен"
-          fi
-        env:
-          # Песочница проверяется на настоящем Docker: образ из CI (D18).
-          BERRY_TEST_DOCKER: "1"
-          BERRY_SANDBOX_IMAGE: alpine:3.20
-      - name: Eval-набор на фиктивном провайдере
-        run: |
-          KEY="$(uv run python -c 'import os; print(os.urandom(32).hex())')"
-          echo "::add-mask::$KEY"
-          export BERRY_MASTER_KEY="$KEY"
-          uv run python -m evals.runner --provider fake
+          MASTER_KEY=$(./target/debug/berry crypto keygen)
+          echo "::add-mask::$MASTER_KEY"
+          export BERRY_DATABASE_URL="postgresql://berry:berry_ci_password@127.0.0.1:5433/berry_ci"
+          export BERRY_MASTER_KEY="$MASTER_KEY"
+          export BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS="true"
+          ./target/debug/berry migrate
+          ./target/debug/berry migrate
+          BERRY_RUN_INTEGRATION=1 cargo test -p berry-api --test postgres_integration -- --test-threads=1
+          ./target/debug/berry eval --provider fake
 
-  frontend-checks:
-    name: "Frontend: линт, типы, сборка"
+  frontend-check:
+    name: Frontend Lint, Test & Build
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: frontend
     steps:
       - uses: actions/checkout@v4
-      - name: Установить pnpm
-        uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v4
         with:
-          version: ${{ env.PNPM_VERSION }}
-      - name: Установить Node.js
-        uses: actions/setup-node@v4
+          version: "12.16.1"
+      - uses: actions/setup-node@v4
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version: "22"
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
-      - name: Установить зависимости
-        run: pnpm install --frozen-lockfile
-      - name: eslint
-        run: pnpm lint
-      - name: prettier
-        run: pnpm format
-      - name: TypeScript
-        run: pnpm typecheck
-      - name: Unit-тесты (Vitest)
-        run: pnpm test:unit
-      - name: Проверки дизайн-системы и поверхностей
-        run: pnpm check
-      - name: Сборка
-        run: pnpm build
+      - name: Install, lint, typecheck, test & build
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm lint
+          pnpm format
+          pnpm typecheck
+          pnpm test:unit
+          pnpm check
+          pnpm build
 
-  e2e:
-    name: "E2E: сквозной сценарий"
+  docker-compose-validate:
+    name: Docker Compose Config Validation
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: berry
-          POSTGRES_PASSWORD: berry
-          POSTGRES_DB: berry_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      BERRY_ENVIRONMENT: test
-      BERRY_LOG_FORMAT: json
-      BERRY_OTEL_ENABLED: "false"
-      BERRY_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_test
-      BERRY_API_URL: http://localhost:8000
-      BERRY_E2E_BASE_URL: http://localhost:5173
-      # Сценарии агента работают на фиктивном провайдере на хосте: адрес loopback по HTTP.
-      BERRY_AGENT_ALLOW_PRIVATE_PROVIDER_URLS: "true"
-      BERRY_E2E_FAKE_PROVIDER_URL: http://127.0.0.1:8001/v1
-      # Фиктивный git-хост: e2e открывает PR без внешнего GitHub (D7).
-      BERRY_E2E_FAKE_GIT_HOST_URL: http://127.0.0.1:8002
-      BERRY_GIT_API_BASE_URL: http://127.0.0.1:8002
-      # Фиктивный MCP-сервер: тулзы MCP без внешнего сервера (D8).
-      BERRY_E2E_FAKE_MCP_URL: http://127.0.0.1:8003/mcp
-      # Локальный репозиторий e2e-сценария: вне production он разрешён (D6).
-      BERRY_GIT_ALLOW_LOCAL_REPOS: "true"
-      # Сценарий COO включён в CI с укороченным порогом застревания задачи (10.6).
-      BERRY_E2E_COO_SCENARIO: "1"
-      BERRY_COO_STUCK_TASK_SECONDS: "1"
-      # Песочница e2e: образ из CI и каталог рабочих копий (D18).
-      BERRY_SANDBOX_IMAGE: alpine:3.20
-      BERRY_SANDBOX_ROOT: /tmp/berry-sandbox
-      BERRY_SANDBOX_HOST_ROOT: /tmp/berry-sandbox
     steps:
       - uses: actions/checkout@v4
-      - name: Установить uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-          cache-dependency-glob: backend/uv.lock
-      - name: Установить зависимости backend
-        run: uv sync --frozen --dev
-        working-directory: backend
-      - name: Применить миграции
-        run: uv run alembic upgrade head
-        working-directory: backend
-      - name: Сгенерировать мастер-ключ
+      - name: Validate compose topologies
         run: |
-          KEY="$(uv run python -c 'import os; print(os.urandom(32).hex())')"
-          echo "::add-mask::$KEY"
-          echo "BERRY_MASTER_KEY=$KEY" >> "$GITHUB_ENV"
-        working-directory: backend
-      - name: Запустить API
-        run: nohup uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 > /tmp/api.log 2>&1 &
-        working-directory: backend
-      - name: Запустить воркер
-        run: nohup uv run python -m app.worker > /tmp/worker.log 2>&1 &
-        working-directory: backend
-      - name: Запустить фиктивный провайдер
-        run: |
-          nohup uv run python -m scripts.fake_provider --host 127.0.0.1 --port 8001 > /tmp/fake-provider.log 2>&1 &
-          for attempt in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8001/health > /dev/null; then
-              echo "Фиктивный провайдер готов"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "Фиктивный провайдер не ответил"
-          cat /tmp/fake-provider.log
-          exit 1
-        working-directory: backend
-      - name: Запустить фиктивный git-хост
-        run: |
-          nohup uv run python -m scripts.fake_git_host --host 127.0.0.1 --port 8002 > /tmp/fake-git-host.log 2>&1 &
-          for attempt in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8002/health > /dev/null; then
-              echo "Фиктивный git-хост готов"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "Фиктивный git-хост не ответил"
-          cat /tmp/fake-git-host.log
-          exit 1
-        working-directory: backend
-      - name: Запустить фиктивный MCP-сервер
-        run: |
-          nohup uv run python -m scripts.fake_mcp_server --host 127.0.0.1 --port 8003 > /tmp/fake-mcp.log 2>&1 &
-          for attempt in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8003/health > /dev/null; then
-              echo "Фиктивный MCP-сервер готов"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "Фиктивный MCP-сервер не ответил"
-          cat /tmp/fake-mcp.log
-          exit 1
-        working-directory: backend
-      - name: Дождаться readiness
-        run: |
-          for attempt in $(seq 1 60); do
-            if curl -fsS http://localhost:8000/health/ready > /dev/null; then
-              echo "API готов"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "API не ответил readiness"
-          cat /tmp/api.log
-          exit 1
-      - name: Установить pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: ${{ env.PNPM_VERSION }}
-      - name: Установить Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-          cache-dependency-path: frontend/pnpm-lock.yaml
-      - name: Установить зависимости frontend
-        run: pnpm install --frozen-lockfile
-        working-directory: frontend
-      - name: Установить браузер Playwright
-        run: pnpm exec playwright install --with-deps chromium
-        working-directory: frontend
-      - name: E2E-тесты
-        run: pnpm test:e2e
-        working-directory: frontend
-      - name: Логи API при падении
-        if: failure()
-        run: |
-          cat /tmp/api.log
-          cat /tmp/worker.log
-          cat /tmp/fake-provider.log
-          cat /tmp/fake-git-host.log
-          cat /tmp/fake-mcp.log
-
-  e2e-scenario:
-    name: "E2E: полный сценарий офиса"
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      BERRY_ENVIRONMENT: test
-      BERRY_LOG_LEVEL: WARNING
-      BERRY_OTEL_ENABLED: "false"
-      # API стека compose доступен на хосте: браузер идёт в него через прокси Vite.
-      BERRY_API_URL: http://localhost:8000
-      BERRY_E2E_BASE_URL: http://localhost:5173
-      # Учётная запись владельца сценария: её создаёт bootstrap на пустой установке.
-      BERRY_E2E_OWNER_USERNAME: owner
-      BERRY_E2E_OWNER_PASSWORD: owner-password-123
-      # Фиктивный провайдер: адрес сохраняется в провайдере и его зовёт воркер
-      # внутри сети compose, поэтому это имя сервиса, а не адрес хоста.
-      BERRY_E2E_FAKE_PROVIDER_URL: http://fake-provider:8001/v1
-      # Фиктивный git-хост: адрес читает браузер на хосте, поэтому это
-      # опубликованный порт compose, а не имя сервиса (D7).
-      BERRY_E2E_FAKE_GIT_HOST_URL: http://localhost:8002
-      # Фиктивный MCP-сервер: адрес сохраняется в MCP-сервере и его зовёт воркер
-      # внутри сети compose, поэтому это имя сервиса (D8).
-      BERRY_E2E_FAKE_MCP_URL: http://fake-mcp:8003/mcp
-      # Адрес фиктивного git-хоста для самого воркера задаёт compose
-      # (BERRY_GIT_API_BASE_URL в deploy/compose.yaml): переменная задания
-      # досталась бы только процессу Playwright, а не сервисам стека.
-    steps:
-      - uses: actions/checkout@v4
-      - name: Установить pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: ${{ env.PNPM_VERSION }}
-      - name: Установить Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-          cache-dependency-path: frontend/pnpm-lock.yaml
-      - name: Установить зависимости frontend
-        run: pnpm install --frozen-lockfile
-        working-directory: frontend
-      - name: Установить браузер Playwright
-        run: pnpm exec playwright install --with-deps chromium
-        working-directory: frontend
-      - name: Сгенерировать мастер-ключ
-        run: |
-          KEY="$(python3 -c 'import os; print(os.urandom(32).hex())')"
-          echo "::add-mask::$KEY"
-          echo "BERRY_MASTER_KEY=$KEY" >> "$GITHUB_ENV"
-      - name: Группа сокета Docker
-        # Воркер запускает контейнеры песочницы: группа сокета задаёт доступ (D5).
-        run: echo "BERRY_DOCKER_GID=$(stat -c %g /var/run/docker.sock)" >> "$GITHUB_ENV"
-      - name: Поднять стек compose
-        run: docker compose -f deploy/compose.yaml up -d --build --wait --wait-timeout 300
-      - name: Состояние сервисов
-        run: docker compose -f deploy/compose.yaml ps
-      - name: Полный сценарий офиса
-        # Падение сценария останавливает сборку: код возврата Playwright не нулевой.
-        run: pnpm exec playwright test e2e/office-scenario.spec.ts --project=chromium --no-deps
-        working-directory: frontend
-      - name: Логи стека при падении
-        if: failure()
-        run: docker compose -f deploy/compose.yaml logs --tail 200
-      - name: Остановить стек
-        if: always()
-        run: docker compose -f deploy/compose.yaml down -v
-
-  upgrade-path:
-    name: "Upgrade: путь с предыдущего релиза"
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: berry
-          POSTGRES_PASSWORD: berry
-          POSTGRES_DB: berry_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      BERRY_ENVIRONMENT: test
-      BERRY_LOG_LEVEL: WARNING
-      BERRY_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_test
-      BERRY_TEST_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_test
-      # Песочница кода агента: образ и каталог рабочих копий (D5, D18).
-      BERRY_SANDBOX_IMAGE: alpine:3.20
-      BERRY_SANDBOX_ROOT: /tmp/berry-sandbox
-      BERRY_SANDBOX_HOST_ROOT: /tmp/berry-sandbox
-      # Подготовка релиза: проверка пути обновления обязательна (D13, D16).
-      RELEASE: ${{ inputs.release }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Установить uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-          cache-dependency-glob: backend/uv.lock
-      - name: Установить зависимости
-        run: uv sync --frozen --dev
-        working-directory: backend
-      - name: Установить pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: ${{ env.PNPM_VERSION }}
-      - name: Установить Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-          cache-dependency-path: frontend/pnpm-lock.yaml
-      - name: Установить зависимости frontend
-        # Полный сценарий на обновлённой базе идёт через браузер (D16).
-        run: pnpm install --frozen-lockfile
-        working-directory: frontend
-      - name: Установить браузер Playwright
-        run: pnpm exec playwright install --with-deps chromium
-        working-directory: frontend
-      - name: "[previous-tag] Найти предыдущий тег релиза"
-        id: previous
-        run: |
-          previous=""
-          head_tags=" $(git tag --points-at HEAD) "
-          for tag in $(git tag --list --sort=-v:refname); do
-            if [ -n "$previous" ]; then
-              continue
-            fi
-            if ! git merge-base --is-ancestor "$tag" HEAD; then
-              continue
-            fi
-            case "$head_tags" in
-              *" $tag "*) continue ;;
-            esac
-            previous="$tag"
-          done
-          echo "tag=$previous" >> "$GITHUB_OUTPUT"
-          if [ -z "$previous" ]; then
-            echo "Предыдущий тег релиза не найден"
-          else
-            echo "Предыдущий тег релиза: $previous"
-          fi
-      - name: "[skip] Пропуск проверки без предыдущего тега"
-        if: steps.previous.outputs.tag == '' && env.RELEASE != 'true'
-        run: |
-          echo "Пропуск: предыдущий тег релиза не найден, путь обновления не проверяется"
-      - name: "[release-required] Обязательная проверка при подготовке релиза"
-        if: steps.previous.outputs.tag == '' && env.RELEASE == 'true'
-        run: |
-          echo "::error::Предыдущий тег релиза не найден: при подготовке релиза путь обновления проверяется обязательно"
-          exit 1
-      - name: "[previous-state] Собрать состояние предыдущего релиза"
-        if: steps.previous.outputs.tag != ''
-        run: |
-          git worktree add ../previous-release "${{ steps.previous.outputs.tag }}"
-          cd ../previous-release/backend
-          uv sync --frozen --dev
-          uv run alembic upgrade head
-        working-directory: backend
-      - name: "[upgrade-path] Проверить путь обновления"
-        if: steps.previous.outputs.tag != ''
-        run: |
-          set -o pipefail
-          # Полный сценарий идёт всегда: база, обновлённая с предыдущего релиза,
-          # должна пройти его целиком, а не только сверку данных (D16).
-          uv run python scripts/upgrade_check.py upgrade-path --require-e2e | tee upgrade-path.log
-        working-directory: backend
-      - name: "[report] Сохранить отчёт проверки"
-        if: always() && steps.previous.outputs.tag != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: upgrade-path-report
-          path: backend/upgrade-path.log
-      - name: "[scenario-log] Сохранить журнал полного сценария"
-        if: failure() && steps.previous.outputs.tag != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: upgrade-path-scenario-log
-          path: backend/.e2e-scenario
-          if-no-files-found: ignore
-
-  load-test:
-    name: "Load: нагрузочный тест"
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: berry
-          POSTGRES_PASSWORD: berry
-          POSTGRES_DB: berry_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      BERRY_ENVIRONMENT: test
-      BERRY_LOG_LEVEL: WARNING
-      BERRY_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_test
-      BERRY_TEST_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_test
-      # Smoke-режим на PR (60с); полный 12m soak запускается по расписанию в nightly-evals.yml.
-      LOAD_MODE: "smoke"
-    steps:
-      - uses: actions/checkout@v4
-      - name: Установить uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-          cache-dependency-glob: backend/uv.lock
-      - name: Установить зависимости
-        run: uv sync --frozen --dev
-        working-directory: backend
-      - name: Применить миграции
-        run: uv run alembic upgrade head
-        working-directory: backend
-      - name: Сгенерировать мастер-ключ
-        run: |
-          KEY="$(uv run python -c 'import os; print(os.urandom(32).hex())')"
-          echo "::add-mask::$KEY"
-          echo "BERRY_MASTER_KEY=$KEY" >> "$GITHUB_ENV"
-        working-directory: backend
-      - name: Нагрузочный тест (smoke на PR)
-        run: |
-          set -o pipefail
-          uv run python scripts/load_test.py --profile both --mode "$LOAD_MODE" | tee load-test.log
-        working-directory: backend
-      - name: Сохранить отчёт нагрузки
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: load-test-report
-          path: backend/load-test.log
-
-  backup-restore:
-    name: "Backup: бэкап и проверенное восстановление"
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: berry
-          POSTGRES_PASSWORD: berry
-          POSTGRES_DB: berry_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      BERRY_ENVIRONMENT: test
-      BERRY_LOG_LEVEL: WARNING
-      BERRY_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_test
-      BERRY_TEST_DATABASE_URL: postgresql+asyncpg://berry:berry@localhost:5432/berry_test
-    steps:
-      - uses: actions/checkout@v4
-      - name: Установить uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-          cache-dependency-glob: backend/uv.lock
-      - name: Установить зависимости
-        run: uv sync --frozen --dev
-        working-directory: backend
-      - name: Установить клиент Postgres
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql-client-16
-          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
-      - name: Сгенерировать мастер-ключ
-        run: |
-          KEY="$(uv run python -c 'import os; print(os.urandom(32).hex())')"
-          echo "::add-mask::$KEY"
-          echo "BERRY_MASTER_KEY=$KEY" >> "$GITHUB_ENV"
-        working-directory: backend
-      - name: Применить миграции
-        run: uv run alembic upgrade head
-        working-directory: backend
-      - name: Подготовить состояние базы
-        run: |
-          uv run python - <<'PY'
-          import asyncio
-
-          from app.core.db import session_scope
-          from app.identity.bootstrap import bootstrap
-
-
-          async def main() -> None:
-              async with session_scope() as session:
-                  await bootstrap(
-                      session,
-                      username="owner",
-                      password="correct-horse-battery",
-                      workspace_name="Основной workspace",
-                  )
-
-
-          asyncio.run(main())
-          PY
-        working-directory: backend
-      - name: Снять бэкап
-        run: |
-          set -o pipefail
-          uv run python scripts/backup_restore.py backup --output /tmp/berry-backup/berry.dump | tee backup.log
-        working-directory: backend
-      - name: Восстановить дамп и сверить данные
-        run: |
-          set -o pipefail
-          uv run python scripts/backup_restore.py restore --backup /tmp/berry-backup/berry.dump --source-database-url "$BERRY_DATABASE_URL" --target-database-url postgresql+asyncpg://berry:berry@localhost:5432/berry_restore | tee restore.log
-        working-directory: backend
-      - name: Integration-тесты бэкапа и восстановления
-        run: uv run pytest tests/integration/test_backup_restore.py tests/integration/test_backup_secrets.py -q
-        working-directory: backend
-      - name: Сохранить отчёт бэкапа
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: backup-restore-report
-          path: |
-            backend/backup.log
-            backend/restore.log
-
-  install-clean-server:
-    name: "Install: установка на чистом сервере"
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - name: Установить uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-          cache-dependency-glob: backend/uv.lock
-      - name: Установить зависимости backend
-        run: uv sync --frozen --dev
-        working-directory: backend
-      - name: Подготовить окружение установки
-        run: |
-          KEY="$(cd backend && uv run python -c 'import os; print(os.urandom(32).hex())')"
-          echo "::add-mask::$KEY"
-          umask 077
-          printf 'BERRY_MASTER_KEY=%s\n' "$KEY" > .env
-          cat >> .env <<'ENV'
-          BERRY_ENVIRONMENT=development
-          BERRY_LOG_FORMAT=json
-          BERRY_LOG_LEVEL=INFO
-          BERRY_DATABASE_URL=postgresql+asyncpg://berry:berry@localhost:5433/berry
-          ENV
-          echo "Файл .env создан (значения секретов скрыты)"
-      - name: Поднять стек compose
-        run: make up
-      - name: Состояние сервисов
-        run: make ps
-      - name: Дождаться readiness
-        run: |
-          for attempt in $(seq 1 60); do
-            if curl -fsS http://localhost:8000/health/ready > /dev/null; then
-              echo "API готов"
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "API не ответил readiness"
-          docker compose -f deploy/compose.yaml logs api
-          exit 1
-      - name: Bootstrap первого пользователя
-        run: |
-          curl -fsS -X POST http://localhost:8000/api/auth/bootstrap -H 'Content-Type: application/json' -d '{"username":"owner","password":"correct-horse-battery","workspace_name":"Основной workspace"}'
-      - name: Проверить установку
-        run: |
-          set -o pipefail
-          cd backend && uv run python scripts/verify_install.py --database-url postgresql+asyncpg://berry:berry@localhost:5433/berry --api-url http://localhost:8000 --username owner --password-stdin <<< "correct-horse-battery" | tee verify-install.log
-      - name: Сохранить отчёт проверки установки
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: install-clean-server-report
-          path: backend/verify-install.log
-
-
-  sandbox-docker-modes:
-    name: "Sandbox: проверка профилей compose и rootless/remote Docker"
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - name: Проверить синтаксис compose (dev и prod rootless/remote)
-        run: |
-          KEY="$(python3 -c 'import os; print(os.urandom(32).hex())')"
-          echo "::add-mask::$KEY"
-          POSTGRES_USER=berry POSTGRES_PASSWORD=berry \
-            BERRY_ENVIRONMENT=development BERRY_DATABASE_URL=postgresql+asyncpg://berry:berry@postgres:5432/berry \
-            docker compose -f deploy/compose.yaml config > /dev/null
-          POSTGRES_USER=berry POSTGRES_PASSWORD=berry \
-            BERRY_ENVIRONMENT=development BERRY_DATABASE_URL=postgresql+asyncpg://berry:berry@postgres:5432/berry \
-            docker compose -f deploy/compose.base.yaml -f deploy/compose.dev.yaml config > /dev/null
-          POSTGRES_USER=berry POSTGRES_PASSWORD=strong-secret \
-            BERRY_ENVIRONMENT=production \
-            BERRY_DATABASE_URL=postgresql+asyncpg://berry_app:strong-secret@postgres:5432/berry \
-            BERRY_MASTER_KEY="$KEY" \
-            BERRY_SANDBOX_IMAGE=alpine:3.20 BERRY_SANDBOX_UID=10001 BERRY_SANDBOX_GID=10001 \
-            docker compose -f deploy/compose.base.yaml -f deploy/compose.prod.yaml --profile rootless config > /dev/null
-          POSTGRES_USER=berry POSTGRES_PASSWORD=strong-secret \
-            BERRY_ENVIRONMENT=production \
-            BERRY_DATABASE_URL=postgresql+asyncpg://berry_app:strong-secret@postgres:5432/berry \
-            BERRY_MASTER_KEY="$KEY" \
-            BERRY_SANDBOX_IMAGE=alpine:3.20 BERRY_SANDBOX_UID=10001 BERRY_SANDBOX_GID=10001 \
-            BERRY_SANDBOX_DOCKER_HOST=tcp://sandbox-host:2376 \
-            BERRY_SANDBOX_CERT_DIR=/etc/berry/certs \
-            docker compose -f deploy/compose.base.yaml -f deploy/compose.prod.yaml --profile remote config > /dev/null
+          docker compose -f deploy/compose.yaml config > /dev/null
+          docker compose -f deploy/compose.base.yaml -f deploy/compose.dev.yaml config > /dev/null

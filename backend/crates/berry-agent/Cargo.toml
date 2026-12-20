@@ -1,0 +1,28 @@
+[package]
+name = "berry-agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+berry-core.workspace = true
+berry-events.workspace = true
+berry-observability.workspace = true
+berry-worker.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+futures.workspace = true
+sqlx.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+rust_decimal.workspace = true
+url.workspace = true
+bytes.workspace = true
+reqwest.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

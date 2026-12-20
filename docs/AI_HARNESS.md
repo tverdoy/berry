@@ -40,9 +40,9 @@ make ai-status
 | Субагент | Права на файлы | Назначение и триггер вызова |
 | :--- | :--- | :--- |
 | `office-architect` | Запись только в `openspec/` и `docs/adr/` | Декомпозиция фич, проектирование OpenSpec change, выпуск ADR, разрешение конфликтов между слоями и параллельными изменениями |
-| `office-backend` | Запись в `backend/` и профильных `docs/` | Серверная реализация: FastAPI-роуты, policy-слой, домен, журнал событий, воркер, Agent Runtime, DAG-движок, песочница, миграции и тесты |
+| `office-backend` | Запись в `backend/` и профильных `docs/` | Серверная реализация на Rust: Axum-роуты (`berry-api`), policy-слой (`berry-identity`), доменные крейты, журнал событий, воркер, Agent Runtime, DAG-движок, песочница, SQL-миграции (`backend/sql_migrations/`) и тесты |
 | `office-frontend` | Запись в `frontend/` и профильных `docs/` | Клиентская реализация: `app-shell`, split-screen кокпит, изолированные поверхности `src/surfaces/*`, единый SSE, дизайн-токены `src/design/`, тесты |
-| `office-qa` | Запись в `backend/tests/`, `backend/evals/`, `frontend/e2e/`, `frontend/src/**/*.test.*` | Трёхуровневая верификация: воспроизводящие тесты до багфикса, контрактные сценарии `fake_provider`, Vitest + MSW, Playwright e2e |
+| `office-qa` | Запись в `backend/crates/*/tests/`, `backend/crates/berry-bin/src/eval.rs`, `frontend/e2e/`, `frontend/src/**/*.test.*` | Трёхуровневая верификация: DB-free Rust unit-тесты, Postgres integration и `berry eval --provider fake`, Vitest + MSW, Playwright e2e |
 | `office-security` | **Строго Read-Only** (`read_file`, `run_command`, `manage_task`, `search_web`) | Адверсариальный аудит безопасности: RBAC и PAT scopes на маршрутах, `restricted`-проекты, редакция секретов, SSRF, контейнеры песочницы/MCP, миграции |
 | `office-reviewer` | **Строго Read-Only** (`read_file`, `run_command`, `manage_task`, `search_web`) | Независимая приёмка реального diff против `spec.md`, `design.md`, `make check-ai` и тестов с явным вердиктом `PASS` / `FAIL` / `PARTIAL` |
 | `office-doc-gardener` | Запись в `docs/`, `memory-bank/`, `AGENTS.md` | Устранение дрейфа документации по `check_docs.py`, компактизация `memory-bank/`, перенос граблей в `lessons.md` и очистка закрытых `streams/*.md` |
@@ -53,15 +53,15 @@ make ai-status
 
 Основной файл `SKILL.md` каждого скила удерживается в пределах `<= 100` строк; детальные матрицы и чеклисты вынесены в `references/` для загрузки по требованию:
 
-1. `office-architecture` — границы 11 серверных и 6 клиентских пакетов, выбор capability, работа с `docs/adr/`.
-2. `office-backend` — тонкие роуты, `TransactionalRoute`, 3-фазные короткие транзакции воркера, `ToolProvider`-плагины.
+1. `office-architecture` — границы Cargo-крейтов `backend/crates/berry-*` и 6 клиентских пакетов, выбор capability, работа с `docs/adr/`.
+2. `office-backend` — тонкие Axum-роуты (`berry-api`), короткие транзакции, 3-фазный воркер (`berry-worker`), `ToolProvider`-плагины (`berry-tools`).
 3. `office-event-log` — публикация событий в одной транзакции, композитный курсор `(txid, seq)`, классы retention, идемпотентные проекции.
 4. `office-frontend` — двухпанельная модель, изоляция `frontend/src/surfaces/<name>/`, единый SSE + React Query, дизайн-токены и доступность.
-5. `office-identity-access` — `identity/policy.py`, разделение `is_superadmin` и `Role.OWNER`, `restricted`-проекты, PAT scopes, матричные тесты RBAC.
-6. `office-sandbox-tools` — статический агент внутри контейнера песочницы, обмен через `git bundle`, `Berry Egress Proxy`, отдельные контейнеры `stdio` MCP, политики доверия.
+5. `office-identity-access` — `backend/crates/berry-identity/src/policy.rs`, разделение `is_superadmin` и `Role::Owner`, `restricted`-проекты, PAT scopes, матричные тесты RBAC.
+6. `office-sandbox-tools` — статический Rust-агент `berry-sandbox-agent` внутри контейнера песочницы, обмен через `git bundle`, `Berry Egress Proxy`, отдельные контейнеры `stdio` MCP, политики доверия.
 7. `office-agent-workflow` — единый DAG (`WorkflowPlan → ExecutionRun → NodeExecution`), истинный durable `waiting_human` (`refs/berry/wip/<turn_id>`), инварианты транскрипта LLM и `handoff`.
-8. `office-db-migrations` — zero-downtime миграции Alembic (expand/contract), проверка `upgrade`/`downgrade`/`alembic check`, единственность головы и партиции `events`.
-9. `office-verification` — пирамида проверок: DB-free unit-тесты, изолированная БД интеграции и `evals`, `fake_provider`, Vitest и Playwright e2e без флаков.
+8. `office-db-migrations` — zero-downtime SQL-миграции в `backend/sql_migrations/` (expand/contract), применение через `berry migrate`, статический линтер `scripts/ai/check_migrations.py` и партиции `events`.
+9. `office-verification` — пирамида проверок: DB-free Rust unit-тесты (`cargo test --workspace --lib`), изолированная БД интеграции (`berry-api --test postgres_integration`) и `berry eval --provider fake`, Vitest и Playwright e2e без флаков.
 10. `office-memory-hygiene` — протокол ведения `memory-bank/streams/<slug>.md`, карточек `lessons.md`, выпуска `docs/adr/` и архивации изменений.
 
 ---
@@ -80,15 +80,16 @@ make ai-status
 
 ### Быстрый гейт `make check-ai` (локально и в CI, без запуска БД)
 
-Команда `make check-ai` последовательно выполняет три проверки:
+Команда `make check-ai` последовательно выполняет четыре проверки:
 1. `python3 scripts/ai/check_harness.py` — лимиты размера `AGENTS.md` и `memory-bank/**`, существование локальных путей и ссылок в инструкциях, отсутствие абсолютных домашних путей (`/Users/...`) и ветки `main`, валидность frontmatter скилов/агентов, JSON хуков и `sync_harnesses.py --project-only --check`.
 2. `python3 scripts/ai/check_arch.py` — статический архитектурный линтер:
-   - `ARCH-BE-001`: границы импортов между слоями `backend/app/*`;
-   - `ARCH-BE-002`: запрет прямых проверок `.role` в `backend/app/api/routes/*.py` в обход `identity/policy.py`;
-   - `ARCH-BE-003`: запрет `datetime.utcnow` и отладочного `print(` в `backend/app/` (кроме `app/cli/`);
+   - `ARCH-BE-001`: границы зависимостей Cargo-крейтов в `backend/crates/*/Cargo.toml`;
+   - `ARCH-BE-002`: запрет прямых проверок `.role ==` / `.role !=` в `backend/crates/berry-api/src/routes/*.rs` в обход `berry_identity::policy`;
+   - `ARCH-BE-003`: запрет отладочного `println!(` / `eprintln!(` / `dbg!(` в библиотечных крейтах `backend/crates/*/src/*.rs` (кроме `berry-bin`, `berry-sandbox-agent` и блоков `#[cfg(test)]`);
    - `ARCH-FE-001`: запрет прямых кросс-импортов между разными поверхностями `frontend/src/surfaces/<name>/`;
    - `ARCH-FE-002`: запрет хранения токенов, ключей и сессий в `localStorage` / `sessionStorage`.
-3. `cd backend && uv run python scripts/check_docs.py` — согласованность `docs/*.md` с кодом (`Action`, события, настройки `BERRY_*`, ссылки на тесты и файлы памяти).
+3. `python3 scripts/ai/check_migrations.py` — статическая проверка безопасности SQL-миграций в `backend/sql_migrations/*.sql` (наличие `0001_initial_schema.sql`, уникальные монотонные префиксы `NNNN_*.sql`, отсутствие psql метакоманд `^\`, сохранность триггера `events_append_only`, запрет неаннотированных `DROP COLUMN`, `RENAME COLUMN`, `SET NOT NULL` без expand/contract `CHECK ... NOT VALID` + `VALIDATE CONSTRAINT` и `CREATE [UNIQUE] INDEX` без `CONCURRENTLY` на существующих непартиционированных таблицах).
+4. `python3 scripts/ai/check_docs.py` — согласованность `docs/*.md` с Rust-источниками истины (`berry-core`, `berry-identity`, `berry-events`: настройки `BERRY_*`, права `Action`, типы событий, ссылки на e2e-спеки и файлы памяти).
 
 ---
 
@@ -100,8 +101,8 @@ make ai-status
 # 1. Поднять изолированный worktree .worktrees/<slug> на ветке feat/<slug> от trunk:
 #    автоматически подбирает свободный --port-offset (шаг 10, 10..490), записывает
 #    уникальный COMPOSE_PROJECT_NAME=berry-wt-<slug>, смещённые порты и персональные БД
-#    berry_wt_<snake_slug> / berry_eval_wt_<snake_slug> в .env, разворачивает изолированные
-#    backend/.venv и frontend/node_modules из локального кэша и создаёт memory-bank/streams/<slug>.md
+#    berry_wt_<snake_slug> / berry_eval_wt_<snake_slug> в .env, разворачивает изолированный
+#    frontend/node_modules из локального кэша и создаёт memory-bank/streams/<slug>.md
 #    только внутри worktree (не загрязняя корневое дерево):
 make worktree-new TASK=auth-hardening
 
